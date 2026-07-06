@@ -1,0 +1,85 @@
+package com.aigc.platform.workshop;
+
+import jakarta.persistence.*;
+import lombok.*;
+
+import java.time.LocalDateTime;
+
+/**
+ * 素材实体
+ * 统一实体，通过 scope 区分归属（项目内 / 素材库）
+ */
+@Entity
+@Table(name = "asset")
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class Asset {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    /** 归属范围：项目内 / 素材库 */
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private Scope scope;
+
+    /** 所属项目 ID（scope=PROJECT 时归属，LIBRARY 时为 null） */
+    @Column(name = "project_id")
+    private Long projectId;
+
+    /** 素材类别 */
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private Category category;
+
+    /** 素材名称 */
+    @Column(nullable = false)
+    private String name;
+
+    /** 文件引用（逻辑路径或虚拟路径，如 mock://image/xxx.png） */
+    @Column(name = "file_ref", nullable = false)
+    private String fileRef;
+
+    /** 标签（JSON 数组字符串，如 ["tag1","tag2"]） */
+    @Column(columnDefinition = "TEXT")
+    @Builder.Default
+    private String tags = "[]";
+
+    /** 源素材库素材 ID（库导入时记录源） */
+    @Column(name = "source_library_asset_id")
+    private Long sourceLibraryAssetId;
+
+    /** MIME 类型 */
+    @Column(name = "content_type")
+    private String contentType;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    @Builder.Default
+    private LocalDateTime createdAt = LocalDateTime.now();
+
+    /** 归属范围 */
+    public enum Scope {
+        /** 项目内素材 */
+        PROJECT,
+        /** 素材库 */
+        LIBRARY
+    }
+
+    /** 素材类别 */
+    public enum Category {
+        /** 角色 */
+        ROLE,
+        /** 场景 */
+        SCENE,
+        /** 道具 */
+        PROP,
+        /** 其他 */
+        OTHER,
+        /** 作品（成片） */
+        WORK
+    }
+}

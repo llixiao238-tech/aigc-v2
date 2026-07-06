@@ -1,0 +1,187 @@
+package com.aigc.platform.workshop;
+
+import com.aigc.platform.shared.common.BusinessException;
+import com.aigc.platform.shared.storage.AssetStorage;
+import com.aigc.platform.shared.task.GenerationJob;
+import com.aigc.platform.shared.task.GenerationJobRepository;
+import com.aigc.platform.shared.task.JobStatus;
+import com.aigc.platform.shared.task.JobType;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.stream.Collectors;
+
+/**
+ * 素材服务
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class AssetService {
+
+    private final AssetRepository assetRepository;
+    private final AssetStorage assetStorage;
+    private final GenerationJobRepository jobRepository;
+    private final ObjectMapper objectMapper;
+
+    /**
+     * 查询项目素材，支持按 category / tag 筛选
+     */
+    @Transactional(readOnly = true)
+    public List<Asset> getProjectAssets(Long projectId, Asset.Category category, String tag) {
+        List<Asset> assets = assetRepository.findByScopeAndProjectId(Asset.Scope.PROJECT, projectId);
+
+        // 按类别筛选
+        if (category != null) {
+            assets = assets.stream()
+                    .filter(a -> a.getCategory() == category)
+                    .collect(Collectors.toList());
+        }
+
+        // 按标签筛选（tags 是 JSON 数组字符串，简单包含匹配）
+        if (tag != null && !tag.trim().isEmpty()) {
+            String tagMatch = "\"" + tag.trim() + "\"";
+            assets = assets.stream()
+                    .filter(a -> a.getTags() != null && a.getTags().contains(tagMatch))
+                    .collect(Collectors.toList());
+        }
+
+        return assets;
+    }
+
+    /**
+     * 获取素材详情
+     */
+    @Transactional(readOnly = true)
+    public Asset getAsset(Long id) {
+        return assetRepository.findById(id)
+                .orElseThrow(() -> new BusinessException("NOT_FOUND", "素材不存在: " + id));
+    }
+
+    /**
+     * 手动上传素材
+     */
+    @Transactional
+    public Asset uploadAsset(Long projectId, MultipartFile file, String name,
+                             Asset.Category category, List<String> tags, Long settingId) {
+        try {
+            String contentType = file.getContentType();
+            // 用 AssetStorage 存储文件
+            String fileRef = assetStorage.put(
+                    file.getInputStream(),
+                    contentType,
+                    "project",
+                    String.valueOf(projectId)
+            );
+
+            Asset asset = Asset.builder()
+                    .scope(Asset.Scope.PROJECT)
+                    .projectId(projectId)
+                    .category(category != null ? category : Asset.Category.OTHER)
+                    .name(name != null ? name : file.getOriginalFilename())
+                    .fileRef(fileRef)
+                    .tags(tagsToJson(tags))
+                    .contentType(contentType)
+                    .build();
+            asset = assetRepository.save(asset);
+            log.info("Asset uploaded for project {}: {}", projectId, fileRef);
+            return asset;
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to upload asset: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * AI 生成素材（创建 Job）
+     */
+    @Transactional
+    public GenerationJob generateAsset(Long projectId, String prompt, Asset.Category category, Long settingId) {
+        try {
+            // 构建 job.input JSON
+            var inputNode = objectMapper.createObjectNode();
+            inputNode.put("projectId", projectId);
+            inputNode.put("prompt", prompt != null ? prompt : "");
+            inputNode.put("category", category != null ? category.name() : Asset.Category.OTHER.name());
+            if (settingId != null) {
+                inputNode.put("settingId", settingId);
+            } else {
+                inputNode.putNull("settingId");
+            }
+            String input = objectMapper.writeValueAsString(inputNode);
+
+            GenerationJob job = GenerationJob.builder()
+                    .type(JobType.GENERATE_ASSET)
+                    .targetType("Project")
+                    .targetId(projectId)
+                    .status(JobStatus.PENDING)
+                    .input(input)
+                    .build();
+            job = jobRepository.save(job);
+            log.info("Generate asset job created for project {}", projectId);
+            return job;
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to create generate asset job: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 从素材库导入（逻辑复制，fileRef 共享同一文件引用）
+     */
+    @Transactional
+    public Asset importFromLibrary(Long projectId, Long libraryAssetId) {
+        Asset source = assetRepository.findById(libraryAssetId)
+                .orElseThrow(() -> new BusinessException("NOT_FOUND", "素材库素材不存在: " + libraryAssetId));
+
+        // 逻辑复制：fileRef 共享同一个文件引用，sourceLibraryAssetId 记源
+        Asset copy = Asset.builder()
+                .scope(Asset.Scope.PROJECT)
+                .projectId(projectId)
+                .category(source.getCategory())
+                .name(source.getName())
+                .fileRef(source.getFileRef())
+                .tags(source.getTags())
+                .sourceLibraryAssetId(source.getId())
+                .contentType(source.getContentType())
+                .build();
+        copy = assetRepository.save(copy);
+        log.info("Asset imported from library {} to project {}", libraryAssetId, projectId);
+        return copy;
+    }
+
+    /**
+     * 编辑素材
+     */
+    @Transactional
+    public Asset updateAsset(Long id, String name, List<String> tags) {
+        Asset asset = getAsset(id);
+        if (name != null) asset.setName(name);
+        if (tags != null) asset.setTags(tagsToJson(tags));
+        return assetRepository.save(asset);
+    }
+
+    /**
+     * 删除素材
+     */
+    @Transactional
+    public void deleteAsset(Long id) {
+        Asset asset = getAsset(id);
+        assetRepository.delete(asset);
+    }
+
+    /**
+     * 将标签列表序列化为 JSON 数组字符串
+     */
+    private String tagsToJson(List<String> tags) {
+        try {
+            return objectMapper.writeValueAsString(tags != null ? tags : List.of());
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+}

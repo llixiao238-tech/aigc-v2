@@ -1,0 +1,97 @@
+package com.aigc.platform.workshop;
+
+import com.aigc.platform.shared.model.AdapterRegistry;
+import com.aigc.platform.shared.model.ModelAdapter;
+import com.aigc.platform.shared.model.ModelRequest;
+import com.aigc.platform.shared.model.Modality;
+import com.aigc.platform.shared.task.GenerationJob;
+import com.aigc.platform.shared.task.JobHandler;
+import com.aigc.platform.shared.task.JobType;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * AI 生成素材任务执行器
+ * 根据提示词调用图像模型生成素材图片
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class GenerateAssetJobHandler implements JobHandler {
+
+    private final AssetRepository assetRepository;
+    private final AdapterRegistry adapterRegistry;
+    private final ObjectMapper objectMapper;
+
+    @Override
+    public JobType getJobType() {
+        return JobType.GENERATE_ASSET;
+    }
+
+    @Override
+    @Transactional
+    public String execute(GenerationJob job) {
+        try {
+            // 从 job.input 解析参数
+            JsonNode input = objectMapper.readTree(job.getInput());
+            // 支持项目素材和资产库素材（scope 字段区分）
+            Asset.Scope scope = input.has("scope") && !input.get("scope").isNull()
+                    ? Asset.Scope.valueOf(input.get("scope").asText())
+                    : Asset.Scope.PROJECT;
+            Long projectId = (scope == Asset.Scope.PROJECT && input.has("projectId") && !input.get("projectId").isNull())
+                    ? input.get("projectId").asLong() : null;
+            String prompt = input.has("prompt") ? input.get("prompt").asText() : "";
+            Asset.Category category = input.has("category")
+                    ? Asset.Category.valueOf(input.get("category").asText())
+                    : Asset.Category.OTHER;
+            Long settingId = input.has("settingId") && !input.get("settingId").isNull()
+                    ? input.get("settingId").asLong() : null;
+            // 解析标签（资产库素材支持标签）
+            String tags = "[]";
+            if (input.has("tags") && input.get("tags").isArray()) {
+                tags = input.get("tags").toString();
+            }
+
+            // 调用图像模型生成图片
+            ModelAdapter adapter = adapterRegistry.getAdapter(Modality.IMAGE);
+            ModelRequest request = ModelRequest.builder()
+                    .modality(Modality.IMAGE)
+                    .prompt(prompt)
+                    .scene("GENERATE_ASSET")
+                    .jobId(job.getId())
+                    .build();
+
+            var response = adapter.invoke(request);
+            // Mock adapter 返回 "mock://image/xxx.png" 虚拟路径，直接作为 fileRef
+            String fileRef = response.getContent();
+
+            // 结果存入 Asset 实体
+            String name = prompt.length() > 30 ? prompt.substring(0, 30) : (prompt.isEmpty() ? "AI生成素材" : prompt);
+            Asset asset = Asset.builder()
+                    .scope(scope)
+                    .projectId(projectId)
+                    .category(category)
+                    .name(name)
+                    .fileRef(fileRef)
+                    .tags(tags)
+                    .contentType("image/png")
+                    .build();
+            assetRepository.save(asset);
+
+            log.info("Asset generated for scope {}, fileRef={}", scope, fileRef);
+            return fileRef;
+
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to generate asset: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public long getTimeoutMs() {
+        return 120_000; // 图片生成给 2 分钟
+    }
+}
