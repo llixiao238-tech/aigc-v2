@@ -40,7 +40,11 @@ public class ProjectController {
      */
     @PostMapping
     public Project createProject(@RequestBody CreateProjectRequest request) {
-        return projectService.createProject(request.getName(), request.getBaseText());
+        return projectService.createProject(
+                request.getName(),
+                request.getBaseText(),
+                request.getAspectRatio(),
+                request.getShowType());
     }
 
     /**
@@ -108,10 +112,16 @@ public class ProjectController {
     public static class CreateProjectRequest {
         private String name;
         private String baseText;
+        private Project.AspectRatio aspectRatio;
+        private Project.ShowType showType;
         public String getName() { return name; }
         public void setName(String name) { this.name = name; }
         public String getBaseText() { return baseText; }
         public void setBaseText(String baseText) { this.baseText = baseText; }
+        public Project.AspectRatio getAspectRatio() { return aspectRatio; }
+        public void setAspectRatio(Project.AspectRatio aspectRatio) { this.aspectRatio = aspectRatio; }
+        public Project.ShowType getShowType() { return showType; }
+        public void setShowType(Project.ShowType showType) { this.showType = showType; }
     }
 
     public static class UpdateProjectRequest {

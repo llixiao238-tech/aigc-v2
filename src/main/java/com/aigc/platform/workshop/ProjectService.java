@@ -48,10 +48,12 @@ public class ProjectService {
      * 创建项目：保存基础文稿 → 创建 AI 解析 Job
      */
     @Transactional
-    public Project createProject(String name, String baseText) {
+    public Project createProject(String name, String baseText, Project.AspectRatio aspectRatio, Project.ShowType showType) {
         Project project = Project.builder()
                 .name(name)
                 .baseText(baseText)
+                .aspectRatio(aspectRatio)
+                .showType(showType)
                 .status(Project.ProjectStatus.PARSING)
                 .build();
         project = projectRepository.save(project);

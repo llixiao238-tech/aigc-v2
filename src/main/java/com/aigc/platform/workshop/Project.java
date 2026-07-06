@@ -26,6 +26,16 @@ public class Project {
     @Column(nullable = false)
     private String name;
 
+    /** 画面比例 */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "aspect_ratio", nullable = false)
+    private AspectRatio aspectRatio;
+
+    /** 剧目类型 */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "show_type", nullable = false)
+    private ShowType showType;
+
     /** 基础文稿（小说原文段落、原创灵感文本等） */
     @Column(name = "base_text", columnDefinition = "TEXT")
     private String baseText;
@@ -57,5 +67,21 @@ public class Project {
         DRAFT,
         /** 已确认，可正常使用 */
         ACTIVE
+    }
+
+    /** 画面比例 */
+    public enum AspectRatio {
+        /** 16:9 横屏 */
+        RATIO_16_9,
+        /** 9:16 竖屏 */
+        RATIO_9_16
+    }
+
+    /** 剧目类型 */
+    public enum ShowType {
+        /** 动画漫剧 */
+        ANIMATION,
+        /** 仿真人剧 */
+        LIVE_ACTION
     }
 }
