@@ -1,0 +1,27 @@
+spring:
+  datasource:
+    url: jdbc:sqlite:data/test.db
+    driver-class-name: org.sqlite.JDBC
+
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.community.dialect.SQLiteDialect
+
+app:
+  storage:
+    root-dir: data
+  account:
+    default-username: admin
+    default-password: admin123
+    initial-token-balance: 1000000
+  model:
+    text:
+      default-provider: mock
+    image:
+      default-provider: mock
+    video:
+      default-provider: mock
