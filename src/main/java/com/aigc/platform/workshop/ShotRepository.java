@@ -23,4 +23,12 @@ public interface ShotRepository extends JpaRepository<Shot, Long> {
      * 按分集删除所有分镜
      */
     void deleteByEpisodeId(Long episodeId);
+
+    List<Shot> findByEpisodeIdIn(List<Long> episodeIds);
+
+    long countByEpisodeId(Long episodeId);
+
+    long countByEpisodeIdAndStatus(Long episodeId, Shot.Status status);
+
+    void deleteByEpisodeIdIn(List<Long> episodeIds);
 }

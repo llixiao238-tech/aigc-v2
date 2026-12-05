@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ProjectWorkspace — UI Redesign Prototype</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;600;700&display=swap');
+
+  :root {
+    --bg-page: #0a0a0f;
+    --bg-card: rgba(255,255,255,0.03);
+    --bg-card-hover: rgba(255,255,255,0.06);
+    --bg-hover: rgba(255,255,255,0.04);
+    --bg-input: rgba(255,255,255,0.04);
+    --border-subtle: rgba(255,255,255,0.06);
+    --border-default: rgba(255,255,255,0.1);
+    --border-strong: rgba(255,255,255,0.18);
+    --text-primary: #f0f0f5;
+    --text-secondary: #a0a0b8;
+    --text-muted: #6b6b80;
+    --accent: #8b5cf6;
+    --accent-light: rgba(139,92,246,0.15);
+    --accent-glow: rgba(139,92,246,0.25);
+    --blue: #3b82f6;
+    --blue-light: rgba(59,130,246,0.15);
+    --green: #22c55e;
+    --green-light: rgba(34,197,94,0.12);
+    --amber: #f59e0b;
+    --amber-light: rgba(245,158,11,0.12);
+    --red: #ef4444;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-xl: 18px;
+    --font: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: var(--font);
+    background: var(--bg-page);
+    color: var(--text-primary);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* ---- Ambient Background ---- */
+  .page-bg {
+    position: fixed; inset: 0; z-index: 0; pointer-events: none;
+    background:
+      radial-gradient(ellipse 80% 50% at 50% -10%, rgba(139,92,246,0.06) 0%, transparent 60%),
+      radial-gradient(ellipse 60% 40% at 80% 100%, rgba(59,130,246,0.03) 0%, transparent 50%);
+  }
+  .page-noise {
+    position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: 0.025;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    background-size: 128px 128px;
+  }
+
+  /* ---- Container ---- */
+  .container {
+    position: relative; z-index: 1;
+    max-width: 1200px; margin: 0 auto; padding: 32px 32px 80px;
+  }
+
+  /* ---- Header ---- */
+  .page-header {
+    display: flex; align-items: center; gap: 16px; margin-bottom: 40px;
+  }
+  .back-btn {
+    width: 36px; height: 36px; border-radius: var(--radius-sm);
+    background: var(--bg-card); border: 1px solid var(--border-subtle);
+    color: var(--text-secondary); cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    transition: all 200ms var(--ease-out);
+  }
+  .back-btn:hover { background: var(--bg-hover); border-color: var(--border-default); color: var(--text-primary); }
+  .back-btn:active { transform: scale(0.95); }
+  .back-btn svg { width: 16px; height: 16px; }
+
+  .project-identity {
+    display: flex; align-items: center; gap: 14px; flex: 1;
+  }
+  .project-avatar {
+    width: 44px; height: 44px; border-radius: var(--radius-md);
+    background: linear-gradient(135deg, var(--accent), #a855f7, #ec4899);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 20px; font-weight: 700; color: white;
+    box-shadow: 0 0 20px rgba(139,92,246,0.2);
+    flex-shrink: 0;
+  }
+  .project-title {
+    font-size: 26px; font-weight: 500; letter-spacing: 0.01em;
+    color: var(--text-primary);
+  }
+
+  .header-tags {
+    display: flex; gap: 8px; margin-left: auto; align-items: center;
+  }
+  .tag-pill {
+    padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 500;
+    border: 1px solid var(--border-subtle); color: var(--text-secondary);
+    background: var(--bg-card);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .tag-pill .dot {
+    width: 6px; height: 6px; border-radius: 50%;
+  }
+  .tag-pill.tag-green .dot { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .tag-pill.tag-gray .dot { background: var(--text-muted); }
+
+  /* ---- Section ---- */
+  .section { margin-bottom: 48px; }
+  .section-label {
+    font-size: 11px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.12em; color: var(--text-muted);
+    margin-bottom: 16px; padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  /* ---- Asset Cards (Glass Morphism) ---- */
+  .asset-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 16px;
+  }
+  .asset-card {
+    position: relative; overflow: hidden; border-radius: var(--radius-lg);
+    background: var(--bg-card);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--border-subtle);
+    padding: 24px; cursor: pointer;
+    transition: all 250ms var(--ease-out);
+  }
+  .asset-card::before {
+    content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    opacity: 0.8;
+  }
+  .asset-card.card-script::before { background: linear-gradient(90deg, var(--accent), #a855f7); }
+  .asset-card.card-settings::before { background: linear-gradient(90deg, var(--blue), #60a5fa); }
+  .asset-card:hover {
+    background: var(--bg-card-hover);
+    border-color: var(--border-default);
+    transform: translateY(-2px);
+    box-shadow: 0 8px 32px rgba(0,0,0,0.3), 0 0 0 1px rgba(255,255,255,0.04);
+  }
+  .asset-card:active { transform: translateY(0) scale(0.99); }
+
+  .asset-icon {
+    width: 48px; height: 48px; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+    margin-bottom: 16px; flex-shrink: 0;
+  }
+  .card-script .asset-icon {
+    background: linear-gradient(135deg, rgba(124,58,237,0.25), rgba(168,85,247,0.1));
+  }
+  .card-settings .asset-icon {
+    background: linear-gradient(135deg, rgba(59,130,246,0.25), rgba(96,165,250,0.1));
+  }
+  .asset-icon svg { width: 22px; height: 22px; }
+
+  .asset-title {
+    font-size: 16px; font-weight: 600; margin-bottom: 6px; color: var(--text-primary);
+  }
+  .asset-desc {
+    font-size: 13px; color: var(--text-muted); margin-bottom: 16px; line-height: 1.5;
+  }
+  .asset-action {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 13px; font-weight: 500; color: var(--text-secondary);
+    transition: all 200ms var(--ease-out);
+  }
+  .asset-action svg { width: 14px; height: 14px; transition: transform 200ms var(--ease-out); }
+  .asset-card:hover .asset-action { color: var(--accent); }
+  .asset-card:hover .asset-action svg { transform: translateX(3px); }
+
+  /* ---- Episode Toolbar ---- */
+  .episode-toolbar {
+    display: flex; align-items: center; gap: 12px; margin-bottom: 16px;
+  }
+  .search-box {
+    flex: 1; max-width: 320px; position: relative;
+  }
+  .search-box .search-icon {
+    position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
+    color: var(--text-muted); width: 15px; height: 15px;
+  }
+  .search-box input {
+    width: 100%; padding: 8px 12px 8px 36px; border-radius: var(--radius-sm);
+    background: var(--bg-input); border: 1px solid var(--border-subtle);
+    color: var(--text-primary); font-size: 13px; font-family: var(--font);
+    outline: none; transition: all 200ms var(--ease-out);
+  }
+  .search-box input::placeholder { color: var(--text-muted); }
+  .search-box input:hover { border-color: var(--border-default); }
+  .search-box input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139,92,246,0.1); }
+  .search-box .shortcut {
+    position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+    font-size: 11px; color: var(--text-muted); padding: 2px 6px;
+    background: rgba(255,255,255,0.06); border-radius: 4px;
+    border: 1px solid var(--border-subtle);
+  }
+
+  .btn-new {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 16px; border-radius: var(--radius-sm);
+    background: var(--accent); color: white;
+    font-size: 13px; font-weight: 500; border: none; cursor: pointer;
+    font-family: var(--font);
+    transition: all 200ms var(--ease-out);
+  }
+  .btn-new:hover { background: #7c3aed; transform: translateY(-1px); box-shadow: 0 4px 16px rgba(139,92,246,0.3); }
+  .btn-new:active { transform: translateY(0) scale(0.97); }
+  .btn-new svg { width: 15px; height: 15px; }
+
+  /* ---- Episode List ---- */
+  .episode-list {
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .episode-row {
+    display: flex; align-items: center; gap: 14px;
+    padding: 16px 18px; border-radius: var(--radius-md);
+    background: var(--bg-card); border: 1px solid var(--border-subtle);
+    cursor: pointer; position: relative;
+    transition: all 200ms var(--ease-out);
+  }
+  .episode-row::before {
+    content: ''; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px;
+    border-radius: 0 3px 3px 0; background: transparent;
+    transition: background 200ms var(--ease-out);
+  }
+  .episode-row:hover {
+    background: var(--bg-card-hover); border-color: var(--border-default);
+    transform: translateX(4px);
+    box-shadow: 0 4px 20px rgba(0,0,0,0.2);
+  }
+  .episode-row:hover::before { background: var(--accent); }
+  .episode-row:active { transform: translateX(2px) scale(0.995); }
+
+  .ep-number {
+    width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+    background: var(--accent-light); color: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 700;
+  }
+  .ep-info { flex: 1; min-width: 0; }
+  .ep-title {
+    font-size: 14px; font-weight: 500; color: var(--text-primary);
+    margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .ep-meta {
+    display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--text-muted);
+  }
+  .ep-meta-item {
+    display: flex; align-items: center; gap: 4px;
+  }
+  .ep-meta-item svg { width: 12px; height: 12px; }
+  .ep-meta-item.done { color: var(--green); }
+  .ep-meta-item.pending { color: var(--text-muted); }
+
+
+
+  .ep-status {
+    flex-shrink: 0;
+  }
+  .ep-status-badge {
+    padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 500;
+  }
+  .ep-status-badge.status-pending { background: rgba(255,255,255,0.06); color: var(--text-muted); }
+  .ep-status-badge.status-active { background: var(--green-light); color: var(--green); }
+
+  .ep-enter {
+    flex-shrink: 0; opacity: 0; transform: translateX(-4px);
+    transition: all 200ms var(--ease-out);
+    color: var(--accent);
+  }
+  .ep-enter svg { width: 16px; height: 16px; }
+  .episode-row:hover .ep-enter { opacity: 1; transform: translateX(0); }
+
+  /* ---- Animations ---- */
+  @keyframes fadeInUp {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .anim-in { animation: fadeInUp 0.5s var(--ease-out) both; }
+  .anim-d1 { animation-delay: 0.05s; }
+  .anim-d2 { animation-delay: 0.1s; }
+  .anim-d3 { animation-delay: 0.15s; }
+  .anim-d4 { animation-delay: 0.2s; }
+  .anim-d5 { animation-delay: 0.25s; }
+  .anim-d6 { animation-delay: 0.3s; }
+  .anim-d7 { animation-delay: 0.35s; }
+  .anim-d8 { animation-delay: 0.4s; }
+  .anim-d9 { animation-delay: 0.45s; }
+
+  /* ---- Annotation ---- */
+  .prototype-badge {
+    position: fixed; bottom: 20px; right: 20px; z-index: 100;
+    padding: 8px 16px; border-radius: var(--radius-sm);
+    background: rgba(139,92,246,0.15); border: 1px solid rgba(139,92,246,0.3);
+    color: var(--accent); font-size: 12px; font-weight: 500;
+    backdrop-filter: blur(12px);
+  }
+</style>
+</head>
+<body>
+
+<div class="page-bg"></div>
+<div class="page-noise"></div>
+
+<div class="container">
+
+  <!-- Header -->
+  <div class="page-header anim-in">
+    <button class="back-btn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+    </button>
+    <div class="project-identity">
+      <div class="project-avatar">西</div>
+      <span class="project-title">西游记</span>
+    </div>
+    <div class="header-tags">
+      <span class="tag-pill tag-gray">
+        <span class="dot"></span>16:9 横屏
+      </span>
+      <span class="tag-pill tag-gray">
+        <span class="dot"></span>仿真人剧
+      </span>
+      <span class="tag-pill tag-green">
+        <span class="dot"></span>进行中
+      </span>
+    </div>
+  </div>
+
+  <!-- Section: Project Assets -->
+  <div class="section">
+    <div class="section-label anim-in anim-d1">项目资产 / Project Assets</div>
+    <div class="asset-grid">
+      <!-- Script Card -->
+      <div class="asset-card card-script anim-in anim-d2">
+        <div class="asset-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#8b5cf6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="16" y1="13" x2="8" y2="13"/>
+            <line x1="16" y1="17" x2="8" y2="17"/>
+            <line x1="10" y1="9" x2="8" y2="9"/>
+          </svg>
+        </div>
+        <div class="asset-title">剧本</div>
+        <div class="asset-desc">2 篇剧本已创建，包含总纲与分集剧本</div>
+        <span class="asset-action">
+          进入创作
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </span>
+      </div>
+
+      <!-- Settings Card -->
+      <div class="asset-card card-settings anim-in anim-d3">
+        <div class="asset-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </div>
+        <div class="asset-title">设定</div>
+        <div class="asset-desc">角色 18 · 场景 19 · 道具 10</div>
+        <span class="asset-action">
+          进入创作
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section: Episode Creation -->
+  <div class="section">
+    <div class="section-label anim-in anim-d4">分集创作 / Episodes</div>
+    <div class="episode-toolbar anim-in anim-d5">
+      <div class="search-box">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input type="text" placeholder="搜索分集名称…" />
+        <span class="shortcut">⌘K</span>
+      </div>
+      <button class="btn-new">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        新建分集
+      </button>
+    </div>
+
+    <div class="episode-list">
+      <!-- Episode 1 -->
+      <div class="episode-row anim-in anim-d6">
+        <div class="ep-number">1</div>
+        <div class="ep-info">
+          <div class="ep-title">第1集：灵根育孕仙胎出</div>
+          <div class="ep-meta">
+            <span class="ep-meta-item done">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              已绑定剧本
+            </span>
+            <span class="ep-meta-item pending">分镜 0</span>
+            <span class="ep-meta-item pending">定稿 0</span>
+          </div>
+        </div>
+        <div class="ep-status">
+          <span class="ep-status-badge status-pending">待规划</span>
+        </div>
+        <div class="ep-enter">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+      </div>
+
+      <!-- Episode 2 -->
+      <div class="episode-row anim-in anim-d7">
+        <div class="ep-number">2</div>
+        <div class="ep-info">
+          <div class="ep-title">第2集：心性修持大道生</div>
+          <div class="ep-meta">
+            <span class="ep-meta-item done">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              已绑定剧本
+            </span>
+            <span class="ep-meta-item pending">分镜 0</span>
+            <span class="ep-meta-item pending">定稿 0</span>
+          </div>
+        </div>
+        <div class="ep-status">
+          <span class="ep-status-badge status-pending">待规划</span>
+        </div>
+        <div class="ep-enter">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+      </div>
+
+      <!-- Episode 3 (In Progress) -->
+      <div class="episode-row anim-in anim-d8">
+        <div class="ep-number" style="background: var(--green-light); color: var(--green);">3</div>
+        <div class="ep-info">
+          <div class="ep-title">第3集：四海千山皆拱伏</div>
+          <div class="ep-meta">
+            <span class="ep-meta-item done">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              已绑定剧本
+            </span>
+            <span class="ep-meta-item" style="color: var(--accent);">分镜 12</span>
+            <span class="ep-meta-item pending">定稿 3</span>
+          </div>
+
+        </div>
+        <div class="ep-status">
+          <span class="ep-status-badge status-active">制作中</span>
+        </div>
+        <div class="ep-enter">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+      </div>
+
+      <!-- Episode 4 (Completed) -->
+      <div class="episode-row anim-in anim-d9">
+        <div class="ep-number" style="background: var(--accent-light); color: var(--accent);">4</div>
+        <div class="ep-info">
+          <div class="ep-title">第4集：官封弼马心何足</div>
+          <div class="ep-meta">
+            <span class="ep-meta-item done">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              已绑定剧本
+            </span>
+            <span class="ep-meta-item done">分镜 24</span>
+            <span class="ep-meta-item done">定稿 24</span>
+          </div>
+
+        </div>
+        <div class="ep-status">
+          <span class="ep-status-badge" style="background: var(--accent-light); color: var(--accent);">已完成</span>
+        </div>
+        <div class="ep-enter">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<div class="prototype-badge">UI Redesign Prototype — ProjectWorkspace</div>
+
+</body>
+</html>

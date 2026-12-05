@@ -2,8 +2,10 @@ package com.aigc.platform.workshop;
 
 import com.aigc.platform.shared.common.BusinessException;
 import com.aigc.platform.shared.storage.AssetStorage;
+import com.aigc.platform.shared.context.UserContext;
 import com.aigc.platform.shared.task.GenerationJob;
 import com.aigc.platform.shared.task.GenerationJobRepository;
+import com.aigc.platform.shared.task.JobSubmissionGuard;
 import com.aigc.platform.shared.task.JobStatus;
 import com.aigc.platform.shared.task.JobType;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,6 +30,8 @@ public class AssetService {
     private final AssetRepository assetRepository;
     private final AssetStorage assetStorage;
     private final GenerationJobRepository jobRepository;
+    private final JobSubmissionGuard jobSubmissionGuard;
+    private final OutputRepository outputRepository;
     private final ObjectMapper objectMapper;
 
     /**
@@ -35,7 +39,10 @@ public class AssetService {
      */
     @Transactional(readOnly = true)
     public List<Asset> getProjectAssets(Long projectId, Asset.Category category, String tag) {
-        List<Asset> assets = assetRepository.findByScopeAndProjectId(Asset.Scope.PROJECT, projectId);
+        // 同时包含项目素材（PROJECT）与成品入库的素材库素材（LIBRARY，如分镜帧图/视频成品），
+        // 否则「分镜产物导入参考 / 拖入帧图」创建的 LIBRARY 素材在参考区永远匹配不到
+        List<Asset> assets = assetRepository.findByScopeInAndProjectId(
+                java.util.List.of(Asset.Scope.PROJECT, Asset.Scope.LIBRARY), projectId);
 
         // 按类别筛选
         if (category != null) {
@@ -66,10 +73,11 @@ public class AssetService {
 
     /**
      * 手动上传素材
+     * 当 shotId 不为空时，同时为该分镜创建一个 Output 记录，使素材直接出现在分镜素材区域
      */
     @Transactional
     public Asset uploadAsset(Long projectId, MultipartFile file, String name,
-                             Asset.Category category, List<String> tags, Long settingId) {
+                             Asset.Category category, List<String> tags, Long settingId, Long shotId) {
         try {
             String contentType = file.getContentType();
             // 用 AssetStorage 存储文件
@@ -91,6 +99,21 @@ public class AssetService {
                     .build();
             asset = assetRepository.save(asset);
             log.info("Asset uploaded for project {}: {}", projectId, fileRef);
+
+            // 如果指定了 shotId，同时为分镜创建 Output 记录
+            if (shotId != null) {
+                Output.Type outputType = contentType != null && contentType.startsWith("video/")
+                        ? Output.Type.VIDEO : Output.Type.FRAME;
+                Output output = Output.builder()
+                        .shotId(shotId)
+                        .type(outputType)
+                        .fileRef(fileRef)
+                        .status(Output.Status.DRAFT)
+                        .build();
+                outputRepository.save(output);
+                log.info("Output created for shot {} from uploaded asset {}", shotId, asset.getId());
+            }
+
             return asset;
         } catch (IOException e) {
             throw new RuntimeException("Failed to upload asset: " + e.getMessage(), e);
@@ -101,7 +124,8 @@ public class AssetService {
      * AI 生成素材（创建 Job）
      */
     @Transactional
-    public GenerationJob generateAsset(Long projectId, String prompt, Asset.Category category, Long settingId) {
+    public GenerationJob generateAsset(Long projectId, String prompt, Asset.Category category,
+                                       Long settingId, String model) {
         try {
             // 构建 job.input JSON
             var inputNode = objectMapper.createObjectNode();
@@ -113,6 +137,10 @@ public class AssetService {
             } else {
                 inputNode.putNull("settingId");
             }
+            // 图像模型可选：不传则由平台默认图模型出图
+            if (model != null && !model.isBlank()) {
+                inputNode.put("model", model);
+            }
             String input = objectMapper.writeValueAsString(inputNode);
 
             GenerationJob job = GenerationJob.builder()
@@ -120,11 +148,15 @@ public class AssetService {
                     .targetType("Project")
                     .targetId(projectId)
                     .status(JobStatus.PENDING)
+                    .userId(UserContext.get())
                     .input(input)
                     .build();
+            jobSubmissionGuard.assertSubmittable(job);
             job = jobRepository.save(job);
             log.info("Generate asset job created for project {}", projectId);
             return job;
+        } catch (BusinessException be) {
+            throw be;
         } catch (Exception e) {
             throw new RuntimeException("Failed to create generate asset job: " + e.getMessage(), e);
         }
@@ -158,10 +190,11 @@ public class AssetService {
      * 编辑素材
      */
     @Transactional
-    public Asset updateAsset(Long id, String name, List<String> tags) {
+    public Asset updateAsset(Long id, String name, List<String> tags, Asset.Category category) {
         Asset asset = getAsset(id);
-        if (name != null) asset.setName(name);
+        if (name != null && !name.isBlank()) asset.setName(name.trim());
         if (tags != null) asset.setTags(tagsToJson(tags));
+        if (category != null) asset.setCategory(category);
         return assetRepository.save(asset);
     }
 

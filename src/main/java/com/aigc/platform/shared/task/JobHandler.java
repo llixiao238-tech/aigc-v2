@@ -25,4 +25,12 @@ public interface JobHandler {
     default long getTimeoutMs() {
         return 60_000;
     }
+
+    /**
+     * 是否允许重试（默认允许）
+     * 对于会产生多个副作用的任务（如批量创建实体），应返回 false
+     */
+    default boolean isRetryable() {
+        return true;
+    }
 }

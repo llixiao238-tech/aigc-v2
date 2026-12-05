@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>62 人班级并发测试 · 需求确认与实施方案</title>
+<style>
+  :root{
+    --ink:#0f172a; --ink-2:#475569; --ink-3:#94a3b8;
+    --line:#e2e8f0; --bg:#f8fafc; --card:#ffffff;
+    --brand:#2563eb; --ok:#16a34a; --warn:#d97706; --bad:#dc2626;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.7 "Microsoft YaHei","PingFang SC",-apple-system,"Segoe UI",sans-serif;}
+  .wrap{max-width:1080px;margin:0 auto;padding:40px 28px 72px}
+  header{border-bottom:2px solid var(--ink);padding-bottom:20px;margin-bottom:32px}
+  h1{font-size:26px;margin:0 0 8px;letter-spacing:-.3px}
+  .sub{color:var(--ink-2);font-size:13px}
+  .sub b{color:var(--ink)}
+  h2{font-size:18px;margin:40px 0 14px;padding-left:10px;border-left:4px solid var(--brand)}
+  h3{font-size:14px;margin:22px 0 10px;color:var(--ink-2);font-weight:600}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:24px 0 8px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 16px 14px}
+  .kpi .v{font-size:24px;font-weight:700;letter-spacing:-.5px;line-height:1.2}
+  .kpi .k{font-size:12px;color:var(--ink-3);margin-top:6px}
+  .kpi.ok .v{color:var(--ok)} .kpi.brand .v{color:var(--brand)} .kpi.warn .v{color:var(--warn)}
+  table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);
+    border-radius:8px;overflow:hidden;font-size:13px;margin:10px 0 6px}
+  th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:#f1f5f9;font-weight:600;font-size:12px;color:var(--ink-2);white-space:nowrap}
+  tr:last-child td{border-bottom:none}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+  code{background:#eef2f7;padding:1px 6px;border-radius:4px;font-size:12.5px;
+    font-family:"Cascadia Mono",Consolas,monospace;color:#1e40af}
+  .tag{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11.5px;font-weight:600}
+  .tag.ok{background:#dcfce7;color:#15803d}
+  .tag.warn{background:#fef3c7;color:#b45309}
+  .tag.bad{background:#fee2e2;color:#b91c1c}
+  .note{background:#fff;border:1px solid var(--line);border-left:4px solid var(--warn);
+    border-radius:6px;padding:14px 16px;margin:14px 0;font-size:13px}
+  .note.ok{border-left-color:var(--ok)}
+  .note.bad{border-left-color:var(--bad)}
+  .note b{color:var(--ink)}
+  ul,ol{margin:8px 0;padding-left:22px}
+  li{margin:5px 0}
+  .muted{color:var(--ink-3);font-size:12px}
+  footer{margin-top:48px;padding-top:16px;border-top:1px solid var(--line);
+    color:var(--ink-3);font-size:12px;display:flex;justify-content:space-between}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media(max-width:860px){.kpis{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>62 人班级并发测试 · 需求确认与实施方案</h1>
+  <div class="sub">
+    平台：AIGC 创作平台 &nbsp;·&nbsp; 模型：<b>优云智算 MiniMax H3</b> &nbsp;·&nbsp;
+    规格：<b>480P / 4 秒</b> &nbsp;·&nbsp; 确认日期：<b>2026-11-06</b> &nbsp;·&nbsp;
+    状态：<span class="tag warn">方案已定，待开工</span>
+  </div>
+</header>
+
+<div class="kpis">
+  <div class="kpi brand"><div class="v">62</div><div class="k">班级学生总数，其中 30 人提交</div></div>
+  <div class="kpi brand"><div class="v">10</div><div class="k">并发闸门（线程池与连接池同步）</div></div>
+  <div class="kpi warn"><div class="v">620</div><div class="k">预计消耗积分（含 1 条预检）</div></div>
+  <div class="kpi ok"><div class="v">0</div><div class="k">本阶段已改动代码 / 数据 / 积分</div></div>
+</div>
+
+<div class="note ok">
+  <b>一句话结论：</b>需求已锁定为「课堂并发场景验证」——检验 30 名学生同时提交时平台作业流、排队调度、教师看板与失败归因的整体表现，
+  而非单独测优云智算的 GPU 并发上限。方案采用<b>并发 10、连接池同步 10、补索引</b>，在数据库可承受范围内取得有效压力，
+  同时保证 30 条任务全部留在平台作业流中，教师端可见、失败可归因。
+</div>
+
+<div class="note">
+  <b>目标边界（已澄清）：</b>若测「课堂真实场景」，数据库与并发闸门本身就是被测对象，排队时长、看板状态、重试都是真实结论；
+  若测「供应商并发上限」，SQLite 会成为干扰并把锁错误混入失败原因，需改为直连压测。
+  <b>本次取前者</b>；后者如需要，另行立项、独立计费。
+</div>
+
+<h2>一、已确认决策</h2>
+<table>
+  <thead><tr><th>决策项</th><th>结论</th><th>依据</th></tr></thead>
+  <tbody>
+    <tr><td>测试目标</td><td>课堂并发场景下的平台整体表现</td><td>数据库与调度器属于被测对象，不绕开</td></tr>
+    <tr><td>班级规模</td><td>建满 62 人，其中 30 人提交，另 32 人零成本占位</td><td>贴合班级规模展示，且规避单用户 12 任务上限</td></tr>
+    <tr><td>教师账号</td><td>复用 <code>demo_h3</code>（TEACHER，id=45）</td><td>上一轮已验证可登录并查看画布</td></tr>
+    <tr><td>并发闸门</td><td>线程池 3 → <b>10</b>，Hikari 连接池 8 → <b>10</b></td><td>10 是历史验证可承受且留有余量的档位；只改线程池不改连接池无效</td></tr>
+    <tr><td>投放方式</td><td>先 1 条 480P/4s 预检，再阶梯投放至 30 条</td><td>480P 档此前从未真实执行，预检失败即停，最多损失 20 积分</td></tr>
+    <tr><td>教师看板</td><td>新增班级聚合接口 + 扩展现有 MonitorTab</td><td>现有统计为汇总口径、任务中心为个人维度，均不满足班级逐任务可见</td></tr>
+  </tbody>
+</table>
+
+<h2>二、现状约束（已查证）</h2>
+<table>
+  <thead><tr><th>约束</th><th>实际值</th><th>对本次的影响</th></tr></thead>
+  <tbody>
+    <tr><td>任务执行线程池</td><td><code>MAX_CONCURRENT_JOBS = 3</code>，硬编码</td><td>为 SQLite 写锁事故后的保守值，非性能上限；本次改为可配置</td></tr>
+    <tr><td>数据库连接池</td><td><code>maximum-pool-size: 8</code></td><td>第二道闸门，必须与线程池同步调整</td></tr>
+    <tr><td>SQLite 写模型</td><td>WAL 已生效，<code>busy_timeout=15000</code>、<code>synchronous=NORMAL</code></td><td>读不阻塞写，但写事务仍串行；每条任务约 4~5 次写</td></tr>
+    <tr><td>历史回归</td><td>6 路并发 36 次请求触发 62 次写冲突自动重试、0 失败</td><td>写锁余量小，30 并发无回归依据，故不一步到 30</td></tr>
+    <tr><td>索引</td><td><code>generation_job</code> / <code>output</code> 无显式索引</td><td>每 2 秒 PENDING 扫描与看板聚合均为全表扫，需补索引</td></tr>
+    <tr><td>同对象去重</td><td>全局生效，不带 userId</td><td>必须为 30 名学生各建独立镜头，否则 29 条被拒</td></tr>
+    <tr><td>单用户任务上限</td><td>12（排队 + 执行）</td><td>30 人各 1 条不受影响；不可用单账号模拟</td></tr>
+    <tr><td>学生初始余额</td><td>注册默认 0 平台 token</td><td>须预先划拨，否则平台层拒绝，形成假失败</td></tr>
+    <tr><td>计费口径</td><td>平台估算 200 token/条（写死）；优云智算实扣 20 积分/条</td><td>两套账，看板必须分列展示</td></tr>
+    <tr><td>480P 档</td><td>前端档位与适配器映射均存在，但从未真实跑过</td><td>预检为必要步骤</td></tr>
+  </tbody>
+</table>
+
+<h2>三、改动清单</h2>
+<table>
+  <thead><tr><th>层</th><th>文件 / 位置</th><th>改动</th></tr></thead>
+  <tbody>
+    <tr><td>后端</td><td><code>TaskRunner.java</code></td><td>并发数改为启动参数，默认值保持 3 不变，本次以参数设 10；暴露当前执行中槽位集合供看板区分排队与执行</td></tr>
+    <tr><td>后端</td><td><code>application.yml</code></td><td>Hikari 连接池上限同步调整为 10</td></tr>
+    <tr><td>后端</td><td><code>DatabaseInitializer.java</code></td><td>以 <code>CREATE INDEX IF NOT EXISTS</code> 补充 job 状态/用户、output 关联字段索引，重启不丢</td></tr>
+    <tr><td>后端</td><td>新增班级作业聚合接口</td><td>按班级学生关联 <code>generation_job.user_id</code>，返回逐任务状态、耗时、双轨消耗、成片引用与失败原因</td></tr>
+    <tr><td>后端</td><td>适配器 / Handler 失败路径</td><td>保留供应商原始响应，为 <code>error</code> 增加分层标记（平台 / 调度 / 供应商 / 存储）</td></tr>
+    <tr><td>前端</td><td><code>MonitorTab.tsx</code></td><td>扩展班级逐任务表格与周期性刷新，支持按状态与学生筛选、成片播放、失败原因下钻</td></tr>
+    <tr><td>数据</td><td>本地演示库</td><td>62 个学生账号、班级关联、30 套独立项目/分集/镜头、余额划拨；执行前完整备份</td></tr>
+    <tr><td>不改动</td><td>班级与账号体系、积分台账、提交守卫、适配器协议、模型配置、生产服务器</td><td>沿用现有能力，避免扩大改动面</td></tr>
+  </tbody>
+</table>
+
+<div class="note bad">
+  <b>看板的关键细节：</b>调度器会把所有待办任务一次性标记为 RUNNING 再投入线程池，因此数据库状态无法区分「正在执行」与「在线程池内等待」。
+  看板须以执行槽位集合为准，单独标出<b>排队中 / 执行中</b>，否则 30 条会全部显示为进行中，失去队列可见性。
+</div>
+
+<h2>四、教师看板字段与失败归因</h2>
+<div class="grid2">
+  <div>
+    <h3>逐任务可见字段</h3>
+    <ul>
+      <li>学生、所属镜头、提交时间</li>
+      <li>状态：待提交 / 排队中 / 执行中 / 成功 / 失败 / 已取消</li>
+      <li>排队时长、执行时长、重试次数</li>
+      <li>平台 token 消耗（估算）与优云积分消耗（实扣）<b>分列</b></li>
+      <li>成片规格、大小、播放与下载链接</li>
+      <li>失败分层原因与原始响应摘要</li>
+    </ul>
+  </div>
+  <div>
+    <h3>失败分四层归因</h3>
+    <ul>
+      <li><b>平台层：</b>余额不足、对象去重拒绝、项目权限、参数校验</li>
+      <li><b>调度层：</b>排队超时、取消、重试耗尽、写锁冲突</li>
+      <li><b>供应商层：</b>429 限流、积分预占失败、任务 failed / blocked</li>
+      <li><b>产物层：</b>下载失败、落盘失败、产出记录写入失败</li>
+    </ul>
+    <p class="muted">每层保留原始错误码与响应体，避免只留下包装后的异常文本。</p>
+  </div>
+</div>
+
+<h2>五、成本、时长与验收</h2>
+<table>
+  <thead><tr><th>项</th><th class="num">数值</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>预检</td><td class="num">20 积分</td><td>1 条 480P / 4 秒，失败即停</td></tr>
+    <tr><td>正式投放</td><td class="num">600 积分</td><td>30 条 × 20 积分</td></tr>
+    <tr><td>合计</td><td class="num"><b>620 积分</b></td><td>余额 11920 → 约 11300，占 5.2%</td></tr>
+    <tr><td>平台 token</td><td class="num">约 6200</td><td>200 / 条 × 31 条，从学生账号划拨额度中扣</td></tr>
+    <tr><td>预计时长</td><td class="num">5 ~ 10 分钟</td><td>10 并发、单条约 55 秒，含预检与逐档观察</td></tr>
+  </tbody>
+</table>
+<h3>验收标准</h3>
+<ul>
+  <li>30 条作业全部到达终态，无丢失、无重复提交、无卡在 RUNNING</li>
+  <li>看板排队中与执行中计数与线程池实际槽位一致，状态流转可追溯</li>
+  <li>每条成功任务可播放成片，每条失败任务有分层原因与原始响应</li>
+  <li>积分对账：余额差 = 成功条数 × 20 + 预检消耗，预占变化有记录</li>
+  <li>无「模型已成功但扣费与产出整体回滚」类事故（GEN-08 回归项）</li>
+</ul>
+
+<h2>六、风险与规避</h2>
+<table>
+  <thead><tr><th>风险</th><th>规避措施</th></tr></thead>
+  <tbody>
+    <tr><td>480P 档从未实测，可能整批失败</td><td>先单跑 1 条预检；预检不通过即终止，最多 20 积分</td></tr>
+    <tr><td>任务失败时预占积分是否释放尚未验证</td><td>阶梯投放，每档核对余额与预占；不一次性投入 600 积分</td></tr>
+    <tr><td>SQLite 写锁瞬时争抢</td><td>并发限 10、连接池同步 10、补索引；上量前先跑一轮零积分 10 路写冲突回归</td></tr>
+    <tr><td>供应商限流导致整批失败</td><td>记录 429 原始响应，不自动重试放大；出现即暂停升档</td></tr>
+    <tr><td>数据污染本地演示库</td><td>执行前完整备份；62 账号与 30 作业可脚本清理，并发参数默认值随时可还原</td></tr>
+    <tr><td>生产环境版本不一致</td><td>并发限流与事务拆分属本地未提交改动，部署前须核对服务器版本</td></tr>
+  </tbody>
+</table>
+
+<h2>七、执行步骤</h2>
+<ol>
+  <li>完整备份 <code>data/app.db</code></li>
+  <li>后端改造：并发参数可配置、连接池同步、索引初始化、班级聚合接口、失败分层</li>
+  <li>后端编译与前端构建，确认类型检查通过</li>
+  <li>零积分写冲突回归：10 路并发，确认无锁异常与整批回滚</li>
+  <li>造数：62 人班级、30 套独立镜头、余额划拨</li>
+  <li>预检 1 条 480P / 4 秒，核对档位映射与计费</li>
+  <li>阶梯投放至 30 条，逐档记录余额、预占与失败分布</li>
+  <li>全程采集状态流转、耗时、双轨消耗与产物信息</li>
+  <li>教师账号登录验证看板并留存截图</li>
+  <li>输出测试报告，数据保留或清理另行确认</li>
+</ol>
+
+<div class="note">
+  <b>当前状态：</b>本文件仅为需求澄清与方案确认的产出。截至确认时点，<b>未修改任何代码、未写入任何测试数据、未消耗任何积分</b>；
+  优云智算余额仍为 11920。开工需另行下达指令。
+</div>
+
+<footer>
+  <span>AIGC 创作平台 · 需求确认文档</span>
+  <span>2026-11-06</span>
+</footer>
+
+</div>
+</body>
+</html>

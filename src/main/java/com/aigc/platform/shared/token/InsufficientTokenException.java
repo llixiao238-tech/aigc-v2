@@ -3,7 +3,7 @@ package com.aigc.platform.shared.token;
 import com.aigc.platform.shared.common.BusinessException;
 
 /**
- * Token 余额不足异常
+ * 积分余额不足异常
  */
 public class InsufficientTokenException extends BusinessException {
 

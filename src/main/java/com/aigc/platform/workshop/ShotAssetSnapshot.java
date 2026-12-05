@@ -31,4 +31,8 @@ public class ShotAssetSnapshot {
     /** 匹配时的标签快照（JSON 数组字符串） */
     @Column(columnDefinition = "TEXT")
     private String matchedTags;
+
+    /** 生成模式（IMAGE_GENERATE / VIDEO_FIRST_FRAME / VIDEO_FIRST_LAST_FRAME / VIDEO_REFERENCE / THREED_IMAGE） */
+    @Column(name = "media_type")
+    private String mediaType;
 }

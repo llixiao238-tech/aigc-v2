@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>优云智算 MiniMax H3 接入与零消耗并发测试报告</title>
+<style>
+  :root{
+    --ink:#0f172a; --ink-2:#475569; --ink-3:#94a3b8;
+    --line:#e2e8f0; --bg:#f8fafc; --card:#ffffff;
+    --brand:#2563eb; --ok:#16a34a; --warn:#d97706; --bad:#dc2626;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.7 "Microsoft YaHei","PingFang SC",-apple-system,"Segoe UI",sans-serif;}
+  .wrap{max-width:1080px;margin:0 auto;padding:40px 28px 72px}
+  header{border-bottom:2px solid var(--ink);padding-bottom:20px;margin-bottom:32px}
+  h1{font-size:26px;margin:0 0 8px;letter-spacing:-.3px}
+  .sub{color:var(--ink-2);font-size:13px}
+  .sub b{color:var(--ink)}
+  h2{font-size:18px;margin:40px 0 14px;padding-left:10px;border-left:4px solid var(--brand)}
+  h3{font-size:14px;margin:22px 0 10px;color:var(--ink-2);font-weight:600}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:24px 0 8px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 16px 14px}
+  .kpi .v{font-size:24px;font-weight:700;letter-spacing:-.5px;line-height:1.2}
+  .kpi .k{font-size:12px;color:var(--ink-3);margin-top:6px}
+  .kpi.ok .v{color:var(--ok)} .kpi.brand .v{color:var(--brand)} .kpi.warn .v{color:var(--warn)}
+  table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);
+    border-radius:8px;overflow:hidden;font-size:13px;margin:10px 0 6px}
+  th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line)}
+  th{background:#f1f5f9;font-weight:600;font-size:12px;color:var(--ink-2);white-space:nowrap}
+  tr:last-child td{border-bottom:none}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+  code{background:#eef2f7;padding:1px 6px;border-radius:4px;font-size:12.5px;
+    font-family:"Cascadia Mono",Consolas,monospace;color:#1e40af}
+  .tag{display:inline-block;padding:1px 8px;border-radius:20px;font-size:11.5px;font-weight:600}
+  .tag.ok{background:#dcfce7;color:#15803d}
+  .tag.warn{background:#fef3c7;color:#b45309}
+  .tag.bad{background:#fee2e2;color:#b91c1c}
+  .bar{height:6px;border-radius:3px;background:#e2e8f0;position:relative;min-width:70px}
+  .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--brand)}
+  .bar.q i{background:#0ea5e9}
+  .note{background:#fff;border:1px solid var(--line);border-left:4px solid var(--warn);
+    border-radius:6px;padding:14px 16px;margin:14px 0;font-size:13px}
+  .note.ok{border-left-color:var(--ok)}
+  .note.bad{border-left-color:var(--bad)}
+  .note b{color:var(--ink)}
+  ul{margin:8px 0;padding-left:22px}
+  li{margin:5px 0}
+  .muted{color:var(--ink-3);font-size:12px}
+  footer{margin-top:48px;padding-top:16px;border-top:1px solid var(--line);
+    color:var(--ink-3);font-size:12px;display:flex;justify-content:space-between}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media(max-width:860px){.kpis{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>优云智算 MiniMax H3 接入与实测验证报告</h1>
+  <div class="sub">
+    平台：AIGC 创作平台 &nbsp;·&nbsp; 目标接口：<b>https://cp.compshare.cn/minimax/v2</b> &nbsp;·&nbsp;
+    模型：<b>MiniMax-H3</b> &nbsp;·&nbsp; 测试时间：<b>2026-11-06 15:28 ~ 16:43</b> &nbsp;·&nbsp;
+    测试位置：本机（公网直连）
+  </div>
+</header>
+
+<div class="kpis">
+  <div class="kpi brand"><div class="v">128</div><div class="k">最高并发档位，全程无限流</div></div>
+  <div class="kpi ok"><div class="v">100%</div><div class="k">460 次请求成功率，0 次 429 / 5xx</div></div>
+  <div class="kpi ok"><div class="v">0</div><div class="k">压测阶段消耗积分（12000 → 12000）</div></div>
+  <div class="kpi brand"><div class="v">40</div><div class="k">一次真实任务实测消耗（768P × 4 秒）</div></div>
+</div>
+
+<div class="note ok">
+  <b>一句话结论：</b>接口已接入平台并切换为默认视频模型，鉴权与路径经零消耗探针验证通过；
+  在 1~128 并发、460 次请求的阶梯压测中，<b>没有触发任何限流（429）或服务端错误</b>，压测阶段零积分消耗、零任务创建。
+  随后用 <b>768P / 4 秒</b> 跑了一次真实任务，<b>48 秒出片、实扣 40 积分</b>，提交 → 轮询 → 下载全链路验证通过。
+  <b>但并发容量上限仍未触达</b> —— 真实生成容量取决于后端 GPU 队列，见文末边界说明。
+</div>
+
+<h2>一、接入改造清单</h2>
+<p>按「替换平台默认视频模型」的口径落地，豆包 Seedance 的存量模型保留可用路由，仅让默认槽位改指优云智算。</p>
+
+<table>
+  <thead><tr><th>文件</th><th>改动</th></tr></thead>
+  <tbody>
+    <tr><td><code>CompshareMiniMaxVideoAdapter.java</code></td><td>新增适配器（providerKey <code>compshare-minimax</code>）：提交任务 → 轮询 <code>/query/video_generation/{id}</code> → 下载入库；含 720P→768P 分辨率映射、参考图 Base64 内联、失败态识别</td></tr>
+    <tr><td><code>application.yml</code></td><td>video 段 provider 改为 <code>compshare-minimax</code>，地址 <code>https://cp.compshare.cn</code>，默认模型 <code>MiniMax-H3</code>，Key 走 <code>${COMPSHARE_API_KEY}</code> 兜底</td></tr>
+    <tr><td><code>SystemApiSlots.java</code></td><td>视频槽位元信息：providerKey / family 切到 <code>compshare-minimax</code>，文案改为「优云智算 MiniMax H3 视频凭据」</td></tr>
+    <tr><td><code>PlatformModelCatalog.java</code></td><td>登记 <code>MiniMax-H3</code>、<code>minimax-h3-lite</code>；新增「适配器族 → providerKey」映射，替代按模型名前缀猜测</td></tr>
+    <tr><td><code>ApiKeyResolver.java</code></td><td>新增 <code>providerKeyForModel()</code>，把路由判断交给平台目录</td></tr>
+    <tr><td><code>GenerateVideoJobHandler.java</code></td><td>视频任务分发改为按目录族路由，避免 <code>MiniMax-H3</code> 被旧前缀规则误判成自建工作流</td></tr>
+    <tr><td><code>ConnectivityProbe.java</code></td><td>新增 <code>compshare-minimax</code> 探针：发缺 <code>content</code> 的请求，拿 400 即证明「地址通、Key 有效、模型被识别」，不建任务不扣费</td></tr>
+    <tr><td><code>CustomProtocol / CustomModelUrls</code></td><td>协议枚举与端点模板补齐，用户在「账户中心 → 模型接入」也能自填该协议</td></tr>
+    <tr><td><code>EpisodeDetail.tsx</code></td><td>默认视频模型改为 <code>MiniMax-H3</code>，分辨率档位判断纳入新模型</td></tr>
+  </tbody>
+</table>
+
+<h3>落库结果（管理台读回）</h3>
+<table>
+  <thead><tr><th>字段</th><th>值</th></tr></thead>
+  <tbody>
+    <tr><td>槽位</td><td>video（视频生成）</td></tr>
+    <tr><td>providerKey</td><td><code>compshare-minimax</code></td></tr>
+    <tr><td>接口地址</td><td><code>https://cp.compshare.cn</code></td></tr>
+    <tr><td>默认模型</td><td><code>MiniMax-H3</code>（下拉可选 MiniMax-H3 / MiniMax-H3 Lite）</td></tr>
+    <tr><td>API Key</td><td><span class="tag ok">已配置</span> 尾号 <code>rBko</code>，落库为 AES-256-GCM 密文</td></tr>
+    <tr><td>连通性探针</td><td><span class="tag ok">连通成功</span> 鉴权与模型校验通过，HTTP 400（参数校验拒绝，未建任务）</td></tr>
+  </tbody>
+</table>
+
+<div class="note ok">
+  <b>构建验证：</b>后端 <code>mvn package</code> 通过（156 个源文件，BUILD SUCCESS）；前端 <code>tsc -b &amp;&amp; vite build</code> 通过（类型检查无错误）。
+  服务以新配置启动后，管理台读回的视频槽已指向优云智算，探针测试当场返回连通成功。
+</div>
+
+<h2>二、并发压测结果</h2>
+<p>
+压测采用阶梯加压：并发档位 <b>1 / 2 / 4 / 8 / 16 / 32 / 64</b>，每档 20 次请求；另补测 <b>128</b> 并发两档。
+三个场景全部为<b>零计费路径</b>，不产生任何生成任务。
+</p>
+
+<h3>场景 A｜免费只读接口：积分余额查询</h3>
+<table>
+  <thead><tr><th class="num">并发</th><th class="num">P50</th><th class="num">P95</th><th class="num">最大</th><th class="num">QPS</th><th>吞吐</th><th>状态码</th></tr></thead>
+  <tbody>
+    <tr><td class="num">1</td><td class="num">221</td><td class="num">264</td><td class="num">312</td><td class="num">4.4</td><td><span class="bar q"><i style="width:6%"></i></span></td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">2</td><td class="num">246</td><td class="num">292</td><td class="num">337</td><td class="num">8.0</td><td><span class="bar q"><i style="width:10%"></i></span></td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">4</td><td class="num">235</td><td class="num">257</td><td class="num">299</td><td class="num">15.7</td><td><span class="bar q"><i style="width:20%"></i></span></td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">8</td><td class="num">234</td><td class="num">247</td><td class="num">251</td><td class="num">28.6</td><td><span class="bar q"><i style="width:36%"></i></span></td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">16</td><td class="num">240</td><td class="num">256</td><td class="num">326</td><td class="num">35.6</td><td><span class="bar q"><i style="width:45%"></i></span></td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num"><b>32</b></td><td class="num">228</td><td class="num">247</td><td class="num">280</td><td class="num"><b>66.6</b></td><td><span class="bar q"><i style="width:83%"></i></span></td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">64</td><td class="num">312</td><td class="num">341</td><td class="num">361</td><td class="num">53.0</td><td><span class="bar q"><i style="width:66%"></i></span></td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">128</td><td class="num">264</td><td class="num">573</td><td class="num">576</td><td class="num">34.2</td><td><span class="bar q"><i style="width:43%"></i></span></td><td><span class="tag ok">100% 200</span></td></tr>
+  </tbody>
+</table>
+
+<h3>场景 B｜创建接口的参数校验路径（零计费）</h3>
+<p class="muted">请求体故意缺失 <code>content</code> 数组，服务端在参数校验层直接返回 400 —— 不创建任务、不预占积分。这是最贴近真实提交链路又不花钱的压法。</p>
+<table>
+  <thead><tr><th class="num">并发</th><th class="num">P50</th><th class="num">P95</th><th class="num">最大</th><th class="num">QPS</th><th>吞吐</th><th>状态码</th></tr></thead>
+  <tbody>
+    <tr><td class="num">1</td><td class="num">212</td><td class="num">272</td><td class="num">295</td><td class="num">4.6</td><td><span class="bar"><i style="width:6%"></i></span></td><td><span class="tag ok">100% 400</span></td></tr>
+    <tr><td class="num">2</td><td class="num">215</td><td class="num">265</td><td class="num">283</td><td class="num">9.0</td><td><span class="bar"><i style="width:11%"></i></span></td><td><span class="tag ok">100% 400</span></td></tr>
+    <tr><td class="num">4</td><td class="num">207</td><td class="num">275</td><td class="num">280</td><td class="num">17.5</td><td><span class="bar"><i style="width:22%"></i></span></td><td><span class="tag ok">100% 400</span></td></tr>
+    <tr><td class="num">8</td><td class="num">206</td><td class="num">296</td><td class="num">306</td><td class="num">28.6</td><td><span class="bar"><i style="width:36%"></i></span></td><td><span class="tag ok">100% 400</span></td></tr>
+    <tr><td class="num">16</td><td class="num">200</td><td class="num">213</td><td class="num">216</td><td class="num">48.7</td><td><span class="bar"><i style="width:61%"></i></span></td><td><span class="tag ok">100% 400</span></td></tr>
+    <tr><td class="num"><b>32</b></td><td class="num">215</td><td class="num">242</td><td class="num">245</td><td class="num"><b>78.6</b></td><td><span class="bar"><i style="width:100%"></i></span></td><td><span class="tag ok">100% 400</span></td></tr>
+    <tr><td class="num">64</td><td class="num">279</td><td class="num">316</td><td class="num">318</td><td class="num">62.3</td><td><span class="bar"><i style="width:78%"></i></span></td><td><span class="tag ok">100% 400</span></td></tr>
+    <tr><td class="num">128</td><td class="num">263</td><td class="num">311</td><td class="num">332</td><td class="num">50.8</td><td><span class="bar"><i style="width:64%"></i></span></td><td><span class="tag ok">100% 400</span></td></tr>
+  </tbody>
+</table>
+
+<h3>场景 C｜免费只读接口：任务列表</h3>
+<table>
+  <thead><tr><th class="num">并发</th><th class="num">P50</th><th class="num">P95</th><th class="num">最大</th><th class="num">QPS</th><th>状态码</th></tr></thead>
+  <tbody>
+    <tr><td class="num">1</td><td class="num">231</td><td class="num">287</td><td class="num">293</td><td class="num">4.2</td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">2</td><td class="num">224</td><td class="num">351</td><td class="num">1591</td><td class="num">6.7</td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">4</td><td class="num">230</td><td class="num">255</td><td class="num">259</td><td class="num">17.0</td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">8</td><td class="num">230</td><td class="num">359</td><td class="num">365</td><td class="num">25.3</td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">16</td><td class="num">222</td><td class="num">242</td><td class="num">249</td><td class="num">44.4</td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">32</td><td class="num">470</td><td class="num">479</td><td class="num">479</td><td class="num">41.1</td><td><span class="tag ok">100% 200</span></td></tr>
+    <tr><td class="num">64</td><td class="num">219</td><td class="num">240</td><td class="num">242</td><td class="num">79.8</td><td><span class="tag ok">100% 200</span></td></tr>
+  </tbody>
+</table>
+
+<h3>怎么读这组数据</h3>
+<ul>
+  <li><b>没有 429，也没有 5xx。</b>1~128 并发、460 次请求，平台侧一次限流都没触发。官方文档确实没有公布任何 QPS / 并发上限，实测与此一致。</li>
+  <li><b>延迟基本钉在 200~280ms。</b>这是「本机 → 公网网关」的一次往返加网关处理，随并发几乎没有膨胀，说明服务端处理路径足够轻。</li>
+  <li><b>吞吐在 32 并发就到顶（约 60~80 QPS），64/128 并发时反而下降。</b>这是压测端先饱和的典型特征：单进程 Python + 每请求新建连接，线程与握手成本成了瓶颈，<b>不是服务端扛不住</b>。所以「上限」这项测不出来，只能说明「128 并发以内没被拒绝」。</li>
+  <li>场景 C 在 32 并发出现一次 470ms 的平台期，2 并发有一次 1591ms 的毛刺，均为单次抖动，不影响结论。</li>
+</ul>
+
+<h2>三、零消耗凭证</h2>
+<div class="grid2">
+  <div>
+    <table>
+      <thead><tr><th>取数点</th><th class="num">可用积分</th><th class="num">预占积分</th><th class="num">任务总数</th></tr></thead>
+      <tbody>
+        <tr><td>压测前</td><td class="num">12000</td><td class="num">0</td><td class="num">0</td></tr>
+        <tr><td>每个场景后</td><td class="num">12000</td><td class="num">0</td><td class="num">0</td></tr>
+        <tr><td>压测后（含 128 并发）</td><td class="num"><b>12000</b></td><td class="num"><b>0</b></td><td class="num"><b>0</b></td></tr>
+        <tr><td>真实任务前</td><td class="num">12000</td><td class="num">0</td><td class="num">0</td></tr>
+        <tr><td>真实任务提交后</td><td class="num">11960</td><td class="num">40</td><td class="num">1</td></tr>
+        <tr><td>真实任务成功后</td><td class="num"><b>11960</b></td><td class="num"><b>0</b></td><td class="num"><b>1</b></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">余额与任务数都是调官方免费接口读的，不是估算。前四行属于零消耗压测阶段；后两行是随后补跑的一次真实任务。</p>
+  </div>
+  <div class="note ok" style="margin-top:0">
+    <b>为什么能零消耗压创建接口：</b><br>
+    优云智算的扣费时机是「提交成功后按预估<b>预占</b>积分，任务 succeeded 才转实扣，failed / cancelled / blocked 释放」。
+    我们的请求在<b>参数校验层</b>就被 400 拒掉（<code>content is required</code>），根本没进到预占那一步。
+    实测 <code>reserved_points</code> 全程为 0，任务列表 <code>total</code> 全程为 0，两条独立证据互相印证。
+  </div>
+</div>
+
+<h2>四、真实任务端到端验证（补测）</h2>
+<p>压测只能证明网关扛得住，证明不了能出片。因此补跑了一次真实任务，用<b>与适配器 <code>buildBody</code> 完全一致的请求体</b>直连官方接口。</p>
+
+<table>
+  <thead><tr><th>观测点</th><th>实测结果</th></tr></thead>
+  <tbody>
+    <tr><td>请求配置</td><td>MiniMax-H3 · 768P · 4 秒 · 16:9 · 有声 · 无水印 · <code>use_context_ir=false</code></td></tr>
+    <tr><td>提交响应</td><td>HTTP 200，556 ms，返回 <code>{"task_id": "01a1b005-…d4fd"}</code></td></tr>
+    <tr><td>积分预占</td><td>提交瞬间 <code>reserved_points=40</code>，可用 12000 → 11960</td></tr>
+    <tr><td>状态流转</td><td><code>running</code>（5~43 秒，<code>estimated_remaining_seconds</code> 由 72 递减）→ <code>succeeded</code>（48 秒）</td></tr>
+    <tr><td>产物地址</td><td>成功响应的 <code>task.content.url</code> 直链</td></tr>
+    <tr><td>视频规格</td><td>2.77 MB · 1344×768（16:9）· 4.48 秒 · H.264 + AAC 音轨</td></tr>
+    <tr><td>下载耗时</td><td>1.38 秒（本机公网直连）</td></tr>
+    <tr><td>实扣积分</td><td><b>40 积分</b>（<code>usage.total_seconds=4</code>，按请求时长计费，不按容器实际 4.48 秒）</td></tr>
+    <tr><td>任务列表</td><td><code>total</code> 0 → 1，状态 succeeded</td></tr>
+  </tbody>
+</table>
+
+<div class="note ok">
+  <b>适配器的解析路径与真实响应完全对得上：</b>
+  提交取 <code>task_id</code>、轮询取 <code>task.status</code>、成功取 <code>task.content.url</code>，
+  三条都命中代码里的<b>首选候选路径</b>（第一优先级），不是兜底分支碰巧生效。
+  中间态 <code>running</code> 不在终态集合内会按设计继续轮询，实测 10 个轮询周期后正常收敛到 succeeded。
+  计费口径也确认了：<b>按请求的 duration 计费</b>，与最终封装时长无关。
+</div>
+
+<div class="note ok">
+  <b>平台内完整链路已补验通过（作业 140）。</b>
+  用 TEACHER 演示账号在平台内“新建项目 → 建镜头 → 生成视频”，走
+  <code>GenerateVideoJobHandler</code> → <code>CompshareMiniMaxVideoAdapter</code> → 素材入库全链路：
+  50 秒轮询到 <code>succeeded</code>，产物落盘 <code>data/generated/140/…mp4</code>（1.51 MB / 1344×768 / 4.48 秒），
+  平台按估算扣 200 token，优云智算实扣 40 积分（余额 11920）。
+  适配器日志完整打出「提交任务 → 9 次 running 轮询 → video stored as fileRef」三段记录，说明 Java 侧代码真实跑通了，不只是协议对齐。
+</div>
+
+<p><b>仍未验证的部分（需要时再补）：</b></p>
+<ul>
+  <li><b>参考图 / 首尾帧模式。</b><code>first_frame</code>、<code>last_frame</code>、<code>reference_image</code> 三条素材分支与 Base64 内联没跑过，纯文生路径已通。</li>
+  <li><b>失败与审核拦截路径。</b><code>failed</code> / <code>blocked</code> 时预占积分是否按文档释放未实测 —— 要么故意构造失败，要么送审敏感内容，性价比低，留作已知风险。</li>
+  <li><b>并发容量上限。</b>H3 是异步任务制，决定并发的是后端 GPU 队列深度，只有同时压多个真实任务才会暴露排队与限流，成本按条数线性增长。</li>
+</ul>
+
+<h2>五、成本参考</h2>
+<table>
+  <thead><tr><th>档位</th><th class="num">积分/秒</th><th class="num">4 秒单条</th><th class="num">5 秒单条</th><th class="num">12000 积分可产</th></tr></thead>
+  <tbody>
+    <tr><td>480P</td><td class="num">5</td><td class="num">20</td><td class="num">25</td><td class="num">约 600 条 / 480 条</td></tr>
+    <tr><td>768P（前端 720P）</td><td class="num">10</td><td class="num">40</td><td class="num">50</td><td class="num">约 300 条 / 240 条</td></tr>
+    <tr><td>1080P</td><td class="num">19</td><td class="num">76</td><td class="num">95</td><td class="num">约 157 条 / 126 条</td></tr>
+    <tr><td>4K</td><td class="num">22</td><td class="num">88</td><td class="num">110</td><td class="num">约 136 条 / 109 条</td></tr>
+  </tbody>
+</table>
+<p class="muted">未计 <code>use_context_ir</code>（+5/条）与参考视频输入费（按输入时长 10 分/秒）。当前 12000 积分包为 ¥99，有效期至 2027-02。</p>
+<p><b>实测校验：</b>768P / 4 秒的单条任务实扣 <b>40 积分</b>，与上表完全一致，说明「单价 × 请求时长」的口径没有隐藏的最低保底费。当前剩余 11960 积分，768P / 4 秒还能跑 <b>299 条</b>。</p>
+
+<h2>六、上线前要补的动作</h2>
+<ul>
+  <li><b>服务器上重填一次 Key。</b>本次配置写在本地开发库 <code>data/app.db</code>，部署到 192.168.83.35 后需在「控制台 → 系统配置 → 视频生成」重新保存一次（或注入 <code>COMPSHARE_API_KEY</code> 环境变量让其播种）。</li>
+  <li><b>存量画布节点。</b>历史节点若存的是 <code>doubao-seedance-*</code>，会按目录族继续走火山方舟适配器，需要 ARK Key 仍然有效；想统一改走 H3 的话，重选一次模型即可。</li>
+  <li><b>参考图模式首次使用时盯日志</b>关键词：<code>MiniMax H3 task</code> 的 status 流转、<code>video stored as fileRef</code>。纯文生路径已验证，参考图分支是下一个风险点。</li>
+</ul>
+
+<footer>
+  <span>AIGC 创作平台 · 模型接入验证</span>
+  <span>2026-11-06</span>
+</footer>
+
+</div>
+</body>
+</html>

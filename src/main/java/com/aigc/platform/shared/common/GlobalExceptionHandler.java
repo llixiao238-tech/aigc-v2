@@ -21,13 +21,20 @@ import java.util.stream.Collectors;
 public class GlobalExceptionHandler {
 
     /**
-     * 业务异常 → 400
+     * 业务异常 → 按错误码映射状态码（缺省 400）
      */
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ErrorResponse> handleBusiness(BusinessException ex) {
         log.warn("Business exception: [{}] {}", ex.getCode(), ex.getMessage());
+        HttpStatus status = switch (ex.getCode() == null ? "" : ex.getCode()) {
+            case "FORBIDDEN" -> HttpStatus.FORBIDDEN;
+            case "CONFLICT" -> HttpStatus.CONFLICT;
+            // 429 让程序化调用方能直接按状态码做退避重试
+            case "TOO_MANY_ACTIVE_JOBS" -> HttpStatus.TOO_MANY_REQUESTS;
+            default -> HttpStatus.BAD_REQUEST;
+        };
         return ResponseEntity
-                .status(HttpStatus.BAD_REQUEST)
+                .status(status)
                 .body(ErrorResponse.of(ex.getCode(), ex.getMessage()));
     }
 
@@ -59,6 +66,16 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 静态资源链未命中（无匹配路由）→ 404
+     */
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<ErrorResponse> handleNoResource(org.springframework.web.servlet.resource.NoResourceFoundException ex) {
+        return ResponseEntity
+                .status(HttpStatus.NOT_FOUND)
+                .body(ErrorResponse.of("NOT_FOUND", "请求的资源不存在"));
+    }
+
+    /**
      * 非法参数 → 400
      */
     @ExceptionHandler(IllegalArgumentException.class)
@@ -69,13 +86,121 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 其他未捕获异常 → 500
+     * 其他未捕获异常 -> 500
+     * 返回具体原因：按根因分类给出数据库/外部接口问题的中文描述，
+     * 其余异常附根因类名与消息，前端可直接展示排障
      */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleGeneric(Exception ex) {
         log.error("Unhandled exception", ex);
+        Throwable root = rootCause(ex);
+        String reason = describeRootCause(root);
+
+        // 上游模型/存储问题单独归类：CLI 与 Agent 需要「可重试」的明确信号，
+        // 否则只能看到一个 500 + 中文文案，无法判断该不该退避重试。
+        UpstreamKind kind = classify(root);
+        if (kind != null) {
+            return ResponseEntity
+                    .status(kind.status)
+                    .body(ErrorResponse.of(kind.code, kind.message,
+                            root.getClass().getName() + ": " + root.getMessage()));
+        }
+
         return ResponseEntity
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ErrorResponse.of("INTERNAL_ERROR", "服务器内部错误"));
+                .body(ErrorResponse.of("INTERNAL_ERROR", reason,
+                        root.getClass().getName() + ": " + root.getMessage()));
+    }
+
+    /** 归类后的上游/存储故障 */
+    private record UpstreamKind(String code, HttpStatus status, String message) {
+    }
+
+    /**
+     * 把根因归类为可机器处理的错误码；无法归类返回 null（走通用 500）
+     */
+    private static UpstreamKind classify(Throwable root) {
+        String cls = root.getClass().getName();
+        String msg = root.getMessage() == null ? "" : root.getMessage();
+        String lower = (cls + " " + msg).toLowerCase(java.util.Locale.ROOT);
+
+        // 账户欠费 / 额度用尽 / 限流
+        if (lower.contains("overdue") || lower.contains("insufficient balance")
+                || lower.contains("quota") || lower.contains("too many requests")
+                || lower.contains("rate limit") || lower.contains("429")) {
+            return new UpstreamKind("UPSTREAM_QUOTA_EXCEEDED", HttpStatus.TOO_MANY_REQUESTS,
+                    "上游模型额度或账户余额不足，请稍后重试或充值");
+        }
+        // 上游鉴权失败：重试无意义
+        if (lower.contains("401") || lower.contains("unauthorized")
+                || lower.contains("invalid api key") || lower.contains("authentication")) {
+            return new UpstreamKind("UPSTREAM_AUTH_FAILED", HttpStatus.BAD_GATEWAY,
+                    "上游模型鉴权失败，请检查模型 API Key 配置");
+        }
+        // 超时
+        if (root instanceof java.net.SocketTimeoutException
+                || lower.contains("timed out") || lower.contains("timeout")) {
+            return new UpstreamKind("UPSTREAM_TIMEOUT", HttpStatus.GATEWAY_TIMEOUT,
+                    "上游服务响应超时，可安全重试");
+        }
+        // SQLite 写锁冲突
+        if (lower.contains("sqlite_busy") || lower.contains("database is locked")) {
+            return new UpstreamKind("DB_BUSY", HttpStatus.SERVICE_UNAVAILABLE,
+                    "数据库写入繁忙，请稍后重试");
+        }
+        // 连接不可用
+        if (root instanceof java.net.SocketException
+                || lower.contains("connection reset") || lower.contains("connection refused")) {
+            return new UpstreamKind("UPSTREAM_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                    "上游服务不可用，请稍后重试");
+        }
+        return null;
+    }
+
+    /** 沿 cause 链取最深层根因 */
+    private static Throwable rootCause(Throwable ex) {
+        Throwable cur = ex;
+        while (cur.getCause() != null && cur.getCause() != cur) {
+            cur = cur.getCause();
+        }
+        return cur;
+    }
+
+    /** 把根因翻译成可直接展示给用户的中文原因（超长截断） */
+    private static String describeRootCause(Throwable root) {
+        String cls = root.getClass().getSimpleName();
+        String msg = root.getMessage() == null ? "" : root.getMessage();
+        String lower = msg.toLowerCase(java.util.Locale.ROOT);
+        String shortMsg = msg.length() > 300 ? msg.substring(0, 300) + "..." : msg;
+        if (lower.contains("sqlit") || lower.contains("database is locked")) {
+            if (msg.contains("SQLITE_BUSY") || lower.contains("database is locked")) {
+                return "数据库繁忙（有其他写入占用），请稍后重试";
+            }
+            if (msg.contains("SQLITE_CORRUPT") || lower.contains("malformed")) {
+                return "数据库文件损坏（disk image malformed），请联系管理员检查数据文件";
+            }
+            if (msg.contains("no transaction is active")) {
+                return "数据库事务状态异常，请重试；若持续出现请联系管理员检查数据库";
+            }
+            if (msg.contains("SQLITE_CONSTRAINT")) {
+                return "数据库约束冲突：" + shortMsg;
+            }
+            if (msg.contains("SQLITE_READONLY") || msg.contains("SQLITE_CANTOPEN")) {
+                return "数据库文件不可写，请检查文件权限";
+            }
+            return "数据库错误：" + shortMsg;
+        }
+        if (root instanceof java.net.SocketTimeoutException
+                || lower.contains("timed out") || lower.contains("timeout")) {
+            return "调用外部 AI 接口超时（服务未响应），请稍后重试";
+        }
+        if (root instanceof java.net.SocketException
+                || lower.contains("connection reset") || lower.contains("connection refused")) {
+            return "与外部 AI 接口的连接被中断，请稍后重试";
+        }
+        if (msg.isEmpty()) {
+            return "服务器内部错误（" + cls + "）";
+        }
+        return "服务器内部错误：" + shortMsg + "（" + cls + "）";
     }
 }

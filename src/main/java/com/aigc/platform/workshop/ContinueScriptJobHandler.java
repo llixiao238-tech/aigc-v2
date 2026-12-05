@@ -12,7 +12,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 
@@ -28,6 +27,7 @@ public class ContinueScriptJobHandler implements JobHandler {
     private final ScriptRepository scriptRepository;
     private final AdapterRegistry adapterRegistry;
     private final ObjectMapper objectMapper;
+    private final ScriptVersionService scriptVersionService;
 
     @Override
     public JobType getJobType() {
@@ -35,7 +35,10 @@ public class ContinueScriptJobHandler implements JobHandler {
     }
 
     @Override
-    @Transactional
+    // 注意：此处故意不加事务注解 —— 模型调用耗时可达数分钟，
+    // 事务包裹会把 HTTP 调用关进同一个 SQLite 写事务：先读表固定 WAL 快照，
+    // 期间其他任务提交写入后，本事务再写就会抛 SQLITE_BUSY_SNAPSHOT（busy_timeout 不生效），
+    // 导致「模型已成功、扣费与落库却整体回滚」。落库依赖各自 Repository 的独立短事务。
     public String execute(GenerationJob job) {
         try {
             // 从 job.input 解析参数
@@ -66,6 +69,8 @@ public class ContinueScriptJobHandler implements JobHandler {
             script.setSource(Script.Source.AI_CONTINUE);
             script.setUpdatedAt(LocalDateTime.now());
             scriptRepository.save(script);
+            // AI 续写结果作为新版本
+            scriptVersionService.snapshot(script, ScriptVersion.Source.AGENT_EDIT);
 
             log.info("Script {} continued", scriptId);
             return continuation;

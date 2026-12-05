@@ -1,8 +1,22 @@
 spring:
-  # SQLite 数据源
+  # 敏感配置外置：模型 API Key 等密钥放在 config/secrets.properties（不入库、不进 Git）
+  config:
+    import: optional:file:./config/secrets.properties
+  # SQLite 数据源 — busy_timeout 防止写锁冲突；WAL 模式让读不阻塞写（后台生成任务持锁时登录读不再 500）
   datasource:
-    url: jdbc:sqlite:data/app.db
+    # busy_timeout 写入 URL 参数（sqlite-jdbc 会把查询参数当 pragma 执行），
+    # synchronous=NORMAL 是 WAL 模式下推荐的落盘策略（兼顾安全与写入速度）
+    url: jdbc:sqlite:data/app.db?busy_timeout=15000&journal_mode=WAL&synchronous=NORMAL
     driver-class-name: org.sqlite.JDBC
+    hikari:
+      # 每个新连接再显式设置一次 busy_timeout：URL 参数在个别驱动版本上不生效时兜底
+      connection-init-sql: "PRAGMA busy_timeout=15000"
+      # SQLite 只允许单写（写事务串行），读可以并发。
+      # 实测：把这个值从 8 提到 16 后，写事务之间的 BUSY_SNAPSHOT 明显变多，
+      # 反而要靠重试兜底。62 人并发提交时 8 个连接轮转已经足够（每个请求毫秒级），
+      # 保持保守值 + SqliteBusyRetry 才是正解。
+      maximum-pool-size: 8
+      minimum-idle: 4
 
   # JPA / Hibernate 配置
   jpa:
@@ -24,12 +38,28 @@ spring:
 # 服务器配置
 server:
   port: 8080
+  # 强制 HTTP 请求/响应使用 UTF-8 编码
+  servlet:
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
 
 # 应用自定义配置
 app:
+  # 任务调度：同时在执行的生成任务上限（并发闸门）
+  # 超出部分保持 PENDING 排队，可随时用环境变量调整，不必改代码
+  task:
+    max-concurrent-jobs: ${AIGC_MAX_CONCURRENT_JOBS:8}
+  # API Key 加密密钥（用户自有模型 Key 落库 AES-GCM 加密用；生产环境务必更换）
+  security:
+    api-key-aes-secret: aigc-platform-local-dev-secret-change-me
   # 文件存储根目录
   storage:
     root-dir: data
+  # 技能库快照（存在外部文件时优先用它，便于更新数据时无需重发 jar）
+  skills:
+    seed-path: ${AIGC_SKILLS_SEED:/opt/aigc/skills/skills-catalog.json}
   # 默认用户配置（原型阶段）
   account:
     default-username: admin
@@ -37,15 +67,118 @@ app:
     initial-token-balance: 1000000
   # 模型适配配置
   model:
-    # 默认 provider（原型阶段使用 mock）
+    # 文本模型 — Doubao via OpenAI-compatible API（火山方舟 Coding 端点）
     text:
-      default-provider: mock
+      default-provider: deepseek
+      provider-key: deepseek
+      api-key: ${TEXT_API_KEY:}
+      base-url: https://ark.cn-beijing.volces.com/api/coding/v3
+      model: doubao-seed-2.0-mini
+      # 关闭思考模式（推理模型会额外花时间做 chain-of-thought，关闭后响应更快）
+      thinking-enabled: false
     image:
-      default-provider: mock
+      default-provider: volcengine
+      provider-key: volcengine
+      api-key: ${ARK_API_KEY:}
+      base-url: https://ark.cn-beijing.volces.com/api/v3
+      model: doubao-seedream-5-0-260128
+    # 视频 — 优云智算托管 MiniMax H3（异步任务式：提交 -> 轮询 -> 取产物）
+    # Key 落库在「系统配置 -> 视频生成」槽位（AES 加密），此处仅作出厂兜底
     video:
-      default-provider: mock
+      default-provider: compshare-minimax
+      provider-key: compshare-minimax
+      api-key: ${COMPSHARE_API_KEY:}
+      base-url: https://cp.compshare.cn
+      model: MiniMax-H3
+    # 万相 3.0 视频 — Tokengine AI 网关（OpenAI Video 协议：/v1/videos 提交 + 轮询）
+    # Key 落库在「系统配置 -> 万相视频」槽位（AES 加密），此处仅作出厂兜底
+    wan:
+      provider-key: tokengine-video
+      api-key: ${TOKENGINE_API_KEY:}
+      base-url: https://tokengineai.cn
+      model: wan3.0-video
+    # 3D模型 - 腾讯混元3D (TokenHub OpenAI兼容接口)
+    threed:
+      default-provider: hunyuan
+      provider-key: hunyuan
+      api-key: ${HUNYUAN_API_KEY:}
+      base-url: https://tokenhub.tencentmaas.com/v1/api/3d
+      model: hy-3d-3.0
+    # Zealman 镜像 MiniMax H3 视频模型（云端 ComfyUI 工作流 API）
+    zealman:
+      base-url: https://uu1111173-78590db471d6.westd.seetacloud.com:8443
+      provider-key: zealman
+      # ================= 参考生视频（Fisher 优化加速版，替代旧 minimax-h3-workflow-api） =================
+      # 有参考图（1~3张）-> Fisher 多图参考分支（Ref2VA）；无参考图 -> Fisher 文生视频分支（T2VA 兜底）
+      fisher-t2v-workflow-id: minimax-h3-fisher-t2v-int8
+      fisher-ref-workflow-id: minimax-h3-fisher-ref-int8
+      # 文生视频分支（T2VA）动态输入节点
+      fisher-t2v-prompt-field: '234:value'
+      fisher-t2v-aspect-ratio-field: '235:aspect_ratio'
+      fisher-t2v-megapixels-field: '235:megapixels'
+      fisher-t2v-duration-field: '236:value'
+      fisher-t2v-seed-field: '306:noise_seed'
+      # 多图参考分支（Ref2VA）动态输入节点（3 个 LoadImage 槽位，不足 3 张时第 1 张补满）
+      fisher-ref-prompt-field: '339:value'
+      fisher-ref-aspect-ratio-field: '340:aspect_ratio'
+      fisher-ref-megapixels-field: '340:megapixels'
+      fisher-ref-duration-field: '350:value'
+      fisher-ref-seed-field: '348:noise_seed'
+      fisher-ref-image-node-fields: '362:image,364:image,365:image'
+      # ResolutionSelector 预设映射：key=前端 aspectRatio，value=ResolutionSelector 预设字符串
+      # （4:3/3:4/21:9 暂回退到 16:9，待确认节点预设字符串后补充）
+      fisher-aspect-ratio-map: {'16:9':'16:9 (Widescreen)','9:16':'9:16 (Portrait Widescreen)','1:1':'1:1 (Square)'}
+      # 画质 -> megapixels（H3 原生画布面积上限 768x1344 ≈ 1.03MP）
+      # 注意：ResolutionSelector 会将宽高对齐到 32 的倍数，1.0MP 在 1:1 等画幅下
+      # 生成 1024x1024 ≈ 1.05MP 会超过 H3 上限导致报错，故 1080P/4K 封顶到 0.9MP（16:9 约 1280x720）
+      fisher-megapixels-map: {'480P':0.4,'720P':0.9,'1080P':0.9,'4K':0.9}
+      # ================= 首帧/首尾帧生视频（MiniMaxH3ImageToVideo，保留旧工作流） =================
+      first-last-workflow-id: minimax_h3_首尾帧生视频
+      # 首尾帧工作流的图片节点（137=首帧, 139=尾帧）
+      first-last-image-node-fields: '137:image,139:image'
+      # input_values 中的动态输入节点（格式 节点ID:字段名），每次请求由适配器生成
+      text-node-field: '146:prompt'
+      seed-node-field: '129:noise_seed'
+      # 画幅/时长动态节点：由前端 aspectRatio/resolution/duration 参数计算后写入
+      width-node-field: '145:自定义宽'
+      height-node-field: '145:自定义高'
+      duration-node-field: '147:value'
+      # 画幅映射：key=前端 aspectRatio，value="宽,高"（720P 基准，会被 resolution-scale 放大并对齐到32的倍数）
+      aspect-ratio-map:
+        '16:9': '864,480'
+        '9:16': '480,864'
+        '1:1': '704,704'
+        '4:3': '768,576'
+        '3:4': '576,768'
+        '21:9': '1008,432'
+      # 画质缩放倍率：key=前端 resolution（基准 16:9 = 864x480，即 scale 1.0 为 480p）
+      resolution-scale:
+        '480P': '1.0'
+        '720P': '1.5'
+        '1080P': '2.25'
+        '4K': '4.5'
+      # 首尾帧工作流的固定参数
+      first-last-default-input-values:
+        '92:filename_prefix': 'comfyui'
+        '92:format': 'auto'
+        '92:codec': 'auto'
+        '124:steps': 25
+        '124:denoise': 1
+        '127:weight_dtype': 'default'
+        '128:type': 'minimax'
+        '128:device': 'default'
+        '130:fps': 24
+        '130:bit_depth': 8
+        '145:预设分辨率': '自定义'
+        '145:批量大小': 1
+        '145:缩放倍数': '32'
+        '148:sage_attention': 'auto'
 
 logging:
   level:
     com.aigc.platform: DEBUG
     org.hibernate.SQL: DEBUG
+  file:
+    name: logs/app.log
+  pattern:
+    file: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"

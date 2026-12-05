@@ -35,6 +35,14 @@ public class Script {
     @Column(nullable = false)
     private Scope scope;
 
+    /** 集数编号（第X集） */
+    @Column(name = "episode_no")
+    private Integer episodeNo;
+
+    /** 剧本标题（不含"第X集："前缀） */
+    @Column(name = "title")
+    private String title;
+
     /** 剧本正文 */
     @Column(columnDefinition = "TEXT")
     private String content;

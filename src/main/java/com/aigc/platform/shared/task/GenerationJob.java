@@ -22,6 +22,10 @@ public class GenerationJob {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    /** 发起用户 ID（创建时从请求上下文捕获，供异步执行时传递用户上下文） */
+    @Column(name = "user_id")
+    private Long userId;
+
     /** 任务类型 */
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
@@ -34,6 +38,10 @@ public class GenerationJob {
     /** 目标实体 ID */
     @Column(name = "target_id")
     private Long targetId;
+
+    /** 归属剧集 ID（用于按集统计积分消耗，null = 项目级/主体级生成） */
+    @Column(name = "episode_id")
+    private Long episodeId;
 
     /** 任务状态 */
     @Enumerated(EnumType.STRING)
@@ -65,6 +73,11 @@ public class GenerationJob {
     @Column(name = "retry_count")
     @Builder.Default
     private Integer retryCount = 0;
+
+    /** 取消请求标记：执行中的任务无法强杀，由执行器在安全点收尾为 CANCELLED */
+    @Column(name = "cancel_requested")
+    @Builder.Default
+    private Boolean cancelRequested = false;
 
     /** 错误信息 */
     @Column(columnDefinition = "TEXT")
@@ -115,6 +128,15 @@ public class GenerationJob {
         this.finishedAt = LocalDateTime.now();
     }
 
+    /** 请求取消（执行中的任务在安全点收尾） */
+    public void requestCancel() {
+        this.cancelRequested = true;
+    }
+
+    public boolean isCancelRequested() {
+        return Boolean.TRUE.equals(this.cancelRequested);
+    }
+
     /**
      * 增加重试次数，返回是否还能重试
      */
@@ -138,6 +160,29 @@ public class GenerationJob {
      */
     public boolean canRetry() {
         return this.retryCount < MAX_RETRY;
+    }
+
+    /**
+     * 失败类型（计算属性，不落库）
+     *
+     * 学生侧只看到 {@link #getFailureLabel()}；原始 error 仍原样保存，
+     * 只供教师/管理员在任务中心排查。历史任务无需回填数据即可正确显示。
+     */
+    @Transient
+    public JobFailureKind getFailureKind() {
+        if (this.status != JobStatus.FAILED) {
+            return null;
+        }
+        return JobFailureTranslator.classify(this.error);
+    }
+
+    /**
+     * 失败类型的中文名，前端直接展示，避免前后端各维护一套文案
+     */
+    @Transient
+    public String getFailureLabel() {
+        JobFailureKind kind = getFailureKind();
+        return kind == null ? null : kind.getLabel();
     }
 
     private static final int MAX_RETRY = 2;

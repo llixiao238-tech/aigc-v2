@@ -1,0 +1,35 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    image: aigc-backend:latest
+    container_name: aigc-backend
+    ports:
+      - "8080:8080"
+    volumes:
+      # 持久化 SQLite 数据与日志
+      - ./data:/app/data
+      - ./logs:/app/logs
+    environment:
+      # 与 application.yml 一致；如需覆盖 AI API Key，在此注入
+      - SPRING_DATASOURCE_URL=jdbc:sqlite:data/app.db?busy_timeout=30000
+      # - APP_MODEL_TEXT_API_KEY=your-key
+      # - APP_MODEL_IMAGE_API_KEY=your-key
+      # - APP_MODEL_VIDEO_API_KEY=your-key
+      # - APP_MODEL_THREED_API_KEY=your-key
+    restart: unless-stopped
+
+  nginx:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    image: aigc-nginx:latest
+    container_name: aigc-nginx
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    restart: unless-stopped

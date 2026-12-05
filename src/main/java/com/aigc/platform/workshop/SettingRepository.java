@@ -9,4 +9,8 @@ public interface SettingRepository extends JpaRepository<Setting, Long> {
     List<Setting> findByProjectId(Long projectId);
 
     List<Setting> findByProjectIdAndCategory(Long projectId, Setting.Category category);
+
+    long countByProjectId(Long projectId);
+
+    void deleteByProjectId(Long projectId);
 }

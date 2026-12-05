@@ -1,0 +1,185 @@
+package com.aigc.platform.account;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 平台预置模型目录（创作侧模型选择器数据源）
+ *
+ * 这里登记的是「平台当前实际可用」的模型，前端模型下拉与管理员配置页的
+ * 默认模型下拉都以本目录为准，避免出现选择器指向已下线模型的情况。
+ *
+ * 单独抽成组件是因为两个上游都要用：
+ * - UserCustomModelService：账户中心的平台目录展示与连通性测试
+ * - SystemApiConfigService：管理员配置默认模型时的白名单校验
+ */
+@Component
+public class PlatformModelCatalog {
+
+    /** 火山方舟视频端点（Seedance 存量模型仍走这里，与平台默认视频槽解耦） */
+    private static final String ARK_VIDEO_BASE = "https://ark.cn-beijing.volces.com/api/v3";
+
+    /** 优云智算模型 API 端点（视频与图像同域，共用一个积分账户） */
+    private static final String COMPSHARE_BASE = "https://cp.compshare.cn";
+
+    /** Tokengine AI 网关（万相 3.0 视频，OpenAI Video 协议：/v1/videos） */
+    private static final String TOKENGINE_BASE = "https://tokengineai.cn";
+
+    /** 目录条目（family 决定探针形态；defaultBaseUrl 仅作展示与测试） */
+    public record PlatformModel(String id, String name, String spec, String modality,
+                                String provider, String family, String defaultBaseUrl, boolean requiresKey) {
+    }
+
+    private final Map<String, PlatformModel> index = new LinkedHashMap<>();
+
+    /**
+     * 已停用模型 ID 集合（来自 app.model.disabled，逗号分隔）
+     *
+     * 供应商欠费、模型下线、端点不可达时，把模型 ID 加进这个配置即可：
+     * 前端选择器不再展示、账户中心平台目录不再展示、生成入口直接拒绝，
+     * 不必改代码重新发版。恢复时删掉对应 ID 重启即可。
+     */
+    private final Set<String> disabled;
+
+    public PlatformModelCatalog(
+            @Value("${app.model.text.base-url:}") String textBaseUrl,
+            @Value("${app.model.image.base-url:}") String imageBaseUrl,
+            @Value("${app.model.video.base-url:}") String videoBaseUrl,
+            @Value("${app.model.threed.base-url:}") String threedBaseUrl,
+            @Value("${app.model.zealman.base-url:}") String zealmanBaseUrl,
+            @Value("${app.model.disabled:}") String disabledIds) {
+
+        this.disabled = Arrays.stream(nz(disabledIds).split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+
+        register("doubao-seed-2.0-mini", "Doubao Seed 2.0 Mini", "文本创作 · 剧本 / 分镜 / 需求细化", "TEXT",
+                "火山方舟 Ark", "openai-text", textBaseUrl, true);
+        register("doubao-seedream-5-0-260128", "Doubao Seedream 5.0", "文生图 · 参考图", "IMAGE",
+                "火山方舟 Ark", "ark-image", imageBaseUrl, true);
+        register("doubao-seedream-5-0-pro-260628", "Doubao Seedream 5.0 Pro", "精细绘制 · 局部重绘", "IMAGE",
+                "火山方舟 Ark", "ark-image", imageBaseUrl, true);
+        register("qwen-image", "Qwen-Image", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
+                "优云智算 Compshare", "compshare-image", COMPSHARE_BASE, true);
+        register("doubao-seedance-2-0-260128", "Seedance 2.0", "720P-2K · 高质量", "VIDEO",
+                "火山方舟 Ark", "ark-video", ARK_VIDEO_BASE, true);
+        register("doubao-seedance-2-0-fast-260128", "Seedance 2.0 Fast", "720P-2K · 极速", "VIDEO",
+                "火山方舟 Ark", "ark-video", ARK_VIDEO_BASE, true);
+        register("doubao-seedance-2-0-mini-260615", "Seedance 2.0 Mini", "720P-2K · 轻量", "VIDEO",
+                "火山方舟 Ark", "ark-video", ARK_VIDEO_BASE, true);
+        register("MiniMax-H3", "MiniMax H3", "文生 / 参考生 · 480P-4K", "VIDEO",
+                "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
+        register("minimax-h3-lite", "MiniMax H3 Lite", "轻量 · 文生 / 参考生", "VIDEO",
+                "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
+        register("minimax-h3", "MiniMax H3（自建工作流）", "云端工作流 · 参考生视频", "VIDEO",
+                "云端工作流 ComfyUI", "zealman", zealmanBaseUrl, false);
+        register("wan3.0-video-prime", "万相 3.0 Video Prime", "文生 / 首帧图生 · 480P-1080P · 高质量", "VIDEO",
+                "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
+        register("wan3.0-video", "万相 3.0 Video", "文生 / 首帧图生 · 480P-1080P", "VIDEO",
+                "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
+        register("hy-3d-3.0", "混元3D 3.0", "图生3D / 文生3D", "THREED",
+                "腾讯混元 TokenHub", "hunyuan", threedBaseUrl, true);
+        register("hy-3d-3.1", "混元3D 3.1", "图生3D / 文生3D · 高精度", "THREED",
+                "腾讯混元 TokenHub", "hunyuan", threedBaseUrl, true);
+    }
+
+    private void register(String id, String name, String spec, String modality,
+                          String provider, String family, String defaultBaseUrl, boolean requiresKey) {
+        index.put(id, new PlatformModel(id, name, spec, modality, provider, family,
+                nz(defaultBaseUrl), requiresKey));
+    }
+
+    private static String nz(String s) {
+        return s == null ? "" : s.trim();
+    }
+
+    /** 全部可选条目（保持展示顺序，已停用的不返回） */
+    public List<PlatformModel> all() {
+        return enabledStream().collect(Collectors.toList());
+    }
+
+    /** 内部：过滤掉已停用条目后的流 */
+    private java.util.stream.Stream<PlatformModel> enabledStream() {
+        return index.values().stream().filter(p -> !disabled.contains(p.id()));
+    }
+
+    /** 该模型是否已被停用（仍留在登记表中，故 get() 依然能取到，便于路由与排障） */
+    public boolean isDisabled(String modelId) {
+        return modelId != null && disabled.contains(modelId);
+    }
+
+    /** 当前停用名单（只读） */
+    public Set<String> disabledIds() {
+        return Set.copyOf(disabled);
+    }
+
+    public PlatformModel get(String modelId) {
+        return modelId == null ? null : index.get(modelId);
+    }
+
+    public boolean contains(String modelId) {
+        return modelId != null && index.containsKey(modelId);
+    }
+
+    /** 按模态过滤（IMAGE / VIDEO / THREED），已停用的不返回 */
+    public List<PlatformModel> byModality(String modality) {
+        if (modality == null) return List.of();
+        String m = modality.toUpperCase();
+        return enabledStream()
+                .filter(p -> p.modality().equals(m))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * 按适配器族过滤
+     *
+     * 图像与视频的 provider 同为 volcengine，模态也不足以区分平台槽位，
+     * 故配置页的默认模型白名单按 family 取：ark-image / ark-video / hunyuan。
+     */
+    public List<PlatformModel> byFamily(String family) {
+        if (family == null) return List.of();
+        return enabledStream()
+                .filter(p -> p.family().equals(family))
+                .collect(Collectors.toList());
+    }
+
+    public boolean containsInFamily(String family, String modelId) {
+        return byFamily(family).stream().anyMatch(p -> p.id().equals(modelId));
+    }
+
+    /**
+     * 适配器族 -> 注册表里的 providerKey
+     *
+     * 图像与视频在 volcengine 下共用 providerKey，而 compshare / zealman 各自独立，
+     * 按 family 映射一次，任务分发处就不必重复判断模型名前缀。
+     * 优云的图像（Qwen-Image）与视频（MiniMax H3）端点同域但适配器不同，故分成两个 providerKey；
+     * 凭据仍复用同一个视频槽（同一积分账户，无必要让管理员填两遍 Key）。
+     */
+    public static String providerKeyOfFamily(String family) {
+        if (family == null) return null;
+        return switch (family) {
+            case "ark-image", "ark-video" -> "volcengine";
+            case "compshare-minimax" -> "compshare-minimax";
+            case "compshare-image" -> "compshare-image";
+            case "tokengine-video" -> "tokengine-video";
+            case "zealman" -> "zealman";
+            case "hunyuan" -> "hunyuan";
+            default -> null;
+        };
+    }
+
+    /** 某模态下可选的模型 ID 集合 */
+    public Set<String> idsByModality(String modality) {
+        return byModality(modality).stream().map(PlatformModel::id).collect(Collectors.toSet());
+    }
+}

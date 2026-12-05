@@ -1,0 +1,114 @@
+/* ============================================================
+   AIGC Platform — Animation Tokens
+   Import in main.tsx AFTER index.css to override/extend variables.
+   ============================================================ */
+
+:root {
+  /* ---- Duration Tokens ---- */
+  --duration-instant: 100ms;
+  --duration-fast: 200ms;
+  --duration-normal: 300ms;
+  --duration-slow: 500ms;
+
+  /* ---- Easing Tokens ---- */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* ---- Button press feedback ---- */
+  --btn-press-scale: 0.97;
+  --btn-press-duration: 100ms;
+}
+
+/* ---- Global button press micro-interaction ---- */
+.btn-primary,
+.btn-secondary,
+.btn-danger,
+.btn-ghost {
+  transition:
+    transform var(--btn-press-duration) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out);
+}
+
+.btn-primary:active:not(:disabled),
+.btn-secondary:active:not(:disabled),
+.btn-danger:active:not(:disabled),
+.btn-ghost:active:not(:disabled) {
+  transform: scale(var(--btn-press-scale));
+}
+
+/* ---- Focus-visible ring animation ---- */
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible,
+.btn-danger:focus-visible,
+.btn-ghost:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  transition: outline-offset var(--duration-instant) var(--ease-out);
+}
+
+/* ---- Input focus glow ---- */
+.input:focus,
+.select:focus {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb, 139, 92, 246), 0.15);
+  transition: border-color var(--duration-fast) var(--ease-out),
+              box-shadow var(--duration-fast) var(--ease-out);
+}
+
+/* ---- Select dropdown unified style ---- */
+.select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  padding-right: 32px !important;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out),
+              box-shadow var(--duration-fast) var(--ease-out),
+              background-color var(--duration-fast) var(--ease-out);
+}
+.select:hover {
+  border-color: var(--border-strong, #475569) !important;
+  background-color: var(--bg-hover, rgba(255,255,255,0.04));
+}
+.select:focus {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.15) !important;
+}
+.select:active {
+  background-color: var(--bg-card, rgba(255,255,255,0.06));
+}
+.select option {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  padding: 8px;
+}
+
+/* ---- Card hover elevation (subtle lift) ---- */
+.lib-asset-card,
+.lib-work-card {
+  transition:
+    transform var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+.lib-asset-card:active:not(:disabled),
+.lib-work-card:active:not(:disabled) {
+  transform: translateY(-1px) scale(0.98);
+}
+
+/* ---- Reduced motion: disable all animations ---- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

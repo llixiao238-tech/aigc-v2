@@ -1,0 +1,1179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>短剧专业化能力补齐功能需求书 v1.0</title>
+<style>
+  :root{
+    --bg:#e9effa;
+    --card:#ffffff;
+    --ink:#1b2233;
+    --muted:#5d6779;
+    --line:#dbe3f1;
+    --accent:#2f5bd3;
+    --accent-soft:#eef3ff;
+    --ok:#1f7a4d;
+    --ok-soft:#e9f7ef;
+    --warn:#a15c00;
+    --warn-soft:#fff5e6;
+    --danger:#b42318;
+    --danger-soft:#fff1f0;
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;
+    line-height:1.78;
+    font-size:14px;
+  }
+  .layout{
+    display:grid;
+    grid-template-columns:270px minmax(0,1fr);
+    gap:28px;
+    max-width:1320px;
+    margin:0 auto;
+    padding:32px 24px 90px;
+  }
+  nav.toc{
+    position:sticky;
+    top:24px;
+    align-self:start;
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:14px;
+    padding:18px 16px;
+    font-size:12.5px;
+    max-height:calc(100vh - 48px);
+    overflow:auto;
+  }
+  nav.toc strong{
+    display:block;
+    font-size:12px;
+    letter-spacing:.08em;
+    color:var(--muted);
+    margin-bottom:10px;
+    text-transform:uppercase;
+  }
+  nav.toc a{
+    display:block;
+    color:#33415c;
+    text-decoration:none;
+    padding:4px 8px;
+    border-radius:6px;
+    margin:1px 0;
+  }
+  nav.toc a:hover{background:var(--accent-soft);color:var(--accent);}
+  nav.toc a.sub{padding-left:20px;color:var(--muted);font-size:12px;}
+  main{min-width:0;}
+  .hero{
+    background:linear-gradient(135deg,#1f3d8f 0%,#2f5bd3 55%,#4b7bec 100%);
+    color:#fff;
+    border-radius:18px;
+    padding:34px 36px;
+    margin-bottom:20px;
+  }
+  .hero .kicker{
+    font-size:12px;
+    letter-spacing:.14em;
+    opacity:.85;
+    margin-bottom:8px;
+  }
+  .hero h1{
+    margin:0 0 10px;
+    font-size:30px;
+    line-height:1.3;
+    font-weight:700;
+  }
+  .hero p{
+    margin:0;
+    max-width:760px;
+    color:#e7edff;
+    font-size:14px;
+  }
+  .meta{
+    display:flex;
+    flex-wrap:wrap;
+    gap:10px 26px;
+    margin-top:20px;
+    font-size:12.5px;
+    color:#dbe5ff;
+  }
+  .meta b{color:#fff;font-weight:600;}
+  .card{
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:16px;
+    padding:26px 30px;
+    margin-bottom:18px;
+  }
+  h2{
+    font-size:21px;
+    margin:4px 0 16px;
+    padding-left:12px;
+    border-left:4px solid var(--accent);
+    line-height:1.4;
+  }
+  h3{
+    font-size:16px;
+    margin:26px 0 10px;
+    color:#17233c;
+  }
+  h4{
+    font-size:14px;
+    margin:18px 0 8px;
+    color:#233352;
+  }
+  p{margin:8px 0;}
+  ul,ol{margin:8px 0 8px 22px;padding:0;}
+  li{margin:4px 0;}
+  .lead{font-size:14.5px;color:#2b3852;}
+  .muted{color:var(--muted);}
+  .small{font-size:12.5px;}
+  .tag{
+    display:inline-block;
+    padding:1px 8px;
+    border-radius:999px;
+    font-size:11px;
+    line-height:20px;
+    font-weight:600;
+    white-space:nowrap;
+  }
+  .p0{background:var(--danger-soft);color:var(--danger);border:1px solid #ffd6d2;}
+  .p1{background:var(--warn-soft);color:var(--warn);border:1px solid #ffe2b8;}
+  .p2{background:#eef1f7;color:#4a5568;border:1px solid #dde3ee;}
+  .ok{background:var(--ok-soft);color:var(--ok);border:1px solid #c9ecd9;}
+  .warn{background:var(--warn-soft);color:var(--warn);border:1px solid #ffe2b8;}
+  .bad{background:var(--danger-soft);color:var(--danger);border:1px solid #ffd6d2;}
+  table{
+    width:100%;
+    border-collapse:collapse;
+    font-size:12.8px;
+    margin:10px 0 16px;
+    background:#fff;
+  }
+  th{
+    background:#f2f5fc;
+    color:#26344f;
+    text-align:left;
+    font-weight:600;
+  }
+  th,td{
+    border:1px solid var(--line);
+    padding:7px 9px;
+    vertical-align:top;
+  }
+  tr:nth-child(even) td{background:#fbfcff;}
+  td code,th code{
+    background:#eef2fb;
+    color:#24407a;
+    padding:1px 4px;
+    border-radius:4px;
+    font-size:12px;
+  }
+  code{
+    font-family:Consolas,"SFMono-Regular",Menlo,monospace;
+  }
+  pre{
+    background:#101a2f;
+    color:#dbe7ff;
+    padding:16px 18px;
+    border-radius:10px;
+    overflow:auto;
+    font-size:12.5px;
+    line-height:1.65;
+    margin:10px 0 16px;
+  }
+  pre code{color:inherit;background:none;padding:0;}
+  .callout{
+    border:1px solid var(--line);
+    background:#f8faff;
+    border-left:4px solid var(--accent);
+    padding:12px 16px;
+    border-radius:8px;
+    margin:12px 0;
+    font-size:13px;
+  }
+  .callout.warn{
+    border-left-color:#d98600;
+    background:#fffaf0;
+    border-top-color:#ffe2b8;
+    border-right-color:#ffe2b8;
+    border-bottom-color:#ffe2b8;
+  }
+  .callout.danger{
+    border-left-color:#c0392b;
+    background:#fff6f5;
+    border-top-color:#ffd6d2;
+    border-right-color:#ffd6d2;
+    border-bottom-color:#ffd6d2;
+  }
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+  .kpi{
+    border:1px solid var(--line);
+    border-radius:10px;
+    padding:14px 16px;
+    background:#fbfcff;
+  }
+  .kpi b{display:block;font-size:20px;color:var(--accent);line-height:1.3;}
+  .kpi span{font-size:12.5px;color:var(--muted);}
+  .flow{
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px;
+    align-items:center;
+    margin:10px 0;
+    font-size:12.5px;
+  }
+  .flow span{
+    background:var(--accent-soft);
+    border:1px solid #d5e0ff;
+    color:#24407a;
+    padding:5px 10px;
+    border-radius:8px;
+  }
+  .flow i{color:#93a1bd;font-style:normal;}
+  .req{
+    border:1px solid var(--line);
+    border-radius:10px;
+    padding:14px 16px;
+    margin:10px 0;
+    background:#fff;
+  }
+  .req .head{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    flex-wrap:wrap;
+    margin-bottom:6px;
+  }
+  .req .id{
+    font-family:Consolas,monospace;
+    font-size:12px;
+    color:var(--accent);
+    background:var(--accent-soft);
+    padding:1px 7px;
+    border-radius:5px;
+  }
+  .req .name{font-weight:600;font-size:13.5px;}
+  footer{
+    max-width:1320px;
+    margin:0 auto;
+    padding:0 24px 40px;
+    color:var(--muted);
+    font-size:12px;
+    text-align:center;
+  }
+  @media (max-width:900px){
+    .layout{grid-template-columns:1fr;padding:18px 14px 60px;}
+    nav.toc{position:static;max-height:none;}
+    .grid2{grid-template-columns:1fr;}
+    .hero{padding:26px 22px;}
+    .hero h1{font-size:24px;}
+    .card{padding:20px 18px;}
+  }
+  @media print{
+    body{background:#fff;}
+    .layout{display:block;max-width:none;padding:0;}
+    nav.toc{display:none;}
+    .hero{background:#1f3d8f !important;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+    .card{border:none;padding:0;margin:0 0 18px;}
+    h2{break-after:avoid;}
+    table{break-inside:auto;}
+    tr{break-inside:avoid;}
+    pre{white-space:pre-wrap;}
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <nav class="toc">
+    <strong>目录</strong>
+    <a href="#doc">0 文档信息</a>
+    <a href="#bg">1 背景与对标结论</a>
+    <a href="#scope">2 目标、范围与指标</a>
+    <a href="#users">3 用户与核心流程</a>
+    <a href="#design">4 总体设计</a>
+    <a href="#shot">5 P0-1 分镜专业化</a>
+    <a href="#eval">6 P0-2 剧本专业评估</a>
+    <a href="#setting">7 P0-3 设定集与一致性</a>
+    <a href="#audio">8 P0-4 配音、字幕与成片</a>
+    <a href="#milestone">9 里程碑与依赖</a>
+    <a href="#risk">10 风险与待决策</a>
+    <a href="#accept">11 验收总表</a>
+    <a href="#appendix">附录 A 字段字典</a>
+    <a href="#prompt">附录 B Prompt 模板</a>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <div class="kicker">AIGC PLATFORM · PRODUCT REQUIREMENT DOCUMENT</div>
+      <h1>短剧专业化能力补齐功能需求书</h1>
+      <p>对标糯米AI（noemi.top）的整剧还原、深度复刻、预演与剧本评估能力，结合平台现有项目、剧集、分镜、设定集、画布与任务体系，补齐短剧制作的专业化表达层。</p>
+      <div class="meta">
+        <span><b>版本</b> v1.0</span>
+        <span><b>日期</b> 2026-11-19</span>
+        <span><b>状态</b> 待评审</span>
+        <span><b>范围</b> P0 四个模块</span>
+        <span><b>对标</b> 糯米AI</span>
+      </div>
+    </header>
+
+    <section class="card" id="doc">
+      <h2>0 文档信息</h2>
+      <table>
+        <tr><th style="width:150px">项目</th><td>内容</td></tr>
+        <tr><th>文档名称</th><td>短剧专业化能力补齐功能需求书</td></tr>
+        <tr><th>所属产品</th><td>AIGC 数字内容平台（教学 + 创作工作台）</td></tr>
+        <tr><th>对标产品</th><td>糯米AI（www.noemi.top）：创作工作台 / 实验 / 剧本库 / 团队</td></tr>
+        <tr><th>本期范围</th><td>P0：分镜专业化、剧本专业评估、设定集与角色一致性、配音字幕与成片</td></tr>
+        <tr><th>后续范围</th><td>P1：审片协作、白模预演、整剧还原、深度复刻；P2：剧本市场、版权保护、消息中心、产能管理</td></tr>
+        <tr><th>目标读者</th><td>产品、前端、后端、AI 工程、测试、教学运营</td></tr>
+        <tr><th>需求编号规则</th><td>FR-SHOT（分镜）/ FR-EVAL（评估）/ FR-SET（设定集）/ FR-AUD（音频）/ NFR（非功能）</td></tr>
+      </table>
+      <div class="callout">
+        <b>阅读说明：</b>本文所有字段名、接口路径、实体设计均以平台当前代码基线为准，可直接作为开发任务拆解依据。标注“新增”的字段需要在 <code>DatabaseMigrationRunner</code> 中做幂等迁移；标注“复用”的字段不新增数据库列。
+      </div>
+    </section>
+
+    <section class="card" id="bg">
+      <h2>1 背景与对标结论</h2>
+      <h3>1.1 糯米AI 的能力结构</h3>
+      <p>通过对公开前端产物的路由、UI 文案与接口路径还原，糯米AI 的创作工作台由八个一级入口构成：创作工作台、制作、剧本创作、画布、实验、项目、剧本库、团队。其真正的差异化能力集中在“实验”页：</p>
+      <table>
+        <tr><th style="width:130px">能力</th><th>输入</th><th>输出</th><th>对我们的启示</th></tr>
+        <tr>
+          <td><b>整剧还原</b></td>
+          <td>整部原剧视频（示例 77 集）</td>
+          <td>分集剧情解析、跨集角色关联、可编辑分镜（场景 / 动作 / 镜头建议）、带字幕视频、角色截图与三视图</td>
+          <td>把“原片”变成“可继续创作的剧本与分镜”，是短剧团队的刚需入口</td>
+        </tr>
+        <tr>
+          <td><b>深度复刻</b></td>
+          <td>参考视频 + 角色三视图 + 场景参考</td>
+          <td>保留动作与运镜、替换角色与场景后的新视频，附深度与合成对比</td>
+          <td>卖点是“动作 / 运镜可复用”，本质是视频驱动的生成能力</td>
+        </tr>
+        <tr>
+          <td><b>预演</b></td>
+          <td>白模片场、机位、调度、光影</td>
+          <td>从白模到成片的循环对比</td>
+          <td>先预演再生成，降低抽卡成本；我们的 3D 导演台已具备底座</td>
+        </tr>
+      </table>
+      <p>其余模块中，糯米AI 的“制作”实际是项目壳，创建后会跳转第三方创作工具（接口 <code>/api/creator-center/accessThird/getJumpUrl</code>），说明它并不自建重型编辑器；其护城河在剧本 IP、整剧还原 / 复刻、剧本交易与团队协作。</p>
+
+      <h3>1.2 我们的现状基线</h3>
+      <table>
+        <tr><th style="width:150px">能力层</th><th>现有实现</th><th>结论</th></tr>
+        <tr>
+          <td>项目 / 剧集 / 分镜</td>
+          <td><code>Project</code> → <code>Episode</code> → <code>Shot</code> 三层结构；分镜字段为 <code>title</code>、<code>description</code>、<code>prompt</code>、<code>framePrompt</code>、<code>status</code>、<code>finalOutputId</code></td>
+          <td><span class="tag ok">结构已具备</span> 缺专业化字段</td>
+        </tr>
+        <tr>
+          <td>剧本</td>
+          <td><code>Script</code> 支持项目级 / 剧集级，上传、AI 剧本化、AI 续写、提示词灵感</td>
+          <td><span class="tag ok">创作已具备</span> 缺专业评估</td>
+        </tr>
+        <tr>
+          <td>设定集</td>
+          <td><code>Setting</code> 已支持 <code>ROLE / SCENE / PROP / STORY_SUMMARY / ART_STYLE / OTHER</code>，含名称、描述、图片提示词、单张文件</td>
+          <td><span class="tag ok">实体已存在</span> 需扩展多图、属性、音色</td>
+        </tr>
+        <tr>
+          <td>生成链路</td>
+          <td><code>JobType</code> 已含 <code>SCRIPTIZE</code>、<code>SPLIT_STORYBOARD</code>、<code>GENERATE_FRAME</code>、<code>EDIT_FRAME</code>、<code>GENERATE_VIDEO</code>、<code>COMPOSE_EPISODE</code>、<code>GENERATE_3D_MODEL</code>、<code>IMAGE_*</code></td>
+          <td><span class="tag ok">链路完整</span> 缺 TTS / 字幕 / 评估任务</td>
+        </tr>
+        <tr>
+          <td>画布 / 导演台</td>
+          <td>无限画布、节点连线、版本历史、图层、小地图；3D 导演台支持机位、人物动作、道具、时间线、WebM 导出</td>
+          <td><span class="tag ok">强于对标</span> 但未与专业分镜打通</td>
+        </tr>
+        <tr>
+          <td>成片</td>
+          <td><code>ComposeEpisodeJobHandler</code> 使用 JAVE2 内置 FFmpeg 顺序拼接，统一 1280×720</td>
+          <td><span class="tag warn">仅拼接</span> 缺音轨、字幕、转场</td>
+        </tr>
+      </table>
+
+      <h3>1.3 差距判断</h3>
+      <div class="callout danger">
+        <b>结论：</b>我们不缺“生成执行层”，缺的是“专业化表达层”。平台已经能把画面和视频生成出来，但分镜不像专业分镜表、剧本没有专业评估、角色缺少可复用的设定与参考图、成片没有配音与字幕，导致作品“能生成但不像专业短剧”。
+      </div>
+      <p>因此本期不做整剧还原、深度复刻这类重模型能力，而是先把专业创作的“中间语言”补齐：<b>专业分镜字段 → 专业剧本评估 → 可复用设定集 → 配音字幕成片</b>。这四层补齐后，后续接入整剧还原与深度复刻才有稳定的数据结构承接。</p>
+    </section>
+
+    <section class="card" id="scope">
+      <h2>2 目标、范围与指标</h2>
+      <h3>2.1 产品目标</h3>
+      <ol>
+        <li>让分镜表达到专业短剧分镜的可交付程度：景别、机位、运镜、台词、音效、时长、情绪、转场齐全。</li>
+        <li>让剧本在进入制作前就能被专业评估：人物、结构、市场、成本、合规、投流一次讲清楚。</li>
+        <li>让角色、场景、道具成为可复用的项目资产，并在生成时自动注入参考图，解决跨镜一致性。</li>
+        <li>让单集具备“画面 + 配音 + 字幕 + 成片”的完整交付能力。</li>
+      </ol>
+
+      <h3>2.2 本期范围（P0）</h3>
+      <table>
+        <tr><th>模块</th><th>需求编号</th><th>范围</th><th>优先级</th></tr>
+        <tr><td>分镜专业化升级</td><td>FR-SHOT</td><td>字段、拆分 Schema、编辑 UI、生成注入、迁移</td><td><span class="tag p0">P0</span></td></tr>
+        <tr><td>剧本专业评估</td><td>FR-EVAL</td><td>评估模型、任务、报告页、历史版本</td><td><span class="tag p0">P0</span></td></tr>
+        <tr><td>设定集与角色一致性</td><td>FR-SET</td><td>Setting 扩展、三视图、分镜绑定、参考图注入</td><td><span class="tag p0">P0</span></td></tr>
+        <tr><td>配音、字幕与成片</td><td>FR-AUD</td><td>TTS、字幕轨、混音与烧录、导出</td><td><span class="tag p0">P0</span></td></tr>
+      </table>
+
+      <h3>2.3 非目标（本期不做）</h3>
+      <ul>
+        <li>整剧还原（原片 → 全剧剧本与分镜）——依赖 ASR、场景切分、角色聚类，列入 P1。</li>
+        <li>深度复刻（动作 / 运镜迁移）——依赖视频驱动模型，列入 P1。</li>
+        <li>剧本交易市场、版权存证、动态水印——依赖运营与法务，列入 P2。</li>
+        <li>口型同步（Lip-sync）——本期只做配音与字幕，口型列入 P1 评估。</li>
+        <li>多剧组协作与审片——列入 P1。</li>
+      </ul>
+
+      <h3>2.4 成功指标</h3>
+      <div class="grid2">
+        <div class="kpi"><b>≥ 90%</b><span>AI 拆分出的分镜专业字段完整率</span></div>
+        <div class="kpi"><b>100%</b><span>上传 / 生成剧本可发起专业评估</span></div>
+        <div class="kpi"><b>100%</b><span>已绑定角色的分镜，生成请求自动带参考图</span></div>
+        <div class="kpi"><b>≤ 0.3s</b><span>配音时长与分镜时长的对齐误差</span></div>
+        <div class="kpi"><b>可播放</b><span>单集输出带配音、字幕、BGM 的 MP4</span></div>
+        <div class="kpi"><b>≥ 4.0 / 5</b><span>教师与学生对“专业度”的主观评分</span></div>
+      </div>
+    </section>
+
+    <section class="card" id="users">
+      <h2>3 用户与核心流程</h2>
+      <h3>3.1 用户角色</h3>
+      <table>
+        <tr><th style="width:120px">角色</th><th>职责</th><th>本期新增权限</th></tr>
+        <tr><td>学生创作者</td><td>在项目中完成剧本、分镜、生成、成片</td><td>发起评估、编辑专业字段、管理设定集、生成配音字幕</td></tr>
+        <tr><td>教师</td><td>指导、审阅、点评、把控专业度</td><td>查看评估报告、查看专业分镜表、导出点评依据</td></tr>
+        <tr><td>平台管理员</td><td>模型、积分、系统配置、教学管理</td><td>配置评估权重、TTS 模型与音色、字幕样式</td></tr>
+      </table>
+
+      <h3>3.2 核心旅程（补齐后）</h3>
+      <div class="flow">
+        <span>上传 / 生成剧本</span><i>→</i>
+        <span>专业评估</span><i>→</i>
+        <span>设定集（角色 / 场景 / 道具）</span><i>→</i>
+        <span>AI 拆分专业分镜</span><i>→</i>
+        <span>生成画面</span><i>→</i>
+        <span>生成视频</span><i>→</i>
+        <span>配音 + 字幕</span><i>→</i>
+        <span>合成成片</span>
+      </div>
+      <p class="small muted">每一步的产出都可回到上一步修改；专业字段与设定集是贯穿全流程的“单一事实来源”。</p>
+
+      <h3>3.3 现状痛点与本期对应</h3>
+      <table>
+        <tr><th style="width:220px">痛点</th><th>现状</th><th>对应需求</th></tr>
+        <tr><td>分镜只有一段描述，无法指导拍摄</td><td><code>description</code> 里混写动作、镜头、台词</td><td>FR-SHOT</td></tr>
+        <tr><td>剧本好坏全凭感觉，缺少专业判断</td><td>无评估报告</td><td>FR-EVAL</td></tr>
+        <tr><td>同一角色每个分镜长得不一样</td><td>设定集只有单张图，未注入生成</td><td>FR-SET</td></tr>
+        <tr><td>成片没有声音和字幕</td><td>FFmpeg 仅拼接视频</td><td>FR-AUD</td></tr>
+      </table>
+    </section>
+
+    <section class="card" id="design">
+      <h2>4 总体设计</h2>
+      <h3>4.1 信息架构变更</h3>
+      <table>
+        <tr><th style="width:170px">位置</th><th>变更</th><th>说明</th></tr>
+        <tr><td>项目侧栏</td><td>新增「设定集」入口</td><td>角色 / 场景 / 道具 / 风格，复用现有 <code>Setting</code></td></tr>
+        <tr><td>剧集详情 / 画布</td><td>分镜卡新增专业信息条</td><td>景别、机位、运镜、时长、情绪、台词</td></tr>
+        <tr><td>剧集详情</td><td>新增「分镜表」视图</td><td>表格式批量编辑，接近专业分镜脚本</td></tr>
+        <tr><td>剧本详情</td><td>新增「专业评估」页签</td><td>雷达图 + 11 项结论 + 证据 + 建议</td></tr>
+        <tr><td>成片页</td><td>新增「配音 / 字幕」面板</td><td>角色音色、逐镜配音、字幕轨、合成参数</td></tr>
+      </table>
+
+      <h3>4.2 数据模型总览</h3>
+      <table>
+        <tr><th style="width:170px">实体</th><th>变更类型</th><th>关键字段</th><th>说明</th></tr>
+        <tr><td><code>Shot</code></td><td>扩展</td><td><code>shot_size</code>、<code>camera_angle</code>、<code>camera_move</code>、<code>composition</code>、<code>lighting</code>、<code>color_tone</code>、<code>dialogue</code>、<code>narration</code>、<code>sound_effect</code>、<code>bgm</code>、<code>duration_sec</code>、<code>emotion</code>、<code>transition</code>、<code>setting_ids</code></td><td>专业分镜字段与绑定关系</td></tr>
+        <tr><td><code>ScriptEvaluation</code></td><td>新增</td><td><code>script_id</code>、<code>version</code>、<code>dimensions_json</code>、<code>total_score</code>、<code>grade</code>、<code>summary</code></td><td>剧本专业评估结果</td></tr>
+        <tr><td><code>Setting</code></td><td>扩展</td><td><code>attributes_json</code>、<code>ref_image_refs</code>、<code>three_view_refs</code>、<code>voice_id</code>、<code>locked</code>、<code>updated_at</code></td><td>角色 / 场景 / 道具设定集</td></tr>
+        <tr><td><code>VoiceProfile</code></td><td>新增</td><td><code>project_id</code>、<code>setting_id</code>、<code>voice_id</code>、<code>provider</code>、<code>speed</code>、<code>pitch</code>、<code>emotion_default</code></td><td>角色音色配置</td></tr>
+        <tr><td><code>SubtitleTrack</code></td><td>新增</td><td><code>episode_id</code>、<code>format</code>、<code>file_ref</code>、<code>style_json</code>、<code>version</code></td><td>字幕文件与样式</td></tr>
+        <tr><td><code>Asset.Category</code></td><td>扩展</td><td><code>AUDIO</code>、<code>VIDEO</code>、<code>SUBTITLE</code></td><td>解决音频 / 字幕资产无类别可用的问题</td></tr>
+      </table>
+
+      <h3>4.3 任务类型扩展</h3>
+      <table>
+        <tr><th style="width:220px">JobType</th><th>输入</th><th>输出</th><th>所属需求</th></tr>
+        <tr><td><code>EVALUATE_SCRIPT</code></td><td>剧本内容、项目信息</td><td><code>ScriptEvaluation</code></td><td>FR-EVAL</td></tr>
+        <tr><td><code>SPLIT_STORYBOARD</code>（增强）</td><td>剧本、设定集</td><td>带专业字段的分镜</td><td>FR-SHOT</td></tr>
+        <tr><td><code>GENERATE_THREE_VIEW</code></td><td>角色设定</td><td>正面 / 侧面 / 背面三视图</td><td>FR-SET</td></tr>
+        <tr><td><code>GENERATE_VOICE</code></td><td>分镜台词、音色</td><td>音频资产</td><td>FR-AUD</td></tr>
+        <tr><td><code>GENERATE_SUBTITLE</code></td><td>分镜台词、时长</td><td>SRT / ASS</td><td>FR-AUD</td></tr>
+        <tr><td><code>COMPOSE_EPISODE</code>（增强）</td><td>视频、音频、字幕、BGM</td><td>MP4</td><td>FR-AUD</td></tr>
+      </table>
+
+      <h3>4.4 权限、计费与兼容</h3>
+      <ul>
+        <li><b>权限：</b>沿用 <code>ProjectAccessGuard</code>；评估报告、设定集、配音均按项目归属隔离；教师只读并可导出。</li>
+        <li><b>计费：</b>评估、三视图、TTS、字幕各计一次积分，复用现有 <code>TokenRecorder</code>；失败任务不计费或原路退回。</li>
+        <li><b>迁移：</b>所有新增列走 <code>DatabaseMigrationRunner.ensureColumnExists</code>，默认 NULL，旧数据不做强制回填；前端对 NULL 做降级展示。</li>
+        <li><b>兼容：</b>不改变现有接口语义，只在响应中增加字段；旧画布节点、旧分镜、旧成片保持可用。</li>
+      </ul>
+    </section>
+
+    <section class="card" id="shot">
+      <h2>5 P0-1 分镜专业化升级（FR-SHOT）</h2>
+      <p class="lead">目标：把“一段描述”升级为可拍摄、可生成、可交付的专业分镜表。</p>
+
+      <h3>5.1 用户故事</h3>
+      <ul>
+        <li>作为学生创作者，我希望 AI 拆分分镜时直接给出景别、机位、运镜、台词和时长，这样我不用逐条手写。</li>
+        <li>作为教师，我希望用表格快速检查一场戏的镜头节奏与台词分配，这样我能给出专业点评。</li>
+        <li>作为创作者，我希望修改运镜或时长后，生成画面与视频能自动带上这些信息，而不是重新写提示词。</li>
+      </ul>
+
+      <h3>5.2 字段定义</h3>
+      <table>
+        <tr><th style="width:140px">字段</th><th style="width:110px">中文名</th><th style="width:90px">类型</th><th>取值 / 约束</th><th style="width:90px">默认</th><th>来源</th></tr>
+        <tr><td><code>shot_size</code></td><td>景别</td><td>enum</td><td><code>EXTREME_WIDE</code> 大远景 / <code>WIDE</code> 远景 / <code>FULL</code> 全景 / <code>MEDIUM</code> 中景 / <code>MEDIUM_CLOSE</code> 中近景 / <code>CLOSE</code> 近景 / <code>EXTREME_CLOSE</code> 特写</td><td>MEDIUM</td><td>AI / 手动</td></tr>
+        <tr><td><code>camera_angle</code></td><td>机位角度</td><td>enum</td><td><code>EYE_LEVEL</code> 平视 / <code>HIGH_ANGLE</code> 俯拍 / <code>LOW_ANGLE</code> 仰拍 / <code>BIRD_EYE</code> 鸟瞰 / <code>DUTCH</code> 荷兰角 / <code>OVER_SHOULDER</code> 过肩 / <code>POV</code> 主观</td><td>EYE_LEVEL</td><td>AI / 手动</td></tr>
+        <tr><td><code>camera_move</code></td><td>运镜</td><td>enum</td><td><code>STATIC</code> 固定 / <code>PAN</code> 摇 / <code>TILT</code> 俯仰 / <code>DOLLY</code> 推拉 / <code>TRUCK</code> 移 / <code>ZOOM</code> 变焦 / <code>TRACKING</code> 跟拍 / <code>HANDHELD</code> 手持 / <code>CRANE</code> 升降</td><td>STATIC</td><td>AI / 手动</td></tr>
+        <tr><td><code>composition</code></td><td>构图</td><td>enum</td><td><code>RULE_OF_THIRDS</code> 三分 / <code>CENTER</code> 中心 / <code>SYMMETRY</code> 对称 / <code>FRAME_IN_FRAME</code> 框中框 / <code>LEADING_LINES</code> 引导线</td><td>RULE_OF_THIRDS</td><td>AI / 手动</td></tr>
+        <tr><td><code>lighting</code></td><td>光线</td><td>enum</td><td><code>DAYLIGHT</code> / <code>NIGHT</code> / <code>GOLDEN_HOUR</code> / <code>BACKLIGHT</code> / <code>SIDE_LIGHT</code> / <code>TOP_LIGHT</code> / <code>PRACTICAL</code> / <code>LOW_KEY</code> / <code>HIGH_KEY</code></td><td>DAYLIGHT</td><td>AI / 手动</td></tr>
+        <tr><td><code>color_tone</code></td><td>色调</td><td>enum</td><td><code>WARM</code> / <code>COOL</code> / <code>NEUTRAL</code> / <code>HIGH_CONTRAST</code> / <code>DESATURATED</code></td><td>NEUTRAL</td><td>AI / 手动</td></tr>
+        <tr><td><code>action</code></td><td>动作描述</td><td>text</td><td>≤120 字，只写可见动作与走位，不写心理活动</td><td>空</td><td>AI / 手动</td></tr>
+        <tr><td><code>dialogue</code></td><td>台词</td><td>text</td><td>逐字台词，可含角色名前缀；无台词为空</td><td>空</td><td>AI / 手动</td></tr>
+        <tr><td><code>narration</code></td><td>旁白</td><td>text</td><td>≤80 字</td><td>空</td><td>AI / 手动</td></tr>
+        <tr><td><code>sound_effect</code></td><td>音效</td><td>text</td><td>如“手机震动”“关门声”“心跳”</td><td>空</td><td>AI / 手动</td></tr>
+        <tr><td><code>bgm</code></td><td>配乐</td><td>text</td><td>情绪或曲风描述，如“紧张弦乐”</td><td>空</td><td>AI / 手动</td></tr>
+        <tr><td><code>duration_sec</code></td><td>时长</td><td>int</td><td>2–15 秒；默认按台词字数估算</td><td>4</td><td>AI / 手动</td></tr>
+        <tr><td><code>emotion</code></td><td>情绪</td><td>enum</td><td><code>CALM</code> / <code>TENSION</code> / <code>JOY</code> / <code>SADNESS</code> / <code>ANGER</code> / <code>FEAR</code> / <code>SURPRISE</code> / <code>ROMANCE</code></td><td>CALM</td><td>AI / 手动</td></tr>
+        <tr><td><code>transition</code></td><td>转场</td><td>enum</td><td><code>CUT</code> 硬切 / <code>FADE</code> 淡入淡出 / <code>DISSOLVE</code> 叠化 / <code>WHIP_PAN</code> 甩镜 / <code>MATCH_CUT</code> 匹配剪辑</td><td>CUT</td><td>AI / 手动</td></tr>
+        <tr><td><code>setting_ids</code></td><td>设定集绑定</td><td>json</td><td><code>{"characterIds":[],"sceneId":null,"propIds":[]}</code></td><td>空</td><td>手动 / AI 匹配</td></tr>
+      </table>
+      <div class="callout">
+        <b>与现有字段的关系：</b><code>description</code> 保留为“综合描述”，用于兼容旧数据与画布展示；<code>action</code> 是拆分后的结构化动作。<code>prompt</code> 保留为生成提示词，<code>frame_prompt</code> 继续作为首帧提示词，二者由新字段自动组装，不再让用户混写。
+      </div>
+
+      <h3>5.3 AI 拆分输出 Schema</h3>
+      <p><code>SPLIT_STORYBOARD</code> 的模型输出必须是严格 JSON，后端用 Jackson 解析并对非法枚举做归一化。</p>
+      <pre><code>{
+  "shots": [
+    {
+      "sortOrder": 1,
+      "title": "暗语相认",
+      "description": "两人隔着沙发对望，用暗语确认身份",
+      "action": "林南乔与夏林时对视，先后低声说出暗语，身体前倾",
+      "shotSize": "MEDIUM_CLOSE",
+      "cameraAngle": "EYE_LEVEL",
+      "cameraMove": "DOLLY",
+      "composition": "RULE_OF_THIRDS",
+      "lighting": "SIDE_LIGHT",
+      "colorTone": "COOL",
+      "dialogue": "林南乔：你还记得那年夏天吗？\\n夏林时：记得，蝉鸣很吵。",
+      "narration": "",
+      "soundEffect": "低频心跳声",
+      "bgm": "紧张弦乐",
+      "durationSec": 6,
+      "emotion": "TENSION",
+      "transition": "CUT",
+      "characterNames": ["林南乔", "夏林时"],
+      "sceneName": "季家别墅客厅",
+      "propNames": ["沙发"],
+      "framePrompt": "写实电影感，中近景，平视，三分构图，侧光，冷色调，两名年轻女性隔着沙发对望，客厅夜景，静态瞬间",
+      "videoPrompt": "两人缓慢前倾对视，镜头轻微推近，紧张情绪，6秒"
+    }
+  ]
+}</code></pre>
+      <h4>拆分约束</h4>
+      <ul>
+        <li>每镜只表达一个主动作，避免“又走又坐下又说话”。</li>
+        <li>台词逐字保留，不概括、不翻译、不添加原文没有的台词。</li>
+        <li>时长 2–15 秒；台词超过 30 字时拆成多镜或提示拆分。</li>
+        <li>景别要有节奏变化，连续三个镜头不得使用同一景别（除非用户锁定）。</li>
+        <li><code>framePrompt</code> 不写运镜和时间线，<code>videoPrompt</code> 不写台词。</li>
+      </ul>
+
+      <h3>5.4 生成提示词组装规则</h3>
+      <table>
+        <tr><th style="width:150px">场景</th><th>组装顺序</th><th>禁止项</th></tr>
+        <tr>
+          <td>首帧 <code>frame_prompt</code></td>
+          <td>画风 / 项目风格 → 景别 → 机位 → 构图 → 光线 → 色调 → 角色外形与服装 → 场景 → 道具 → 静态动作瞬间</td>
+          <td>不写运镜、时长、台词、转场</td>
+        </tr>
+        <tr>
+          <td>视频 <code>video_prompt</code></td>
+          <td>动作过程 → 运镜 → 情绪 → 时长 → 转场</td>
+          <td>不写台词、不写画面风格（继承首帧）</td>
+        </tr>
+        <tr>
+          <td>台词 / 旁白</td>
+          <td>进入 TTS 与字幕，不进入画面提示词</td>
+          <td>不要把台词塞进画面描述，避免画面出现文字</td>
+        </tr>
+      </table>
+
+      <h3>5.5 交互设计</h3>
+      <h4>分镜卡（画布 / 剧集详情）</h4>
+      <ul>
+        <li>标题行下方新增专业信息条：<code>中近景 · 平视 · 推镜头 · 6s · 紧张</code>，超出省略。</li>
+        <li>卡片右下角显示台词气泡图标，有台词时高亮。</li>
+        <li>点击信息条打开右侧检视器，编辑全部专业字段。</li>
+      </ul>
+      <h4>分镜表（新增视图）</h4>
+      <table>
+        <tr><th>列</th><th>说明</th><th>编辑方式</th></tr>
+        <tr><td>镜号</td><td>自动生成，可拖动排序</td><td>拖拽</td></tr>
+        <tr><td>景别 / 机位 / 运镜</td><td>枚举下拉</td><td>行内编辑</td></tr>
+        <tr><td>画面动作</td><td><code>action</code></td><td>行内文本</td></tr>
+        <tr><td>台词</td><td><code>dialogue</code>，多行</td><td>行内文本</td></tr>
+        <tr><td>时长</td><td>数字输入，2–15</td><td>行内数字</td></tr>
+        <tr><td>情绪 / 转场</td><td>枚举下拉</td><td>行内编辑</td></tr>
+        <tr><td>角色 / 场景</td><td>设定集选择器</td><td>弹窗选择</td></tr>
+      </table>
+      <p>支持多选后批量设置景别、运镜、时长，以及“按台词字数重算时长”。</p>
+
+      <h3>5.6 接口设计</h3>
+      <table>
+        <tr><th style="width:70px">方法</th><th>路径</th><th>变更</th><th>说明</th></tr>
+        <tr><td>GET</td><td><code>/api/workshop/episodes/{episodeId}/shots</code></td><td>响应扩展</td><td>返回新增专业字段</td></tr>
+        <tr><td>POST</td><td><code>/api/workshop/episodes/{episodeId}/shots</code></td><td>请求扩展</td><td>创建时可带专业字段</td></tr>
+        <tr><td>PUT</td><td><code>/api/workshop/shots/{shotId}</code></td><td>请求扩展</td><td>更新专业字段与绑定</td></tr>
+        <tr><td>POST</td><td><code>/api/workshop/shots/batch-update</code></td><td>新增</td><td>批量更新，body：<code>{shotIds, patch}</code></td></tr>
+        <tr><td>POST</td><td><code>/api/workshop/episodes/{episodeId}/shots/ai-split</code></td><td>行为增强</td><td>输出带专业字段，自动匹配设定集名称</td></tr>
+        <tr><td>POST</td><td><code>/api/workshop/episodes/{episodeId}/shots/plan</code></td><td>响应增强</td><td>拆分计划返回专业字段预览</td></tr>
+      </table>
+      <p class="small muted">现有路径以 <code>ShotController</code> 为准：<code>getShots</code>、<code>generateSplitPlan</code>、<code>aiSplitStoryboard</code>、<code>createShot</code>、<code>updateShot</code>、<code>reorderShots</code>。</p>
+
+      <h3>5.7 数据迁移</h3>
+      <ul>
+        <li>在 <code>shot</code> 表新增上述列，全部允许 NULL。</li>
+        <li>旧数据：<code>shot_size</code> 等为 NULL 时，前端显示“未标注”，不阻塞生成。</li>
+        <li>提供一次性回填任务：对未标注分镜调用文本模型，从 <code>description</code> 推断字段，写入后标记 <code>auto_filled=1</code>。</li>
+        <li>迁移必须幂等：列存在即跳过。</li>
+      </ul>
+
+      <h3>5.8 验收标准</h3>
+      <table>
+        <tr><th style="width:80px">编号</th><th>Given</th><th>When</th><th>Then</th></tr>
+        <tr><td>AC-SHOT-01</td><td>一集剧本含 10 个情节点</td><td>点击 AI 拆分</td><td>生成分镜，景别/机位/运镜/时长/情绪/转场非空率 ≥90%</td></tr>
+        <tr><td>AC-SHOT-02</td><td>分镜已生成</td><td>修改运镜为推镜头并保存</td><td>刷新后仍为推镜头，生成视频提示词包含“推近”</td></tr>
+        <tr><td>AC-SHOT-03</td><td>选中 5 个分镜</td><td>批量设置时长为 3 秒</td><td>5 条全部更新，总时长统计同步</td></tr>
+        <tr><td>AC-SHOT-04</td><td>旧项目分镜无专业字段</td><td>打开分镜表</td><td>正常展示“未标注”，不报错、不阻塞生成</td></tr>
+        <tr><td>AC-SHOT-05</td><td>台词 40 字、时长 4 秒</td><td>点击“按台词重算”</td><td>时长调整到可容纳台词的区间并提示</td></tr>
+      </table>
+
+      <h3>5.9 异常与边界</h3>
+      <ul>
+        <li>模型输出非法枚举：后端映射到默认值，并记录原文到日志，不阻断整批拆分。</li>
+        <li>模型漏字段：按标题与描述规则补齐；无法补齐则留空并标记。</li>
+        <li>角色名与设定集不匹配：保留名称，前端提示“未绑定设定”，不自动创建。</li>
+        <li>旧画布节点：只读展示新字段，不改变节点数据结构。</li>
+      </ul>
+    </section>
+
+    <section class="card" id="eval">
+      <h2>6 P0-2 剧本专业评估（FR-EVAL）</h2>
+      <p class="lead">目标：在进入制作前，用一份结构化报告回答“这个剧本值不值得拍、怎么拍、拍给谁看”。</p>
+
+      <h3>6.1 用户故事</h3>
+      <ul>
+        <li>作为编剧，我希望上传剧本后立刻看到人物、结构、市场与合规的评分和建议。</li>
+        <li>作为教师，我希望评估报告能引用原文作为证据，便于课堂讲评。</li>
+        <li>作为创作者，我希望修改剧本后重新评估，并对比两个版本的分数变化。</li>
+      </ul>
+
+      <h3>6.2 评估维度与权重</h3>
+      <table>
+        <tr><th style="width:150px">维度</th><th style="width:70px">权重</th><th>评估要点</th></tr>
+        <tr><td>人物塑造</td><td>12</td><td>主角目标、动机、弧光、配角功能、人物关系张力</td></tr>
+        <tr><td>剧情结构</td><td>12</td><td>开端 / 发展 / 高潮 / 结尾，主线支线，因果链</td></tr>
+        <tr><td>冲突与节奏</td><td>10</td><td>冲突密度、每集钩子、拖沓段落、信息释放节奏</td></tr>
+        <tr><td>卡点与付费点</td><td>12</td><td>阶段结尾卡点、付费解锁位置、追看动力</td></tr>
+        <tr><td>市场潜力</td><td>12</td><td>题材热度、同质化程度、差异化卖点、平台适配</td></tr>
+        <tr><td>目标受众</td><td>8</td><td>男频 / 女频、年龄、地域、观看场景</td></tr>
+        <tr><td>制作可行性</td><td>8</td><td>场景数量、角色数量、特效需求、拍摄难度</td></tr>
+        <tr><td>制作成本</td><td>8</td><td>按场景 / 角色 / 特效估算成本档位</td></tr>
+        <tr><td>投流方向</td><td>8</td><td>可用的前 3 秒钩子、封面与标题方向、对标素材</td></tr>
+        <tr><td>合规安全</td><td>5</td><td>敏感题材、暴力、价值观、平台审核风险</td></tr>
+        <tr><td>商业完成度</td><td>5</td><td>是否具备完整可拍的分集结构、是否缺集</td></tr>
+      </table>
+
+      <h3>6.3 评分与等级</h3>
+      <ul>
+        <li>每项输出 <code>score</code>（0–100）、<code>level</code>（优秀 / 良好 / 合格 / 待改进 / 高风险）、<code>evidence</code>（原文引用 ≤50 字）、<code>issue</code>、<code>suggestion</code>。</li>
+        <li>总分 = Σ（维度分 × 权重）/ 100，保留一位小数。</li>
+        <li>等级：S ≥ 85；A 75–84.9；B 65–74.9；C 50–64.9；D &lt; 50。</li>
+        <li>合规安全低于 60 时，报告顶部强制展示风险提示。</li>
+      </ul>
+
+      <h3>6.4 数据结构</h3>
+      <table>
+        <tr><th style="width:170px">字段</th><th style="width:100px">类型</th><th>说明</th></tr>
+        <tr><td><code>id</code></td><td>Long</td><td>主键</td></tr>
+        <tr><td><code>script_id</code></td><td>Long</td><td>关联 <code>Script</code></td></tr>
+        <tr><td><code>project_id</code></td><td>Long</td><td>冗余，便于权限校验</td></tr>
+        <tr><td><code>episode_id</code></td><td>Long</td><td>剧集级剧本可空</td></tr>
+        <tr><td><code>version</code></td><td>Integer</td><td>从 1 递增</td></tr>
+        <tr><td><code>model</code></td><td>String</td><td>使用的文本模型</td></tr>
+        <tr><td><code>dimensions_json</code></td><td>Text</td><td>11 项维度明细</td></tr>
+        <tr><td><code>total_score</code></td><td>Double</td><td>加权总分</td></tr>
+        <tr><td><code>grade</code></td><td>String</td><td>S / A / B / C / D</td></tr>
+        <tr><td><code>summary</code></td><td>Text</td><td>300 字以内总评</td></tr>
+        <tr><td><code>created_by</code></td><td>Long</td><td>发起人</td></tr>
+        <tr><td><code>created_at</code></td><td>DateTime</td><td>生成时间</td></tr>
+      </table>
+      <p>可选：在 <code>script</code> 表增加 <code>latest_evaluation_id</code>、<code>latest_score</code>，用于列表页快速展示；若不加，则按 <code>script_id</code> 查询最新版本。</p>
+
+      <h3>6.5 交互设计</h3>
+      <ul>
+        <li>剧本详情新增「专业评估」页签；未评估时展示说明与「开始评估」按钮。</li>
+        <li>报告头部：总分、等级、目标受众、一句话结论、评估时间、模型。</li>
+        <li>主体：雷达图 + 11 张维度卡（分数、等级、证据引用、问题、建议）。</li>
+        <li>底部：可拍性结论（推荐 / 可优化后拍 / 不建议）、制作成本档位、投流建议。</li>
+        <li>操作：重新评估、查看历史版本、导出报告（HTML / PDF）、复制建议。</li>
+        <li>剧本内容修改后，提示“内容已变更，建议重新评估”，旧报告仍可查看。</li>
+      </ul>
+
+      <h3>6.6 接口设计</h3>
+      <table>
+        <tr><th style="width:70px">方法</th><th>路径</th><th>说明</th></tr>
+        <tr><td>POST</td><td><code>/api/workshop/scripts/{scriptId}/evaluate</code></td><td>创建 <code>EVALUATE_SCRIPT</code> 任务，返回 Job</td></tr>
+        <tr><td>GET</td><td><code>/api/workshop/scripts/{scriptId}/evaluation</code></td><td>返回最新报告</td></tr>
+        <tr><td>GET</td><td><code>/api/workshop/scripts/{scriptId}/evaluations</code></td><td>返回历史版本列表</td></tr>
+        <tr><td>GET</td><td><code>/api/workshop/evaluations/{id}</code></td><td>返回指定报告</td></tr>
+        <tr><td>GET</td><td><code>/api/workshop/evaluations/{id}/export</code></td><td>导出 HTML / PDF</td></tr>
+      </table>
+
+      <h3>6.7 Prompt 约束</h3>
+      <ul>
+        <li>必须引用剧本原文作为证据，禁止编造情节与人物。</li>
+        <li>评分必须使用锚点描述，禁止所有维度都给 80 分。</li>
+        <li>市场与投流建议要给出可执行动作，不写“加强剧情”这类空话。</li>
+        <li>合规只做风险提示与修改建议，不做法律定性。</li>
+        <li>输出严格 JSON，字段缺失视为失败并重试一次。</li>
+      </ul>
+
+      <h3>6.8 验收标准</h3>
+      <table>
+        <tr><th style="width:80px">编号</th><th>Given</th><th>When</th><th>Then</th></tr>
+        <tr><td>AC-EVAL-01</td><td>一个 8000 字剧本</td><td>点击开始评估</td><td>30 秒内返回 11 项齐全的报告，每项含证据引用</td></tr>
+        <tr><td>AC-EVAL-02</td><td>报告已生成</td><td>查看雷达图与维度卡</td><td>分数、等级、总分一致，权重计算正确</td></tr>
+        <tr><td>AC-EVAL-03</td><td>修改剧本后</td><td>再次评估</td><td>生成 version+1 的新报告，历史版本可查看</td></tr>
+        <tr><td>AC-EVAL-04</td><td>合规维度低于 60</td><td>打开报告</td><td>顶部展示风险提示，且不能标记为“推荐拍摄”</td></tr>
+        <tr><td>AC-EVAL-05</td><td>模型返回非法 JSON</td><td>任务执行</td><td>自动重试一次，仍失败则任务失败并提示，不写脏数据</td></tr>
+      </table>
+    </section>
+
+    <section class="card" id="setting">
+      <h2>7 P0-3 设定集与角色一致性（FR-SET）</h2>
+      <p class="lead">目标：让角色、场景、道具成为项目级可复用资产，并在每次生成时自动注入，解决“同一角色每镜一个样”。</p>
+
+      <h3>7.1 设计前提</h3>
+      <div class="callout">
+        <b>复用现有 <code>Setting</code>：</b>平台已有 <code>Setting</code> 实体与 <code>ROLE / SCENE / PROP / STORY_SUMMARY / ART_STYLE / OTHER</code> 分类，已有 <code>name</code>、<code>description</code>、<code>imagePrompt</code>、<code>fileRef</code>。本期不新建角色 / 场景 / 道具三张表，只扩展字段，降低迁移与兼容成本。
+      </div>
+
+      <h3>7.2 Setting 字段扩展</h3>
+      <table>
+        <tr><th style="width:170px">字段</th><th style="width:100px">类型</th><th>说明</th></tr>
+        <tr><td><code>attributes_json</code></td><td>Text</td><td>角色：年龄、性别、身份、性格、外形、服装、口头禅；场景：时间、地点、氛围；道具：材质、尺寸、归属</td></tr>
+        <tr><td><code>ref_image_refs</code></td><td>Text</td><td>JSON 数组，多张参考图（角色正脸 / 全身 / 服装细节）</td></tr>
+        <tr><td><code>three_view_refs</code></td><td>Text</td><td>JSON：<code>{"front":"","side":"","back":""}</code></td></tr>
+        <tr><td><code>voice_id</code></td><td>String</td><td>角色默认音色</td></tr>
+        <tr><td><code>locked</code></td><td>Integer</td><td>1 表示锁定，AI 拆分不得覆盖</td></tr>
+        <tr><td><code>updated_at</code></td><td>DateTime</td><td>最后修改时间</td></tr>
+      </table>
+
+      <h3>7.3 角色卡内容</h3>
+      <table>
+        <tr><th style="width:150px">区块</th><th>字段</th><th>示例</th></tr>
+        <tr><td>基础</td><td>姓名、年龄、性别、身份、阵营</td><td>林南乔 / 24 / 女 / 兼职配音 / 女主阵营</td></tr>
+        <tr><td>性格</td><td>3–5 个关键词 + 一句话</td><td>清醒、护短、嘴硬心软</td></tr>
+        <tr><td>外形</td><td>发型、脸型、体型、服装、标志物</td><td>黑长直、鹅蛋脸、常穿米色针织衫</td></tr>
+        <tr><td>关系</td><td>与其他角色的关系</td><td>夏林时：闺蜜；季池：联姻对象</td></tr>
+        <tr><td>视觉</td><td>参考图组、三视图</td><td>正面 / 侧面 / 背面，各 1 张</td></tr>
+        <tr><td>声音</td><td>音色、语速、情绪基调</td><td>清亮女声 / 1.0 / 克制</td></tr>
+      </table>
+
+      <h3>7.4 三视图生成流程</h3>
+      <ol>
+        <li>用户在角色卡点击「生成三视图」，选择画风与比例。</li>
+        <li>后端创建 <code>GENERATE_THREE_VIEW</code> 任务，使用角色描述 + 已有参考图。</li>
+        <li>模型输出正面、侧面、背面三张图，存入 <code>Asset</code>（<code>Category.ROLE</code>）。</li>
+        <li>回填 <code>three_view_refs</code>，角色卡展示三视图对比。</li>
+        <li>用户可替换任意一张，或重新生成。</li>
+      </ol>
+
+      <h3>7.5 分镜绑定与一致性注入</h3>
+      <ul>
+        <li>分镜的 <code>setting_ids</code> 记录角色、场景、道具；拆分时按名称自动匹配，匹配不到则留空。</li>
+        <li>生成首帧 / 视频时，按以下顺序组装参考：项目画风 → 角色外形（最多 3 个角色）→ 场景参考 → 道具参考 → 镜头描述。</li>
+        <li>参考图数量上限 4 张（1 场景 + 3 角色），超出时按角色重要度截断。</li>
+        <li>无参考图时降级为文字属性，不阻塞生成。</li>
+        <li>每次生成把实际使用的参考图与提示词快照写入 <code>ShotAssetSnapshot</code>，保证可追溯。</li>
+      </ul>
+
+      <h3>7.6 交互设计</h3>
+      <ul>
+        <li>项目侧栏新增「设定集」，分组展示角色 / 场景 / 道具，支持搜索、筛选、AI 从剧本提取。</li>
+        <li>角色卡右上角显示三视图缩略图与锁定状态。</li>
+        <li>分镜检视器新增「角色 / 场景 / 道具」选择器，支持搜索与新建。</li>
+        <li>画布分镜节点显示已绑定角色的头像叠层。</li>
+      </ul>
+
+      <h3>7.7 接口设计</h3>
+      <table>
+        <tr><th style="width:70px">方法</th><th>路径</th><th>说明</th></tr>
+        <tr><td>GET</td><td><code>/api/workshop/projects/{projectId}/settings</code></td><td>列出设定集，支持 <code>category</code> 过滤</td></tr>
+        <tr><td>POST</td><td><code>/api/workshop/projects/{projectId}/settings</code></td><td>新建设定</td></tr>
+        <tr><td>PUT</td><td><code>/api/workshop/settings/{id}</code></td><td>更新设定与参考图</td></tr>
+        <tr><td>DELETE</td><td><code>/api/workshop/settings/{id}</code></td><td>删除；被分镜引用时提示</td></tr>
+        <tr><td>POST</td><td><code>/api/workshop/settings/{id}/three-view</code></td><td>生成三视图任务</td></tr>
+        <tr><td>POST</td><td><code>/api/workshop/episodes/{episodeId}/settings/extract</code></td><td>从剧本提取设定（复用现有 <code>extractSettings</code>）</td></tr>
+        <tr><td>PUT</td><td><code>/api/workshop/shots/{shotId}/bindings</code></td><td>更新分镜绑定</td></tr>
+      </table>
+
+      <h3>7.8 验收标准</h3>
+      <table>
+        <tr><th style="width:80px">编号</th><th>Given</th><th>When</th><th>Then</th></tr>
+        <tr><td>AC-SET-01</td><td>角色已上传正脸与全身参考图</td><td>生成 3 个分镜首帧</td><td>3 次请求均自动携带参考图，发型与服装一致</td></tr>
+        <tr><td>AC-SET-02</td><td>角色无参考图</td><td>生成首帧</td><td>使用文字属性降级生成，界面提示“建议补充参考图”</td></tr>
+        <tr><td>AC-SET-03</td><td>角色已锁定</td><td>重新 AI 拆分</td><td>角色描述不被覆盖</td></tr>
+        <tr><td>AC-SET-04</td><td>删除被 5 个分镜引用的角色</td><td>确认删除</td><td>分镜绑定自动置空并提示影响范围</td></tr>
+      </table>
+    </section>
+
+    <section class="card" id="audio">
+      <h2>8 P0-4 配音、字幕与成片（FR-AUD）</h2>
+      <p class="lead">目标：让一集短剧从“无声拼接”变成“有配音、有字幕、有 BGM 的可交付成片”。</p>
+
+      <h3>8.1 用户故事</h3>
+      <ul>
+        <li>作为创作者，我希望按角色选择音色，一键把整集台词生成配音。</li>
+        <li>作为教师，我希望学生作品自动带字幕，便于课堂放映与点评。</li>
+        <li>作为创作者，我希望合成时自动对齐每个镜头的配音，不用手动拖时间轴。</li>
+      </ul>
+
+      <h3>8.2 音色与配音</h3>
+      <table>
+        <tr><th style="width:160px">对象</th><th>说明</th></tr>
+        <tr><td>系统音色库</td><td>按性别、年龄、风格分类；平台管理员维护，学生只读</td></tr>
+        <tr><td>角色音色</td><td><code>Setting.voice_id</code> 或 <code>VoiceProfile</code>，支持每角色独立语速、音调、情绪</td></tr>
+        <tr><td>逐镜覆盖</td><td>某个分镜可单独指定音色与情绪，优先于角色默认</td></tr>
+        <tr><td>试听</td><td>输入 20 字以内文本试听，不扣积分或按低价计费</td></tr>
+      </table>
+
+      <h3>8.3 TTS 任务</h3>
+      <ul>
+        <li><code>GENERATE_VOICE</code>，输入：<code>episodeId</code>、可选 <code>shotIds</code>、音色覆盖表。</li>
+        <li>按分镜 <code>dialogue</code> 逐条生成；无台词分镜跳过。</li>
+        <li>输出音频存入 <code>Asset</code>（新增 <code>Category.AUDIO</code>），记录时长。</li>
+        <li>音频时长回写分镜 <code>duration_sec</code>（仅当用户允许自动调整）。</li>
+        <li>任务失败按镜头重试，不整集回滚。</li>
+      </ul>
+
+      <h3>8.4 字幕</h3>
+      <ul>
+        <li><code>GENERATE_SUBTITLE</code>，来源为 <code>dialogue</code> 与 <code>narration</code>。</li>
+        <li>时间轴：以分镜起点为基准，按音频时长或字数比例分配。</li>
+        <li>每行 ≤20 个中文字符，最多 2 行；超出自动断句。</li>
+        <li>输出 SRT 与 ASS 两种格式；ASS 带样式（字体、描边、位置）。</li>
+        <li>字幕文件存入 <code>Asset</code>（新增 <code>Category.SUBTITLE</code>），并记录 <code>SubtitleTrack</code>。</li>
+      </ul>
+
+      <h3>8.5 成片合成升级</h3>
+      <table>
+        <tr><th style="width:170px">步骤</th><th>规则</th></tr>
+        <tr><td>视频归一化</td><td>按项目 <code>aspectRatio</code> 统一分辨率（9:16 / 16:9），等比缩放 + 补边</td></tr>
+        <tr><td>视频拼接</td><td>沿用现有 FFmpeg 多输入 filter_complex，不依赖 concat 文本文件</td></tr>
+        <tr><td>配音混音</td><td>按分镜起点叠加 TTS 音轨；无配音镜头静音</td></tr>
+        <tr><td>BGM</td><td>循环铺底，音量 0.15–0.25；有人声时自动 ducking 到 0.1</td></tr>
+        <tr><td>字幕</td><td>可选烧录（ASS）或外挂；烧录时注意 Windows 路径转义与 UTF-8</td></tr>
+        <tr><td>输出</td><td>MP4（H.264 + AAC），写入 <code>Episode</code> 成片字段，提供下载</td></tr>
+      </table>
+
+      <h3>8.6 交互设计</h3>
+      <ul>
+        <li>成片页新增「配音」面板：角色列表、音色选择、试听、逐镜台词与生成状态。</li>
+        <li>「字幕」面板：字幕预览、样式选择、烧录开关、导出 SRT。</li>
+        <li>「合成」弹窗：分辨率、是否含配音、是否含字幕、BGM 选择、音量。</li>
+        <li>合成进度展示阶段：拼接中 → 混音中 → 字幕中 → 完成。</li>
+      </ul>
+
+      <h3>8.7 接口设计</h3>
+      <table>
+        <tr><th style="width:70px">方法</th><th>路径</th><th>说明</th></tr>
+        <tr><td>GET</td><td><code>/api/workshop/voices</code></td><td>系统音色库</td></tr>
+        <tr><td>POST</td><td><code>/api/workshop/episodes/{episodeId}/voice</code></td><td>批量生成配音</td></tr>
+        <tr><td>GET</td><td><code>/api/workshop/episodes/{episodeId}/voice</code></td><td>配音状态与结果</td></tr>
+        <tr><td>POST</td><td><code>/api/workshop/episodes/{episodeId}/subtitles</code></td><td>生成字幕</td></tr>
+        <tr><td>GET</td><td><code>/api/workshop/episodes/{episodeId}/subtitles</code></td><td>字幕列表与下载</td></tr>
+        <tr><td>POST</td><td><code>/api/workshop/episodes/{episodeId}/compose</code></td><td>扩展现有合成接口，增加音频 / 字幕 / BGM 参数</td></tr>
+        <tr><td>GET</td><td><code>/api/workshop/episodes/{episodeId}/compose/status</code></td><td>沿用现有状态接口</td></tr>
+        <tr><td>GET</td><td><code>/api/workshop/episodes/{episodeId}/compose/download</code></td><td>沿用现有下载接口</td></tr>
+      </table>
+
+      <h3>8.8 验收标准</h3>
+      <table>
+        <tr><th style="width:80px">编号</th><th>Given</th><th>When</th><th>Then</th></tr>
+        <tr><td>AC-AUD-01</td><td>一集 5 个分镜均有台词</td><td>批量生成配音</td><td>生成 5 条音频，时长与分镜误差 ≤0.3s</td></tr>
+        <tr><td>AC-AUD-02</td><td>台词 46 字</td><td>生成字幕</td><td>自动断为 3 行以内，每行 ≤20 字</td></tr>
+        <tr><td>AC-AUD-03</td><td>视频与配音齐全</td><td>合成</td><td>输出 MP4 可播放，音画同步，无人声镜头静音</td></tr>
+        <tr><td>AC-AUD-04</td><td>开启字幕烧录</td><td>合成</td><td>字幕位置、字体、描边正确，无乱码</td></tr>
+        <tr><td>AC-AUD-05</td><td>TTS 服务超时</td><td>任务执行</td><td>该镜头重试 2 次，仍失败则标记失败，不影响其他镜头</td></tr>
+      </table>
+
+      <h3>8.9 异常与边界</h3>
+      <ul>
+        <li>TTS 失败：保留静音轨并提示，允许单镜重试。</li>
+        <li>字幕编码：统一 UTF-8；ASS 文件写入时避免 BOM 导致首行异常。</li>
+        <li>FFmpeg 失败：回退到“仅视频拼接”并提示缺失音频 / 字幕。</li>
+        <li>长台词：超过 60 字建议拆分镜，不强行压缩语速。</li>
+        <li>版权：BGM 仅使用平台曲库，禁止用户上传未授权音乐（提示）。</li>
+      </ul>
+    </section>
+
+    <section class="card" id="milestone">
+      <h2>9 里程碑与依赖</h2>
+      <p>按依赖顺序拆为四个可独立验收的里程碑，不给出时间估算，以“可验收”为完成标准。</p>
+      <table>
+        <tr><th style="width:90px">里程碑</th><th>内容</th><th>依赖</th><th>完成标志</th></tr>
+        <tr>
+          <td>M1</td>
+          <td>分镜专业字段 + 拆分 Schema + 分镜表</td>
+          <td>无</td>
+          <td>AC-SHOT 全部通过</td>
+        </tr>
+        <tr>
+          <td>M2</td>
+          <td>剧本专业评估 + 报告页</td>
+          <td>M1 的文本模型调用可复用</td>
+          <td>AC-EVAL 全部通过</td>
+        </tr>
+        <tr>
+          <td>M3</td>
+          <td>设定集扩展 + 三视图 + 参考图注入</td>
+          <td>M1 的分镜绑定字段</td>
+          <td>AC-SET 全部通过</td>
+        </tr>
+        <tr>
+          <td>M4</td>
+          <td>配音 + 字幕 + 成片合成</td>
+          <td>M3 的角色音色</td>
+          <td>AC-AUD 全部通过</td>
+        </tr>
+      </table>
+      <h3>9.1 外部依赖</h3>
+      <ul>
+        <li>TTS 模型与音色库：需确认供应商、并发、价格、音色授权。</li>
+        <li>字幕烧录：确认 FFmpeg 构建包含 <code>libass</code> 与中文字体。</li>
+        <li>视频模型：确认是否支持参考图输入与首尾帧，决定一致性上限。</li>
+      </ul>
+      <h3>9.2 对现有功能的影响</h3>
+      <ul>
+        <li>分镜拆分任务返回结构变化，画布与剧集详情需同步适配。</li>
+        <li>合成任务耗时增加，需在前端展示阶段进度，避免误判卡死。</li>
+        <li>新增资产类别后，资产库筛选与上传需支持音频 / 字幕。</li>
+        <li>SQLite 写入压力增加，批量任务需复用现有队列与重试机制。</li>
+      </ul>
+    </section>
+
+    <section class="card" id="risk">
+      <h2>10 风险与待决策</h2>
+      <table>
+        <tr><th style="width:150px">风险</th><th>影响</th><th>应对</th><th>待决策</th></tr>
+        <tr>
+          <td>模型能力不足</td>
+          <td>参考图注入后角色仍不一致</td>
+          <td>先做“文字 + 参考图”双通道；保留手动换图；后续评估 LoRA / 角色微调</td>
+          <td>是否引入角色一致性模型</td>
+        </tr>
+        <tr>
+          <td>TTS 成本与音色版权</td>
+          <td>配音成本高于生成，音色不可商用</td>
+          <td>平台统一采购商用音色；按字数计费；免费用户限试用</td>
+          <td>音色供应商与计费单价</td>
+        </tr>
+        <tr>
+          <td>字幕烧录环境</td>
+          <td>服务器 FFmpeg 缺 libass，字幕失败</td>
+          <td>部署前验证；缺依赖时先外挂字幕</td>
+          <td>是否允许外挂字幕交付</td>
+        </tr>
+        <tr>
+          <td>SQLite 并发写入</td>
+          <td>批量配音 / 字幕任务写入失败</td>
+          <td>串行化任务、复用 <code>SqliteBusyRetry</code>；限制单用户并发</td>
+          <td>是否迁移 MySQL / PostgreSQL</td>
+        </tr>
+        <tr>
+          <td>合规风险</td>
+          <td>评估结论被当作法律意见</td>
+          <td>报告注明“创作建议，不构成法律意见”；只做风险提示</td>
+          <td>是否需要法务审核模板</td>
+        </tr>
+        <tr>
+          <td>旧数据兼容</td>
+          <td>老项目分镜无专业字段</td>
+          <td>NULL 降级展示；提供一次性回填任务</td>
+          <td>是否强制回填</td>
+        </tr>
+        <tr>
+          <td>存储增长</td>
+          <td>音频、字幕、成片占用磁盘</td>
+          <td>按项目配额；成片保留最近 3 版；定期清理临时文件</td>
+          <td>保留策略与配额</td>
+        </tr>
+      </table>
+    </section>
+
+    <section class="card" id="accept">
+      <h2>11 验收总表</h2>
+      <table>
+        <tr><th style="width:100px">模块</th><th>验收项</th><th style="width:90px">结果</th></tr>
+        <tr><td rowspan="5">分镜</td><td>AI 拆分专业字段完整率 ≥90%</td><td>待测</td></tr>
+        <tr><td>专业字段可编辑并持久化</td><td>待测</td></tr>
+        <tr><td>批量更新与按台词重算时长</td><td>待测</td></tr>
+        <tr><td>旧分镜 NULL 降级不报错</td><td>待测</td></tr>
+        <tr><td>生成提示词包含运镜与时长</td><td>待测</td></tr>
+        <tr><td rowspan="4">评估</td><td>11 项维度齐全且含原文证据</td><td>待测</td></tr>
+        <tr><td>加权总分与等级正确</td><td>待测</td></tr>
+        <tr><td>历史版本可查看与对比</td><td>待测</td></tr>
+        <tr><td>合规风险强制提示</td><td>待测</td></tr>
+        <tr><td rowspan="4">设定集</td><td>三视图生成与替换</td><td>待测</td></tr>
+        <tr><td>参考图自动注入生成</td><td>待测</td></tr>
+        <tr><td>锁定角色不被覆盖</td><td>待测</td></tr>
+        <tr><td>删除引用角色的影响提示</td><td>待测</td></tr>
+        <tr><td rowspan="5">音频</td><td>批量 TTS 与时长对齐</td><td>待测</td></tr>
+        <tr><td>字幕断句与时间轴</td><td>待测</td></tr>
+        <tr><td>成片含音轨与 BGM</td><td>待测</td></tr>
+        <tr><td>字幕烧录无乱码</td><td>待测</td></tr>
+        <tr><td>单镜失败不影响整集</td><td>待测</td></tr>
+      </table>
+    </section>
+
+    <section class="card" id="appendix">
+      <h2>附录 A 字段字典（速查）</h2>
+      <h3>A.1 Shot 新增字段</h3>
+      <pre><code>shot_size        VARCHAR(32)
+camera_angle     VARCHAR(32)
+camera_move      VARCHAR(32)
+composition      VARCHAR(32)
+lighting         VARCHAR(32)
+color_tone       VARCHAR(32)
+action           TEXT
+dialogue         TEXT
+narration        TEXT
+sound_effect     TEXT
+bgm              TEXT
+duration_sec     INTEGER
+emotion          VARCHAR(32)
+transition       VARCHAR(32)
+setting_ids      TEXT      -- JSON
+auto_filled      INTEGER   -- 0/1</code></pre>
+
+      <h3>A.2 Setting 新增字段</h3>
+      <pre><code>attributes_json  TEXT      -- JSON
+ref_image_refs   TEXT      -- JSON array
+three_view_refs  TEXT      -- JSON object
+voice_id         VARCHAR(64)
+locked           INTEGER   -- 0/1
+updated_at       DATETIME</code></pre>
+
+      <h3>A.3 新增表</h3>
+      <pre><code>script_evaluation(
+  id, script_id, project_id, episode_id,
+  version, model, dimensions_json,
+  total_score, grade, summary,
+  created_by, created_at
+)
+
+voice_profile(
+  id, project_id, setting_id, voice_id,
+  provider, speed, pitch, emotion_default,
+  created_at, updated_at
+)
+
+subtitle_track(
+  id, episode_id, format, file_ref,
+  style_json, version, created_at
+)</code></pre>
+
+      <h3>A.4 枚举归一化规则</h3>
+      <table>
+        <tr><th>输入</th><th>归一化结果</th></tr>
+        <tr><td>“中近景”“中近”“medium close”</td><td><code>MEDIUM_CLOSE</code></td></tr>
+        <tr><td>“推镜头”“推近”“dolly in”</td><td><code>DOLLY</code></td></tr>
+        <tr><td>“固定”“静止”“static”</td><td><code>STATIC</code></td></tr>
+        <tr><td>无法识别</td><td>默认值 + 标记 <code>auto_filled=1</code></td></tr>
+      </table>
+    </section>
+
+    <section class="card" id="prompt">
+      <h2>附录 B Prompt 模板</h2>
+      <h3>B.1 分镜拆分（系统提示）</h3>
+      <pre><code>你是专业短剧分镜师。请把给定剧本拆成可拍摄的分镜。
+要求：
+1. 每镜只表达一个主动作，时长 2-15 秒。
+2. 必须输出景别、机位、运镜、构图、光线、色调、情绪、转场。
+3. 台词逐字保留，不要概括、不要新增。
+4. framePrompt 只描述静态画面，不写运镜、时长、台词。
+5. videoPrompt 只描述动作、运镜、情绪、时长，不写台词。
+6. 严格输出 JSON，不要输出解释。</code></pre>
+
+      <h3>B.2 剧本评估（系统提示）</h3>
+      <pre><code>你是短剧剧本评估专家。请从 11 个维度评估剧本，
+每个维度输出：score(0-100)、level、evidence(原文引用)、issue、suggestion。
+评分必须使用锚点，禁止所有维度同分。
+evidence 必须来自原文，不得编造。
+合规维度只做风险提示，不做法律定性。
+输出严格 JSON。</code></pre>
+
+      <h3>B.3 角色三视图（图像提示）</h3>
+      <pre><code>角色设定图，正面 / 侧面 / 背面三视图并排，
+全身，纯色背景，无文字，统一光照，
+写实电影质感，服装与发型保持一致。
+角色：{name}，{age}岁，{gender}，
+外形：{appearance}，
+服装：{costume}，
+标志物：{signature}。</code></pre>
+
+      <h3>B.4 首帧提示词组装</h3>
+      <pre><code>{projectStyle}，{shotSize}，{cameraAngle}，{composition}，
+{lighting}，{colorTone}，{characterAppearance}，
+{sceneDescription}，{propDescription}，{staticAction}</code></pre>
+
+      <h3>B.5 视频提示词组装</h3>
+      <pre><code>{actionProcess}，{cameraMove}，{emotion}，{durationSec}秒，
+{transition}</code></pre>
+    </section>
+
+    <section class="card">
+      <h2>附录 C 与糯米AI 的对应关系</h2>
+      <table>
+        <tr><th style="width:170px">糯米AI 能力</th><th>本期覆盖</th><th>说明</th></tr>
+        <tr><td>剧本专业信息（人物塑造 / 市场潜力 / 制作可行性 / 合规 / 受众 / 付费点 / 成本 / 投流 / 对标 / 评分）</td><td><span class="tag ok">P0-2 覆盖</span></td><td>以评估报告形式落地，不照搬页面结构</td></tr>
+        <tr><td>分镜描述（场景 / 动作 / 镜头建议）</td><td><span class="tag ok">P0-1 覆盖并加强</span></td><td>从“建议”升级为结构化专业字段</td></tr>
+        <tr><td>角色三视图与跨集关联</td><td><span class="tag ok">P0-3 覆盖</span></td><td>基于 Setting 扩展，支持参考图注入</td></tr>
+        <tr><td>带字幕视频</td><td><span class="tag ok">P0-4 覆盖</span></td><td>字幕 + 配音 + BGM 合成</td></tr>
+        <tr><td>整剧还原</td><td><span class="tag p1">P1</span></td><td>依赖 ASR、场景切分、角色聚类</td></tr>
+        <tr><td>深度复刻</td><td><span class="tag p1">P1</span></td><td>依赖视频驱动模型</td></tr>
+        <tr><td>白模预演</td><td><span class="tag p1">P1</span></td><td>复用现有 3D 导演台，接入剧本与分镜</td></tr>
+        <tr><td>剧本市场 / 团队 / 版权</td><td><span class="tag p2">P2</span></td><td>属于商业化与运营范畴</td></tr>
+      </table>
+      <div class="callout warn">
+        <b>边界说明：</b>本需求书只覆盖 P0。P1、P2 的详细需求需在 P0 验收后单独立项，避免一次性铺开导致专业度与交付质量下降。
+      </div>
+    </section>
+
+    <footer>
+      短剧专业化能力补齐功能需求书 · v1.0 · 2026-11-19 · 内部文档
+    </footer>
+  </main>
+</div>
+</body>
+</html>

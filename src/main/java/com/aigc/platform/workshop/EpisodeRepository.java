@@ -13,4 +13,10 @@ public interface EpisodeRepository extends JpaRepository<Episode, Long> {
      * 按项目查询分集，按排序序号升序
      */
     List<Episode> findByProjectIdOrderBySortOrderAsc(Long projectId);
+
+    long countByProjectId(Long projectId);
+
+    List<Episode> findByProjectId(Long projectId);
+
+    void deleteByProjectId(Long projectId);
 }

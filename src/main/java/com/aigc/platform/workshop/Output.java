@@ -35,6 +35,10 @@ public class Output {
     @Column(name = "file_ref", nullable = false, columnDefinition = "TEXT")
     private String fileRef;
 
+    /** 素材名称（用户可编辑） */
+    @Column(name = "name")
+    private String name;
+
     /** 成品状态 */
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)

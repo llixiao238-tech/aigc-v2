@@ -118,6 +118,9 @@ public class LocalFileStorage implements AssetStorage {
             case "audio/wav" -> ".wav";
             case "application/json" -> ".json";
             case "text/plain" -> ".txt";
+            case "model/gltf-binary" -> ".glb";
+            case "model/gltf+json" -> ".gltf";
+            case "model/obj" -> ".obj";
             default -> ".bin";
         };
     }

@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class AccountInitializer {
 
     private final UserAccountRepository userAccountRepository;
+    private final PasswordHasher passwordHasher;
 
     @Value("${app.account.default-username:admin}")
     private String defaultUsername;
@@ -34,8 +35,10 @@ public class AccountInitializer {
         if (userAccountRepository.count() == 0) {
             UserAccount account = UserAccount.builder()
                     .username(defaultUsername)
-                    .passwordHash(defaultPassword) // 原型阶段明文存储，后续可加 BCrypt
+                    .passwordHash(passwordHasher.hash(defaultPassword))
                     .tokenBalance(initialTokenBalance)
+                    .role(UserAccount.Role.ADMIN)
+                    .passwordResetRequired(Boolean.TRUE)
                     .build();
             userAccountRepository.save(account);
             log.info("Default account created: {} (token balance: {})", defaultUsername, initialTokenBalance);

@@ -1,0 +1,268 @@
+/* ============================================================
+   白天模式（Light Theme）
+   基于 Apple 设计语言配色：System Blue #007AFF、苹果灰阶、
+   Apple system colors 状态色、柔和低透明阴影。
+   通过 <html data-theme="light"> 作用域覆盖 CSS 变量；
+   夜间模式（默认）由 index.css 的 :root 提供。
+   ============================================================ */
+
+html[data-theme='light'] {
+  color-scheme: light;
+
+  /* ---- 背景层级（Apple 灰阶） ---- */
+  --bg-primary: #f5f5f7;
+  --bg-secondary: #ffffff;
+  --bg-card: #ffffff;
+  --bg-hover: rgba(0, 0, 0, 0.04);
+  --bg-active: #e8e8ed;
+  --bg-tertiary: #ececf0;
+  --bg-elevated: #ffffff;
+
+  /* ---- 边框（发丝线） ---- */
+  --border-subtle: rgba(0, 0, 0, 0.06);
+  --border-default: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+
+  /* ---- 文字（Apple label 体系） ---- */
+  --text-primary: #1d1d1f;
+  --text-secondary: #6e6e73;
+  --text-muted: #86868b;
+  --text-tertiary: #a1a1a6;
+
+  /* ---- 强调色：Apple System Blue ---- */
+  --accent: #007aff;
+  --accent-hover: #0064d6;
+  --accent-light: rgba(0, 122, 255, 0.1);
+  --accent-rgb: 0, 122, 255;
+  --brand-gradient: linear-gradient(120deg, #003580 0%, #007aff 30%, #3395ff 70%, #5cb8ff 100%);
+
+  /* ---- 状态色（Apple system colors，-strong 用于浅底文字） ---- */
+  --success: #34c759;
+  --success-strong: #1e9e48;
+  --success-light: rgba(52, 199, 89, 0.12);
+  --warning: #ff9500;
+  --warning-strong: #c93400;
+  --warning-light: rgba(255, 149, 0, 0.12);
+  --error: #ff3b30;
+  --error-strong: #d70015;
+  --error-light: rgba(255, 59, 48, 0.1);
+  --info: #007aff;
+  --info-light: rgba(0, 122, 255, 0.1);
+
+  /* ---- 图表色（Apple 调色板） ---- */
+  --chart-1: #007aff;
+  --chart-2: #34c759;
+  --chart-3: #ff9500;
+  --chart-4: #5856d6;
+  --chart-5: #af52de;
+
+  /* ---- 阴影（柔和、低透明） ---- */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px -1px rgba(0, 0, 0, 0.04);
+  --shadow-hover: 0 4px 8px -2px rgba(0, 0, 0, 0.06), 0 12px 28px -8px rgba(0, 0, 0, 0.1);
+  --shadow-modal: 0 24px 64px -12px rgba(0, 0, 0, 0.2);
+  --focus-ring: 0 0 0 4px rgba(0, 122, 255, 0.22);
+}
+
+/* ---- 品牌字 / 页面标题：纯色 + 紧凑字距（Apple 不用渐变标题） ---- */
+html[data-theme='light'] .brand-text,
+html[data-theme='light'] .page-title {
+  background: none;
+  -webkit-text-fill-color: var(--text-primary);
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+}
+
+/* ---- 按钮：Apple 风格次级按钮 ---- */
+html[data-theme='light'] .btn-primary {
+  box-shadow: 0 1px 2px rgba(0, 122, 255, 0.24);
+}
+html[data-theme='light'] .btn-secondary {
+  background: #e8e8ed;
+  border-color: transparent;
+  color: var(--text-primary);
+}
+html[data-theme='light'] .btn-secondary:hover {
+  background: #dedee3;
+}
+html[data-theme='light'] .btn-danger:hover {
+  background: var(--error-strong);
+}
+
+/* ---- 标签：浅底 + strong 文字保证可读 ---- */
+html[data-theme='light'] .tag-success { background: var(--success-light); color: var(--success-strong); }
+html[data-theme='light'] .tag-warning { background: var(--warning-light); color: var(--warning-strong); }
+html[data-theme='light'] .tag-error { background: var(--error-light); color: var(--error-strong); }
+html[data-theme='light'] .tag-info { background: var(--info-light); color: var(--accent); }
+html[data-theme='light'] .tag-neutral { background: rgba(0, 0, 0, 0.05); color: var(--text-secondary); }
+
+/* ---- 弹窗：白底 + 更轻的遮罩 ---- */
+html[data-theme='light'] .modal {
+  border: none;
+}
+html[data-theme='light'] .modal-overlay {
+  background: rgba(0, 0, 0, 0.32);
+}
+
+/* ---- 输入框 focus 光晕改为蓝色 ---- */
+html[data-theme='light'] .input:focus,
+html[data-theme='light'] .textarea:focus,
+html[data-theme='light'] .ws-search:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.14);
+}
+html[data-theme='light'] .select:focus {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.14) !important;
+}
+
+/* ---- 胶囊导航激活态 ---- */
+html[data-theme='light'] .pn-pill.is-active {
+  box-shadow: 0 0 0 1px var(--border-subtle), 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+/* ---- 骨架屏：浅底 shimmer ---- */
+html[data-theme='light'] .ws-skeleton {
+  background: linear-gradient(90deg, #ececf0 0%, #f5f5f7 40%, #ececf0 80%);
+  background-size: 800px 100%;
+}
+
+/* ---- 滚动条浅色化 ---- */
+html[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: #d1d1d6;
+  border-radius: 9999px;
+  border: 2px solid var(--bg-primary);
+}
+html[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: #aeaeb2;
+}
+
+/* ============================================================
+   夜间岛（Dark Scope）
+   画布区域及其内的 Agent 卡片始终使用夜间配色：
+   即便全局切到白天模式，也让这块区域保持暗色不跟随。
+   原理：CSS 变量在元素自身声明即覆盖从祖先继承的值（与特异性无关），
+   所以在此作用域重声明一套暗色 token 即可让子树回到夜间。
+   对于白天主题的「组件级后代覆盖」（如 .btn-primary 阴影、滚动条），
+   再用同前缀的提权选择器逐一抵消。
+   ============================================================ */
+.theme-dark-scope {
+  color-scheme: dark;
+
+  /* ---- 背景层级 ---- */
+  --bg-primary: #0a0a0a;
+  --bg-secondary: #131316;
+  --bg-card: #1a1a1f;
+  --bg-tertiary: #202027;
+  --bg-elevated: #1e1e24;
+  --bg-hover: #232328;
+  --bg-active: #2c2c33;
+
+  /* ---- 边框 ---- */
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  /* ---- 文字 ---- */
+  --text-primary: #fff;
+  --text-secondary: #a8a8b3;
+  --text-muted: #83838f;
+  --text-tertiary: #6f6f7a;
+
+  /* ---- 强调色（夜间紫） ---- */
+  --accent: #8b5cf6;
+  --accent-hover: #7c3aed;
+  --accent-light: rgba(139, 92, 246, 0.12);
+  --accent-soft: rgba(139, 92, 246, 0.08);
+  --accent-rgb: 139, 92, 246;
+
+  /* ---- 状态色 ---- */
+  --success: #34d399;
+  --success-light: rgba(52, 211, 153, 0.12);
+  --warning: #fbbf24;
+  --warning-light: rgba(251, 191, 36, 0.12);
+  --error: #f87171;
+  --error-light: rgba(248, 113, 113, 0.12);
+  --info: #60a5fa;
+  --info-light: rgba(96, 165, 250, 0.12);
+
+  /* ---- 阴影 / 焦点环 ---- */
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.5);
+  --focus-ring: 0 0 0 4px rgba(139, 92, 246, 0.20);
+}
+
+/* ---- 抵消白天主题的组件级覆盖 ---- */
+html[data-theme='light'] .theme-dark-scope .btn-primary {
+  box-shadow: none;
+}
+html[data-theme='light'] .theme-dark-scope .btn-secondary {
+  background: transparent;
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+html[data-theme='light'] .theme-dark-scope .btn-secondary:hover {
+  background: var(--bg-hover);
+}
+html[data-theme='light'] .theme-dark-scope .tag-success { background: var(--success-light); color: var(--success); }
+html[data-theme='light'] .theme-dark-scope .tag-warning { background: var(--warning-light); color: var(--warning); }
+html[data-theme='light'] .theme-dark-scope .tag-error { background: var(--error-light); color: var(--error); }
+html[data-theme='light'] .theme-dark-scope .tag-info { background: var(--info-light); color: var(--info); }
+html[data-theme='light'] .theme-dark-scope .input:focus,
+html[data-theme='light'] .theme-dark-scope .textarea:focus,
+html[data-theme='light'] .theme-dark-scope .ws-search:focus,
+html[data-theme='light'] .theme-dark-scope .select:focus {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.14) !important;
+}
+html[data-theme='light'] .theme-dark-scope ::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-color: var(--bg-primary);
+}
+html[data-theme='light'] .theme-dark-scope ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+
+/* ============================================================
+   画风弹窗（日间 / 夜间）
+   ============================================================ */
+.spm-root {
+  --spm-bg: #0c0c0f;
+  --spm-overlay: rgba(6, 6, 8, 0.66);
+  --spm-text: #f5f5f7;
+  --spm-text-80: rgba(255, 255, 255, 0.8);
+  --spm-text-60: rgba(255, 255, 255, 0.62);
+  --spm-text-50: rgba(255, 255, 255, 0.5);
+  --spm-text-40: rgba(255, 255, 255, 0.4);
+  --spm-text-30: rgba(255, 255, 255, 0.3);
+  --spm-border: rgba(255, 255, 255, 0.07);
+  --spm-border-strong: rgba(255, 255, 255, 0.14);
+  --spm-panel: rgba(255, 255, 255, 0.03);
+  --spm-chip: rgba(255, 255, 255, 0.07);
+  --spm-hover: rgba(255, 255, 255, 0.05);
+  --spm-pill: #f5f3ff;
+  --spm-pill-text: #18181b;
+  --spm-option-bg: #1c1c22;
+  --spm-ring: rgba(24, 24, 27, 0.06);
+  --spm-shadow: 0 48px 120px rgba(0, 0, 0, 0.72);
+}
+html[data-theme='light'] .spm-root {
+  --spm-bg: #ffffff;
+  --spm-overlay: rgba(0, 0, 0, 0.32);
+  --spm-text: #1d1d1f;
+  --spm-text-80: rgba(0, 0, 0, 0.82);
+  --spm-text-60: rgba(0, 0, 0, 0.6);
+  --spm-text-50: rgba(0, 0, 0, 0.5);
+  --spm-text-40: rgba(0, 0, 0, 0.44);
+  --spm-text-30: rgba(0, 0, 0, 0.32);
+  --spm-border: rgba(0, 0, 0, 0.08);
+  --spm-border-strong: rgba(0, 0, 0, 0.14);
+  --spm-panel: #f5f5f7;
+  --spm-chip: rgba(0, 0, 0, 0.05);
+  --spm-hover: rgba(0, 0, 0, 0.04);
+  --spm-pill: #ecebff;
+  --spm-pill-text: #1d1d1f;
+  --spm-option-bg: #ffffff;
+  --spm-ring: rgba(0, 0, 0, 0.08);
+  --spm-shadow: 0 32px 80px rgba(0, 0, 0, 0.22);
+}

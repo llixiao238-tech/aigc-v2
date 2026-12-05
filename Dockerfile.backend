@@ -1,0 +1,19 @@
+# ===== 构建阶段：Spring Boot fat jar =====
+FROM maven:3.9-eclipse-temurin-17 AS builder
+WORKDIR /app
+
+# 先复制 pom 预下依赖（利用 Docker 层缓存）
+COPY pom.xml .
+RUN mvn -B dependency:go-offline
+
+# 编译打包（跳过测试）
+COPY src ./src
+RUN mvn -B clean package -DskipTests
+
+# ===== 运行阶段：JRE only =====
+FROM eclipse-temurin:17-jre
+WORKDIR /app
+RUN mkdir -p data logs
+COPY --from=builder /app/target/*.jar app.jar
+EXPOSE 8080
+ENTRYPOINT ["java", "-jar", "app.jar"]

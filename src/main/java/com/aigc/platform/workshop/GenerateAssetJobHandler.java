@@ -12,7 +12,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 /**
  * AI 生成素材任务执行器
@@ -33,7 +32,10 @@ public class GenerateAssetJobHandler implements JobHandler {
     }
 
     @Override
-    @Transactional
+    // 注意：此处故意不加事务注解 —— 模型调用耗时可达数分钟，
+    // 事务包裹会把 HTTP 调用关进同一个 SQLite 写事务：先读表固定 WAL 快照，
+    // 期间其他任务提交写入后，本事务再写就会抛 SQLITE_BUSY_SNAPSHOT（busy_timeout 不生效），
+    // 导致「模型已成功、扣费与落库却整体回滚」。落库依赖各自 Repository 的独立短事务。
     public String execute(GenerationJob job) {
         try {
             // 从 job.input 解析参数
@@ -56,11 +58,25 @@ public class GenerateAssetJobHandler implements JobHandler {
                 tags = input.get("tags").toString();
             }
 
-            // 调用图像模型生成图片
-            ModelAdapter adapter = adapterRegistry.getAdapter(Modality.IMAGE);
+            // 调用图像模型生成图片（模型可选：素材生成未指定时走平台默认图模型）
+            String model = input.has("model") && !input.get("model").isNull()
+                    ? input.get("model").asText() : null;
+            java.util.Map<String, Object> params = new java.util.HashMap<>();
+            if (model != null && !model.isBlank()) {
+                params.put("model", model);
+            }
+            if (input.has("aspectRatio") && !input.get("aspectRatio").isNull()) {
+                params.put("aspectRatio", input.get("aspectRatio").asText());
+            }
+            if (input.has("resolution") && !input.get("resolution").isNull()) {
+                params.put("resolution", input.get("resolution").asText());
+            }
+
+            ModelAdapter adapter = adapterRegistry.getAdapterForModel(Modality.IMAGE, model);
             ModelRequest request = ModelRequest.builder()
                     .modality(Modality.IMAGE)
                     .prompt(prompt)
+                    .params(params.isEmpty() ? null : params)
                     .scene("GENERATE_ASSET")
                     .jobId(job.getId())
                     .build();

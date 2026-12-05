@@ -1,0 +1,1674 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>分镜工作台 — UI Redesign Prototype</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;600;700&display=swap');
+
+  :root {
+    --bg-page: #0a0a0f;
+    --bg-panel: #111117;
+    --bg-card: rgba(255,255,255,0.03);
+    --bg-card-hover: rgba(255,255,255,0.06);
+    --bg-hover: rgba(255,255,255,0.04);
+    --bg-input: rgba(255,255,255,0.04);
+    --bg-elevated: #16161e;
+    --bg-tertiary: rgba(255,255,255,0.06);
+    --border-subtle: rgba(255,255,255,0.06);
+    --border-default: rgba(255,255,255,0.08);
+    --border-strong: rgba(255,255,255,0.15);
+    --text-primary: #f0f0f5;
+    --text-secondary: #a0a0b8;
+    --text-muted: #5c5c72;
+    --accent: #8b5cf6;
+    --accent-light: rgba(139,92,246,0.12);
+    --accent-glow: rgba(139,92,246,0.25);
+    --blue: #3b82f6;
+    --blue-light: rgba(59,130,246,0.12);
+    --green: #22c55e;
+    --green-light: rgba(34,197,94,0.10);
+    --amber: #f59e0b;
+    --amber-light: rgba(245,158,11,0.10);
+    --red: #ef4444;
+    --pink: #ec4899;
+    --pink-light: rgba(236,72,153,0.12);
+    --cyan: #06b6d4;
+    --cyan-light: rgba(6,182,212,0.12);
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-xl: 18px;
+    --font: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: var(--font);
+    background: var(--bg-page);
+    color: var(--text-primary);
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  /* ---- Page Layout ---- */
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    position: relative;
+  }
+  .workspace {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+
+  /* ---- Top Bar ---- */
+  .topbar {
+    height: 48px;
+    min-height: 48px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 16px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border-default);
+    z-index: 10;
+  }
+  .topbar-back {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 13px;
+    font-family: var(--font);
+    transition: all 150ms var(--ease-out);
+  }
+  .topbar-back:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .topbar-back:active { transform: scale(0.97); }
+  .topbar-back svg { width: 15px; height: 15px; }
+
+  .topbar-identity {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .topbar-project {
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+  .topbar-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--border-default);
+  }
+  .topbar-episode-trigger {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 20px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-card);
+    cursor: pointer;
+    transition: all 150ms var(--ease-out);
+  }
+  .topbar-episode-trigger:hover {
+    border-color: var(--border-default);
+    background: var(--bg-hover);
+  }
+  .topbar-episode-name {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .ep-status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .ep-status-dot.active { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .ep-status-dot.planning { background: var(--text-muted); }
+  .ep-status-label {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-weight: 500;
+  }
+  .topbar-episode-trigger svg {
+    width: 13px;
+    height: 13px;
+    color: var(--text-muted);
+  }
+
+  .topbar-right {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .topbar-icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 150ms var(--ease-out);
+    position: relative;
+  }
+  .topbar-icon-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-default);
+    color: var(--text-primary);
+    transform: translateY(-1px);
+  }
+  .topbar-icon-btn:active { transform: translateY(0) scale(0.97); }
+  .topbar-icon-btn svg { width: 15px; height: 15px; }
+  .topbar-icon-btn .tooltip {
+    position: absolute;
+    bottom: -30px;
+    left: 50%;
+    transform: translateX(-50%) translateY(4px);
+    padding: 3px 8px;
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-default);
+    color: var(--text-secondary);
+    font-size: 11px;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: all 150ms;
+  }
+  .topbar-icon-btn:hover .tooltip {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* ---- Left Panel: Shot List ---- */
+  .panel-left {
+    width: 272px;
+    flex-shrink: 0;
+    background: var(--bg-panel);
+    border-right: 1px solid var(--border-default);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .shot-toolbar {
+    padding: 10px 12px;
+    display: flex;
+    gap: 8px;
+    border-bottom: 1px solid var(--border-default);
+  }
+  .shot-toolbar .btn-tool {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 7px 0;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: var(--font);
+    transition: all 150ms var(--ease-out);
+    border: none;
+  }
+  .btn-tool.btn-ai {
+    background: linear-gradient(135deg, rgba(139,92,246,0.2), rgba(168,85,247,0.1));
+    color: var(--accent);
+    border: 1px solid rgba(139,92,246,0.25);
+  }
+  .btn-tool.btn-ai:hover {
+    background: linear-gradient(135deg, rgba(139,92,246,0.3), rgba(168,85,247,0.15));
+    border-color: rgba(139,92,246,0.4);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(139,92,246,0.15);
+  }
+  .btn-tool.btn-ai:active { transform: translateY(0) scale(0.98); }
+  .btn-tool.btn-ai svg { width: 14px; height: 14px; }
+
+  .btn-tool.btn-batch {
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-subtle);
+  }
+  .btn-tool.btn-batch:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-default);
+    color: var(--text-primary);
+  }
+  .btn-tool.btn-batch svg { width: 14px; height: 14px; }
+
+  .shot-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+  }
+
+  /* Shot Card */
+  .shot-card {
+    position: relative;
+    display: flex;
+    gap: 10px;
+    padding: 10px;
+    margin-bottom: 6px;
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    cursor: pointer;
+    transition: all 200ms var(--ease-out);
+    overflow: hidden;
+  }
+  .shot-card::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: transparent;
+    transition: background 200ms var(--ease-out);
+  }
+  .shot-card:hover {
+    background: var(--bg-card-hover);
+    border-color: var(--border-default);
+  }
+  .shot-card:hover::before {
+    background: rgba(139,92,246,0.3);
+  }
+  .shot-card:active { transform: scale(0.995); }
+
+  .shot-card.selected {
+    background: var(--accent-light);
+    border-color: rgba(139,92,246,0.3);
+  }
+  .shot-card.selected::before {
+    background: linear-gradient(180deg, var(--accent), #a855f7);
+  }
+
+  .shot-thumb {
+    width: 64px;
+    height: 36px;
+    border-radius: 6px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 700;
+    overflow: hidden;
+    position: relative;
+  }
+  .shot-thumb.has-img {
+    background-size: cover;
+    background-position: center;
+  }
+  .shot-thumb.no-img {
+    background: var(--bg-tertiary);
+    color: var(--text-muted);
+    border: 1px dashed var(--border-default);
+  }
+  .shot-thumb .status-dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(0,0,0,0.3);
+  }
+  .status-dot.draft { background: var(--text-muted); }
+  .status-dot.ready { background: var(--blue); }
+  .status-dot.generating { background: var(--amber); animation: pulse-dot 1.5s ease-in-out infinite; }
+  .status-dot.completed { background: var(--green); box-shadow: 0 0 4px var(--green); }
+
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.6; transform: scale(1.3); }
+  }
+
+  .shot-info {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .shot-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .shot-number {
+    font-weight: 700;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+  .shot-status-tag {
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 500;
+  }
+  .shot-status-tag.draft { background: rgba(255,255,255,0.06); color: var(--text-muted); }
+  .shot-status-tag.ready { background: var(--blue-light); color: var(--blue); }
+  .shot-status-tag.generating { background: var(--amber-light); color: var(--amber); }
+  .shot-status-tag.completed { background: var(--green-light); color: var(--green); }
+
+  .shot-desc {
+    font-size: 12px;
+    color: var(--text-secondary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.4;
+  }
+
+  .shot-actions {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    display: flex;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity 150ms;
+  }
+  .shot-card:hover .shot-actions { opacity: 1; }
+  .shot-action-btn {
+    width: 20px;
+    height: 18px;
+    border: none;
+    background: var(--bg-tertiary);
+    color: var(--text-muted);
+    border-radius: 3px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    transition: all 100ms;
+  }
+  .shot-action-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .shot-action-btn svg { width: 11px; height: 11px; }
+
+  /* Add Shot */
+  .add-shot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    border: 1.5px dashed var(--border-default);
+    cursor: pointer;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-family: var(--font);
+    transition: all 200ms var(--ease-out);
+  }
+  .add-shot:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-light);
+  }
+  .add-shot:active { transform: scale(0.98); }
+  .add-shot svg { width: 14px; height: 14px; }
+
+  /* ---- Middle Panel: Material Canvas ---- */
+  .panel-center {
+    flex: 1;
+    min-width: 0;
+    background: var(--bg-page);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+  /* ambient glow */
+  .panel-center::before {
+    content: '';
+    position: absolute;
+    top: -100px;
+    right: -100px;
+    width: 400px;
+    height: 400px;
+    background: radial-gradient(circle, rgba(139,92,246,0.04) 0%, transparent 70%);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .canvas-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: '8px 16px';
+    border-bottom: 1px solid var(--border-default);
+    flex-shrink: 0;
+    padding: 8px 16px;
+    background: var(--bg-panel);
+  }
+  .tab-segment {
+    display: flex;
+    background: var(--bg-card);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+    border: 1px solid var(--border-subtle);
+  }
+  .tab-segment button {
+    padding: 5px 14px;
+    border-radius: calc(var(--radius-sm) - 1px);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font);
+    transition: all 150ms var(--ease-out);
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .tab-segment button.active {
+    background: var(--accent);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(139,92,246,0.25);
+  }
+  .tab-segment button:not(.active):hover {
+    color: var(--text-secondary);
+    background: var(--bg-hover);
+  }
+  .tab-segment button svg { width: 13px; height: 13px; }
+
+  .canvas-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Shot Script Display */
+  .script-block {
+    margin-bottom: 20px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    background: var(--bg-card);
+  }
+  .script-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: '10px 14px';
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 12px;
+    color: var(--text-muted);
+    font-weight: 500;
+  }
+  .script-header svg { width: 14px; height: 14px; color: var(--accent); }
+
+  .script-tags {
+    padding: 12px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .script-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .script-tag .tag-key {
+    color: var(--text-muted);
+  }
+  .script-tag .tag-val {
+    color: var(--text-secondary);
+  }
+  .script-tag.role { background: var(--blue-light); }
+  .script-tag.role .tag-val { color: var(--blue); }
+  .script-tag.scene { background: var(--green-light); }
+  .script-tag.scene .tag-val { color: var(--green); }
+  .script-tag.camera { background: var(--accent-light); }
+  .script-tag.camera .tag-val { color: var(--accent); }
+
+  .script-timeline {
+    padding: 12px 14px;
+  }
+  .timeline-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .timeline-duration {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--amber-light);
+    color: var(--amber);
+    font-weight: 600;
+    font-size: 11px;
+  }
+  .timeline-bar {
+    display: flex;
+    gap: 2px;
+    height: 32px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--bg-tertiary);
+  }
+  .timeline-seg {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    color: var(--text-secondary);
+    padding: 0 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: background 150ms;
+  }
+  .timeline-seg:nth-child(odd) { background: rgba(139,92,246,0.08); }
+  .timeline-seg:nth-child(even) { background: rgba(59,130,246,0.06); }
+  .timeline-seg:hover { background: rgba(139,92,246,0.15); }
+
+  /* Output Grid */
+  .output-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 12px;
+  }
+  .output-card {
+    position: relative;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-card);
+    cursor: pointer;
+    transition: all 200ms var(--ease-out);
+  }
+  .output-card:hover {
+    border-color: var(--border-default);
+    transform: translateY(-2px);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.3);
+  }
+  .output-card:active { transform: translateY(0) scale(0.99); }
+  .output-card.final {
+    border-color: rgba(139,92,246,0.3);
+  }
+  .output-card.final::after {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, var(--accent), #a855f7);
+  }
+
+  .output-thumb {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: var(--bg-tertiary);
+    position: relative;
+    overflow: hidden;
+  }
+  .output-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .output-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(0,0,0,0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transition: opacity 150ms;
+  }
+  .output-card:hover .output-overlay { opacity: 1; }
+  .output-overlay-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(255,255,255,0.15);
+    backdrop-filter: blur(8px);
+    color: #fff;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0 4px;
+    transition: all 150ms;
+  }
+  .output-overlay-btn:hover {
+    background: var(--accent);
+    transform: scale(1.1);
+  }
+  .output-overlay-btn svg { width: 16px; height: 16px; }
+
+  .output-type-badge {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    backdrop-filter: blur(8px);
+  }
+  .output-type-badge.video {
+    background: rgba(139,92,246,0.6);
+    color: #fff;
+  }
+  .output-type-badge.image {
+    background: rgba(59,130,246,0.6);
+    color: #fff;
+  }
+  .output-final-badge {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    background: rgba(34,197,94,0.7);
+    color: #fff;
+  }
+
+  .output-info {
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .output-info .output-time { margin-left: auto; }
+
+  /* Generating placeholder */
+  .output-generating {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: var(--bg-tertiary);
+    border: 1px dashed var(--border-default);
+    border-radius: var(--radius-md);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  .gen-spinner {
+    width: 24px;
+    height: 24px;
+    border: 2px solid var(--border-default);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---- Right Panel: AI Generation ---- */
+  .panel-right {
+    width: 380px;
+    flex-shrink: 0;
+    background: var(--bg-panel);
+    border-left: 1px solid var(--border-default);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .gen-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* 3D Director Entry */
+  .director-entry {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    background: linear-gradient(135deg, rgba(124,58,237,0.12), rgba(59,130,246,0.08));
+    border: 1px solid rgba(124,58,237,0.2);
+    cursor: pointer;
+    transition: all 200ms var(--ease-out);
+  }
+  .director-entry:hover {
+    border-color: rgba(139,92,246,0.4);
+    background: linear-gradient(135deg, rgba(124,58,237,0.2), rgba(59,130,246,0.12));
+    transform: translateY(-1px);
+    box-shadow: 0 4px 16px rgba(139,92,246,0.12);
+  }
+  .director-entry:active { transform: translateY(0) scale(0.99); }
+  .director-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(135deg, var(--accent), #a855f7);
+    color: #fff;
+    flex-shrink: 0;
+    box-shadow: 0 0 16px rgba(139,92,246,0.25);
+  }
+  .director-icon svg { width: 18px; height: 18px; }
+  .director-text-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-bottom: 2px;
+  }
+  .director-text-desc {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .director-arrow {
+    margin-left: auto;
+    color: var(--text-muted);
+    transition: all 200ms var(--ease-out);
+  }
+  .director-entry:hover .director-arrow {
+    color: var(--accent);
+    transform: translateX(3px);
+  }
+  .director-arrow svg { width: 16px; height: 16px; }
+
+  /* Collapsible Section */
+  .gen-section {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    background: var(--bg-card);
+  }
+  .gen-section-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    cursor: pointer;
+    transition: background 150ms;
+    user-select: none;
+  }
+  .gen-section-header:hover { background: var(--bg-hover); }
+  .gen-section-header svg.section-icon { width: 14px; height: 14px; color: var(--text-muted); }
+  .gen-section-header .section-title {
+    flex: 1;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  .gen-section-header svg.chevron {
+    width: 14px;
+    height: 14px;
+    color: var(--text-muted);
+    transition: transform 200ms;
+  }
+  .gen-section.collapsed .chevron { transform: rotate(-90deg); }
+  .gen-section-body {
+    padding: 0 14px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .gen-section.collapsed .gen-section-body { display: none; }
+
+  /* Media Type Toggle */
+  .media-toggle {
+    display: flex;
+    background: var(--bg-tertiary);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+    gap: 2px;
+  }
+  .media-toggle button {
+    flex: 1;
+    padding: 7px 0;
+    border-radius: calc(var(--radius-sm) - 1px);
+    font-size: 12px;
+    font-weight: 500;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-family: var(--font);
+    transition: all 150ms var(--ease-out);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+  .media-toggle button.active {
+    background: var(--accent);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(139,92,246,0.25);
+  }
+  .media-toggle button:not(.active):hover { color: var(--text-secondary); background: var(--bg-hover); }
+  .media-toggle button svg { width: 13px; height: 13px; }
+
+  /* Video Mode Chips */
+  .mode-chips {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .mode-chip {
+    padding: 7px 4px;
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    border: 1px solid var(--border-default);
+    background: transparent;
+    color: var(--text-secondary);
+    text-align: center;
+    font-family: var(--font);
+    transition: all 150ms var(--ease-out);
+  }
+  .mode-chip.active {
+    border-color: var(--accent);
+    background: var(--accent-light);
+    color: var(--text-primary);
+  }
+  .mode-chip:not(.active):hover {
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
+  /* Prompt Area */
+  .prompt-area {
+    position: relative;
+  }
+  .prompt-textarea {
+    width: 100%;
+    min-height: 120px;
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-size: 13px;
+    font-family: var(--font);
+    line-height: 1.6;
+    resize: vertical;
+    outline: none;
+    transition: border-color 150ms, box-shadow 150ms;
+  }
+  .prompt-textarea::placeholder { color: var(--text-muted); }
+  .prompt-textarea:hover { border-color: var(--border-default); }
+  .prompt-textarea:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(139,92,246,0.1);
+  }
+  .prompt-expand-btn {
+    position: absolute;
+    right: 6px;
+    top: 6px;
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+    border: none;
+    background: var(--bg-tertiary);
+    color: var(--text-muted);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.6;
+    transition: all 150ms;
+  }
+  .prompt-expand-btn:hover { opacity: 1; background: var(--bg-hover); color: var(--text-primary); }
+  .prompt-expand-btn svg { width: 13px; height: 13px; }
+
+  .matched-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .matched-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: grab;
+  }
+  .matched-tag.role { background: var(--blue-light); color: var(--blue); }
+  .matched-tag.scene { background: var(--green-light); color: var(--green); }
+  .matched-tag.prop { background: var(--amber-light); color: var(--amber); }
+
+  /* Parameter Grid */
+  .param-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .param-field label {
+    display: block;
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-bottom: 5px;
+    font-weight: 500;
+  }
+  .param-select {
+    width: 100%;
+    padding: 7px 30px 7px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-family: var(--font);
+    outline: none;
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235c5c72' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    cursor: pointer;
+    transition: border-color 150ms, box-shadow 150ms;
+  }
+  .param-select:hover { border-color: var(--border-default); }
+  .param-select:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(139,92,246,0.1);
+  }
+
+  /* Asset Slots */
+  .asset-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+  }
+  .asset-slot {
+    aspect-ratio: 1;
+    border-radius: var(--radius-sm);
+    border: 1px dashed var(--border-default);
+    background: var(--bg-tertiary);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    cursor: pointer;
+    transition: all 150ms var(--ease-out);
+    font-size: 10px;
+    color: var(--text-muted);
+    overflow: hidden;
+  }
+  .asset-slot:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-light);
+  }
+  .asset-slot.has-asset {
+    border-style: solid;
+    border-color: var(--border-default);
+  }
+  .asset-slot svg { width: 16px; height: 16px; }
+  .asset-slot .slot-label {
+    font-size: 9px;
+    color: var(--text-muted);
+  }
+
+  /* Generate Footer */
+  .gen-footer {
+    flex-shrink: 0;
+    padding: 14px 16px;
+    border-top: 1px solid var(--border-default);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--bg-panel);
+  }
+  .btn-generate {
+    width: 100%;
+    padding: 10px 0;
+    border-radius: var(--radius-sm);
+    border: none;
+    background: linear-gradient(135deg, var(--accent), #a855f7);
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: var(--font);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: all 200ms var(--ease-out);
+    box-shadow: 0 4px 16px rgba(139,92,246,0.25);
+  }
+  .btn-generate:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 24px rgba(139,92,246,0.35);
+  }
+  .btn-generate:active {
+    transform: translateY(0) scale(0.98);
+  }
+  .btn-generate svg { width: 16px; height: 16px; }
+  .gen-cost {
+    font-size: 11px;
+    color: var(--text-muted);
+    text-align: center;
+  }
+  .gen-cost strong {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* ---- Scrollbar ---- */
+  ::-webkit-scrollbar { width: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 10px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.14); }
+
+  /* ---- Animations ---- */
+  @keyframes fadeInUp {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .anim-in { animation: fadeInUp 0.4s var(--ease-out) both; }
+  .anim-d1 { animation-delay: 0.03s; }
+  .anim-d2 { animation-delay: 0.06s; }
+  .anim-d3 { animation-delay: 0.09s; }
+  .anim-d4 { animation-delay: 0.12s; }
+  .anim-d5 { animation-delay: 0.15s; }
+  .anim-d6 { animation-delay: 0.18s; }
+  .anim-d7 { animation-delay: 0.21s; }
+  .anim-d8 { animation-delay: 0.24s; }
+
+  /* ---- Prototype badge ---- */
+  .prototype-badge {
+    position: fixed;
+    bottom: 16px;
+    right: 16px;
+    z-index: 100;
+    padding: 6px 14px;
+    border-radius: var(--radius-sm);
+    background: rgba(139,92,246,0.12);
+    border: 1px solid rgba(139,92,246,0.25);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 500;
+    backdrop-filter: blur(12px);
+  }
+</style>
+</head>
+<body>
+
+<div class="app">
+
+  <!-- ===== Top Bar ===== -->
+  <div class="topbar anim-in">
+    <button class="topbar-back">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      返回
+    </button>
+
+    <div class="topbar-identity">
+      <span class="topbar-project">西游记</span>
+      <div class="topbar-sep"></div>
+      <div class="topbar-episode-trigger">
+        <span class="ep-status-dot active"></span>
+        <span class="topbar-episode-name">第1集：大闹天宫</span>
+        <span class="ep-status-label">制作中</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <button class="topbar-icon-btn" title="绑定剧本">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+        <span class="tooltip">绑定剧本</span>
+      </button>
+      <button class="topbar-icon-btn" title="剧集预览">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/><line x1="17" y1="17" x2="22" y2="17"/></svg>
+        <span class="tooltip">剧集预览</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ===== Three Columns ===== -->
+  <div class="workspace">
+
+    <!-- Left: Shot List -->
+    <div class="panel-left">
+      <div class="shot-toolbar anim-in anim-d1">
+        <button class="btn-tool btn-ai">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/></svg>
+          AI 拆分镜
+        </button>
+        <button class="btn-tool btn-batch">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          批量管理
+        </button>
+      </div>
+
+      <div class="shot-list">
+        <!-- Shot 1 - selected -->
+        <div class="shot-card selected anim-in anim-d2">
+          <div class="shot-thumb no-img">
+            #1
+            <span class="status-dot completed"></span>
+          </div>
+          <div class="shot-info">
+            <div class="shot-meta">
+              <span class="shot-number">#1</span>
+              <span class="shot-status-tag completed">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="width:8px;height:8px"><polyline points="20 6 9 17 4 12"/></svg>
+                定稿
+              </span>
+            </div>
+            <div class="shot-desc">孙悟空站在天宫南天门前，金箍棒横于胸前，怒目而视</div>
+          </div>
+          <div class="shot-actions">
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Shot 2 -->
+        <div class="shot-card anim-in anim-d3">
+          <div class="shot-thumb no-img">
+            #2
+            <span class="status-dot generating"></span>
+          </div>
+          <div class="shot-info">
+            <div class="shot-meta">
+              <span class="shot-number">#2</span>
+              <span class="shot-status-tag generating">生成中</span>
+            </div>
+            <div class="shot-desc">巨灵神手持大锤从天宫大门冲出，地面震动，碎石飞溅</div>
+          </div>
+          <div class="shot-actions">
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Shot 3 -->
+        <div class="shot-card anim-in anim-d4">
+          <div class="shot-thumb no-img">
+            #3
+            <span class="status-dot ready"></span>
+          </div>
+          <div class="shot-info">
+            <div class="shot-meta">
+              <span class="shot-number">#3</span>
+              <span class="shot-status-tag ready">待生成</span>
+            </div>
+            <div class="shot-desc">孙悟空跃起挥棒，金光闪烁，巨灵神后退半步</div>
+          </div>
+          <div class="shot-actions">
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Shot 4 -->
+        <div class="shot-card anim-in anim-d5">
+          <div class="shot-thumb no-img">
+            #4
+            <span class="status-dot ready"></span>
+          </div>
+          <div class="shot-info">
+            <div class="shot-meta">
+              <span class="shot-number">#4</span>
+              <span class="shot-status-tag ready">待生成</span>
+            </div>
+            <div class="shot-desc">特写镜头：孙悟空面部，眼神坚定，背景虚化为金色光芒</div>
+          </div>
+          <div class="shot-actions">
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Shot 5 -->
+        <div class="shot-card anim-in anim-d6">
+          <div class="shot-thumb no-img">
+            #5
+            <span class="status-dot draft"></span>
+          </div>
+          <div class="shot-info">
+            <div class="shot-meta">
+              <span class="shot-number">#5</span>
+              <span class="shot-status-tag draft">草稿</span>
+            </div>
+            <div class="shot-desc">大全景：天宫全貌，云雾缭绕，远处可见凌霄宝殿</div>
+          </div>
+          <div class="shot-actions">
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Shot 6 -->
+        <div class="shot-card anim-in anim-d7">
+          <div class="shot-thumb no-img">
+            #6
+            <span class="status-dot draft"></span>
+          </div>
+          <div class="shot-info">
+            <div class="shot-meta">
+              <span class="shot-number">#6</span>
+              <span class="shot-status-tag draft">草稿</span>
+            </div>
+            <div class="shot-desc">（无描述）</div>
+          </div>
+          <div class="shot-actions">
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button class="shot-action-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Add Shot -->
+        <div class="add-shot anim-in anim-d8">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          新增分镜
+        </div>
+      </div>
+    </div>
+
+    <!-- Middle: Material Canvas -->
+    <div class="panel-center">
+      <div class="canvas-tabs anim-in anim-d1">
+        <div class="tab-segment">
+          <button class="active">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+            全部
+          </button>
+          <button>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            图片
+          </button>
+          <button>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+            视频
+          </button>
+        </div>
+      </div>
+
+      <div class="canvas-content">
+        <!-- Shot Script Block -->
+        <div class="script-block anim-in anim-d2">
+          <div class="script-header">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+            分镜稿文案
+          </div>
+
+          <div class="script-tags">
+            <span class="script-tag role">
+              <span class="tag-key">角色</span>
+              <span class="tag-val">孙悟空</span>
+            </span>
+            <span class="script-tag scene">
+              <span class="tag-key">场景</span>
+              <span class="tag-val">天宫南天门</span>
+            </span>
+            <span class="script-tag camera">
+              <span class="tag-key">机位</span>
+              <span class="tag-val">正面中景</span>
+            </span>
+            <span class="script-tag">
+              <span class="tag-key" style="color:var(--text-muted)">动作</span>
+              <span class="tag-val" style="color:var(--text-secondary)">怒目而视，金箍棒横于胸前</span>
+            </span>
+          </div>
+
+          <div class="script-timeline">
+            <div class="timeline-header">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:12px;height:12px;color:var(--text-muted)"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              时间轴
+              <span class="timeline-duration">8秒</span>
+            </div>
+            <div class="timeline-bar">
+              <div class="timeline-seg">0-3s：孙悟空定场站立</div>
+              <div class="timeline-seg">3-6s：微抬金箍棒</div>
+              <div class="timeline-seg">6-8s：怒目特写过渡</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Output Grid -->
+        <div class="output-grid">
+          <!-- Generating placeholder -->
+          <div class="output-generating anim-in anim-d3">
+            <div class="gen-spinner"></div>
+            生成中...
+          </div>
+
+          <!-- Completed output (final) -->
+          <div class="output-card final anim-in anim-d4">
+            <div class="output-thumb" style="background: linear-gradient(135deg, #1a1a2e, #16213e); display:flex; align-items:center; justify-content:center;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="rgba(139,92,246,0.4)" stroke-width="1.5" style="width:32px;height:32px"><rect x="2" y="2" width="20" height="20" rx="3"/><circle cx="8.5" cy="8.5" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+              <span class="output-type-badge image">IMG</span>
+              <span class="output-final-badge">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="width:10px;height:10px"><polyline points="20 6 9 17 4 12"/></svg>
+                定稿
+              </span>
+              <div class="output-overlay">
+                <button class="output-overlay-btn" title="预览">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
+                </button>
+                <button class="output-overlay-btn" title="下载">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                </button>
+                <button class="output-overlay-btn" title="更多">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="output-info">
+              <span>参考图 1</span>
+              <span class="output-time">2分钟前</span>
+            </div>
+          </div>
+
+          <!-- Video output -->
+          <div class="output-card anim-in anim-d5">
+            <div class="output-thumb" style="background: linear-gradient(135deg, #1e1b2e, #1a1625); display:flex; align-items:center; justify-content:center;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="rgba(59,130,246,0.4)" stroke-width="1.5" style="width:32px;height:32px"><polygon points="23 7 16 12 23 17"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+              <span class="output-type-badge video">VID</span>
+              <div class="output-overlay">
+                <button class="output-overlay-btn" title="播放">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                </button>
+                <button class="output-overlay-btn" title="下载">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                </button>
+                <button class="output-overlay-btn" title="设为定稿">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="output-info">
+              <span>5秒 · 720P</span>
+              <span class="output-time">8分钟前</span>
+            </div>
+          </div>
+
+          <!-- Another image -->
+          <div class="output-card anim-in anim-d6">
+            <div class="output-thumb" style="background: linear-gradient(135deg, #1a2e1a, #162e16); display:flex; align-items:center; justify-content:center;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="rgba(34,197,94,0.4)" stroke-width="1.5" style="width:32px;height:32px"><rect x="2" y="2" width="20" height="20" rx="3"/><circle cx="8.5" cy="8.5" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+              <span class="output-type-badge image">IMG</span>
+              <div class="output-overlay">
+                <button class="output-overlay-btn" title="预览">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
+                </button>
+                <button class="output-overlay-btn" title="下载">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                </button>
+                <button class="output-overlay-btn" title="更多">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="output-info">
+              <span>参考图 2</span>
+              <span class="output-time">15分钟前</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: AI Generation Panel -->
+    <div class="panel-right">
+      <div class="gen-scroll">
+        <!-- 3D Director Entry -->
+        <div class="director-entry anim-in anim-d1">
+          <div class="director-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/><line x1="17" y1="17" x2="22" y2="17"/></svg>
+          </div>
+          <div>
+            <div class="director-text-title">3D 导演台</div>
+            <div class="director-text-desc">搭建3D场景 · 精准构图参考图</div>
+          </div>
+          <div class="director-arrow">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </div>
+        </div>
+
+        <!-- Section: Generation Mode -->
+        <div class="gen-section anim-in anim-d2">
+          <div class="gen-section-header" onclick="toggleSection(this)">
+            <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span class="section-title">生成模式</span>
+            <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="gen-section-body">
+            <div class="media-toggle">
+              <button>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                图片生成
+              </button>
+              <button class="active">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+                视频生成
+              </button>
+            </div>
+            <div class="mode-chips">
+              <button class="mode-chip active">参考生视频</button>
+              <button class="mode-chip">首帧生视频</button>
+              <button class="mode-chip">首尾帧生视频</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section: Prompt -->
+        <div class="gen-section anim-in anim-d3">
+          <div class="gen-section-header" onclick="toggleSection(this)">
+            <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span class="section-title">提示词</span>
+            <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="gen-section-body">
+            <div class="prompt-area">
+              <textarea class="prompt-textarea" placeholder="自动承接分镜稿文案，可继续补充细节…">孙悟空身穿金色锁子甲，头戴凤翅紫金冠，手持如意金箍棒，站在天宫南天门前。镜头从正面中景开始，孙悟空怒目而视，背景是巍峨的天宫建筑，云雾缭绕。光线从上方洒下，形成神圣的光晕效果。</textarea>
+              <button class="prompt-expand-btn" title="放大编辑">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+            </div>
+            <div class="matched-tags">
+              <span class="matched-tag role">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:10px;height:10px"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                孙悟空
+              </span>
+              <span class="matched-tag scene">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:10px;height:10px"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                天宫南天门
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section: Parameters -->
+        <div class="gen-section anim-in anim-d4">
+          <div class="gen-section-header" onclick="toggleSection(this)">
+            <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+            <span class="section-title">参数设置</span>
+            <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="gen-section-body">
+            <div class="param-grid">
+              <div class="param-field">
+                <label>生成模型</label>
+                <select class="param-select">
+                  <option>Seedance 2.0 Mini</option>
+                  <option>Seedance 2.0 标准</option>
+                  <option>Seedance 2.0 快速</option>
+                </select>
+              </div>
+              <div class="param-field">
+                <label>画幅</label>
+                <select class="param-select">
+                  <option>16:9</option>
+                  <option>9:16</option>
+                </select>
+              </div>
+              <div class="param-field">
+                <label>画质</label>
+                <select class="param-select">
+                  <option>720P</option>
+                  <option>1080P</option>
+                </select>
+              </div>
+              <div class="param-field">
+                <label>时长</label>
+                <select class="param-select">
+                  <option>3秒</option>
+                  <option>5秒</option>
+                  <option>10秒</option>
+                </select>
+              </div>
+              <div class="param-field">
+                <label>数量</label>
+                <select class="param-select">
+                  <option>1个</option>
+                  <option>2个</option>
+                  <option>3个</option>
+                </select>
+              </div>
+              <div class="param-field">
+                <label>种子值</label>
+                <select class="param-select">
+                  <option>随机</option>
+                  <option>固定</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section: Asset Reference -->
+        <div class="gen-section collapsed anim-in anim-d5">
+          <div class="gen-section-header" onclick="toggleSection(this)">
+            <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <span class="section-title">素材引用</span>
+            <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="gen-section-body">
+            <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">从项目设定库导入参考素材</div>
+            <div class="asset-grid">
+              <div class="asset-slot">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span class="slot-label">添加</span>
+              </div>
+              <div class="asset-slot">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span class="slot-label">添加</span>
+              </div>
+              <div class="asset-slot">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span class="slot-label">添加</span>
+              </div>
+              <div class="asset-slot">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span class="slot-label">上传</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Generate Footer -->
+      <div class="gen-footer">
+        <button class="btn-generate">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/></svg>
+          立即生成
+        </button>
+        <div class="gen-cost">预计消耗 <strong>30</strong> token</div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div class="prototype-badge">UI Prototype v1</div>
+
+<script>
+function toggleSection(header) {
+  const section = header.parentElement;
+  section.classList.toggle('collapsed');
+}
+</script>
+
+</body>
+</html>

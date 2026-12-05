@@ -25,4 +25,8 @@ public class ModelResponse {
 
     /** 供应商侧任务号，便于排障 */
     private String providerTaskId;
+
+    /** LLM 输出是否因 max_tokens 限制被截断（finish_reason=length） */
+    @Builder.Default
+    private boolean truncated = false;
 }

@@ -57,6 +57,10 @@ public class Asset {
     @Column(name = "content_type")
     private String contentType;
 
+    /** 缩略图文件引用（3D模型预览图等） */
+    @Column(name = "thumbnail_ref")
+    private String thumbnailRef;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     @Builder.Default
     private LocalDateTime createdAt = LocalDateTime.now();
@@ -80,6 +84,14 @@ public class Asset {
         /** 其他 */
         OTHER,
         /** 作品（成片） */
-        WORK
+        WORK,
+        /** 3D模型（GLB） */
+        THREE_D_MODEL,
+        /** 音频（配音 / 音效 / BGM） */
+        AUDIO,
+        /** 视频 */
+        VIDEO,
+        /** 字幕文件 */
+        SUBTITLE
     }
 }

@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>62 人并发提交 · 底层改造说明与验证记录</title>
+<style>
+  :root{
+    --ink:#1f2328; --muted:#5f6b7a; --line:#e3e7ee; --bg:#ffffff;
+    --brand:#185FA5; --brand-light:#E6F1FB; --ok:#0F6E56; --ok-light:#E1F5EE;
+    --warn:#854F0B; --warn-light:#FAEEDA; --bad:#A32D2D; --bad-light:#FCEBEB;
+    --gray-light:#F4F6F8;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:#f6f7f9;color:var(--ink);
+    font-family:"Microsoft YaHei","PingFang SC",system-ui,-apple-system,sans-serif;
+    font-size:14px;line-height:1.75;}
+  .wrap{max-width:1040px;margin:0 auto;padding:40px 28px 72px;}
+  header{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:30px 32px;margin-bottom:22px;}
+  h1{margin:0 0 12px;font-size:24px;font-weight:600;letter-spacing:-.2px;}
+  .sub{color:var(--muted);font-size:13px;}
+  h2{font-size:17px;font-weight:600;margin:34px 0 14px;padding-left:11px;border-left:3px solid var(--brand);}
+  h3{font-size:14px;font-weight:600;margin:22px 0 8px;}
+  section{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:6px 30px 26px;margin-bottom:18px;}
+  p{margin:10px 0;}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px;}
+  th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--line);vertical-align:top;}
+  th{background:var(--gray-light);font-weight:600;font-size:12.5px;color:#3d4756;}
+  tr:last-child td{border-bottom:none;}
+  code{background:#eef1f5;border-radius:4px;padding:1px 5px;font-size:12.5px;
+    font-family:Consolas,"Courier New",monospace;color:#2c3e50;}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0 6px;}
+  .kpi{border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:var(--bg);}
+  .kpi .v{font-size:24px;font-weight:600;line-height:1.2;letter-spacing:-.5px;}
+  .kpi .k{font-size:11.5px;color:var(--muted);margin-top:4px;}
+  .kpi.ok .v{color:var(--ok);} .kpi.brand .v{color:var(--brand);} .kpi.bad .v{color:var(--bad);}
+  .note{border-radius:10px;padding:13px 16px;margin:16px 0;font-size:13px;line-height:1.7;}
+  .note.ok{background:var(--ok-light);border:1px solid #9FE1CB;}
+  .note.bad{background:var(--bad-light);border:1px solid #F7C1C1;}
+  .note.warn{background:var(--warn-light);border:1px solid #FAC775;}
+  .note.info{background:var(--brand-light);border:1px solid #B5D4F4;}
+  ul,ol{margin:10px 0;padding-left:22px;} li{margin:6px 0;}
+  .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:20px;margin-right:6px;vertical-align:1px;}
+  .tag.must{background:var(--bad-light);color:var(--bad);border:1px solid #F7C1C1;}
+  .tag.opt{background:var(--brand-light);color:var(--brand);border:1px solid #B5D4F4;}
+  .tag.done{background:var(--ok-light);color:var(--ok);border:1px solid #9FE1CB;}
+  .muted{color:var(--muted);font-size:12.5px;}
+  .num{font-variant-numeric:tabular-nums;text-align:right;}
+  footer{text-align:center;color:#98a2b3;font-size:12px;padding:10px 0 0;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>62 人并发提交 · 底层改造说明与验证记录</h1>
+  <div class="sub">
+    目标：62 名学生同时点击生成时，平台不丢任务、不重复执行、不因写锁互相打死，且「排队中」与「执行中」在看板上可区分<br>
+    改造时间：2026-11-06 18:00 ~ 18:25 &nbsp;·&nbsp; 验证位置：本机 &nbsp;·&nbsp;
+    额度消耗：<b>0 积分</b>（余额 11920 未变，预占恒为 0）
+  </div>
+</header>
+
+<section>
+<h2>一、结论</h2>
+
+<div class="kpis">
+  <div class="kpi ok"><div class="v">0</div><div class="k">写冲突重试（改造前 150 次）</div></div>
+  <div class="kpi ok"><div class="v">62 / 62</div><div class="k">任务全部走完，无滞留</div></div>
+  <div class="kpi brand"><div class="v">3 × 62</div><div class="k">执行次数精确等于「1 次 + 2 次重试」</div></div>
+  <div class="kpi ok"><div class="v">0</div><div class="k">重复执行 / 丢失任务</div></div>
+</div>
+
+<div class="note ok">
+  <b>一句话：</b>并发闸门、原子领取、写冲突根治三件事都落地并实测通过。
+  62 条任务在 4 并发与 16 并发两档下，执行次数<b>精确</b>为「任务数 × 3」，没有一条被两个执行者同时领走，
+  也没有一条卡在 RUNNING 变成僵尸。
+</div>
+
+<div class="note info">
+  <b>没有改表结构。</b><code>generation_job.status</code> 有 CHECK 约束只允许 5 个值，
+  加 <code>QUEUED</code> 需要重建表（高风险）。改用「只在有空闲槽位时才领取」的设计后，
+  <code>RUNNING</code> 天然等于「真的在执行」、<code>PENDING</code> 天然等于「排队中」，
+  看板语义自动正确，一行 DDL 都不用动。
+</div>
+</section>
+
+<section>
+<h2>二、改了什么</h2>
+
+<table>
+  <thead><tr><th style="width:22%">位置</th><th style="width:46%">改动</th><th>为什么必须改</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><span class="tag must">核心</span><br><code>TaskRunner</code></td>
+      <td>调度从「一次扫出全部 PENDING 并全标 RUNNING」改为<b>按空闲槽位领取</b>：
+        每轮最多领 <code>并发数 - 在飞数</code> 条</td>
+      <td>原实现会把 62 条一次性标成 RUNNING 丢进无界队列，其中 59 条只是 JVM 队列里干等。
+        看板显示 62 条进行中，实际只有 3 条在动；且队列无界，重启即丢。</td>
+    </tr>
+    <tr>
+      <td><span class="tag must">核心</span><br><code>GenerationJobRepository</code></td>
+      <td>领取改为<b>条件更新</b>：
+        <code>UPDATE ... WHERE id=? AND status='PENDING'</code>，影响行数为 1 才算抢到</td>
+      <td>原实现是「先读再写」，不校验「当时还是不是 PENDING」。
+        多进程或滚动发布重叠时，同一条任务会被两个执行者各跑一次 → 上游提交两次、积分扣两次、出两条视频。</td>
+    </tr>
+    <tr>
+      <td><span class="tag must">核心</span><br><code>GenerationJobRepository</code></td>
+      <td>成功 / 失败 / 重试退队三种终态改为<b>单条条件更新</b>
+        （<code>succeedIf</code> / <code>failIf</code> / <code>retryIf</code>）</td>
+      <td>原实现是「同一事务里先 <code>findById</code> 再 <code>save</code>」。
+        SQLite 在 WAL 下，读事务升级为写事务时如果别人刚提交过，会抛
+        <code>BUSY_SNAPSHOT</code>——<b>这个错误 <code>busy_timeout</code> 完全无效</b>，只能整段重试。
+        改成不带前置 select 的纯 UPDATE 后，这个错误从根上消失。</td>
+    </tr>
+    <tr>
+      <td><span class="tag must">核心</span><br><code>TaskRunner</code></td>
+      <td>所有状态流转外包一层 <code>SqliteBusyRetry</code>（项目原有组件，最多 4 次、退避 60/240/540ms）</td>
+      <td>原 <code>SqliteBusyRetryAspect</code> 只拦 <code>@Transactional</code> 注解的方法，
+        新代码走 <code>TransactionTemplate</code> 会绕过它，等于失去唯一的安全网。</td>
+    </tr>
+    <tr>
+      <td><span class="tag must">配置</span><br><code>application.yml</code></td>
+      <td>新增 <code>app.task.max-concurrent-jobs</code>，可用环境变量
+        <code>AIGC_MAX_CONCURRENT_JOBS</code> 覆盖，默认 8</td>
+      <td>原值 <code>MAX_CONCURRENT_JOBS = 3</code> 写死在代码里，改并发必须改代码重新编译。</td>
+    </tr>
+    <tr>
+      <td><span class="tag done">已做</span><br><code>DatabaseMigration</code></td>
+      <td>启动时幂等创建 5 个索引（<code>IF NOT EXISTS</code>）</td>
+      <td>改造前 <code>generation_job</code> 与 <code>output</code> <b>一个索引都没有</b>。
+        每 2 秒的 PENDING 扫描、看板按 user_id 聚合、产出按 shot_id 查，全是全表扫。</td>
+    </tr>
+    <tr>
+      <td><span class="tag done">已做</span><br><code>GenerateVideoJobHandler</code></td>
+      <td>调试钩子改为<b>默认关闭</b>，需要时加 <code>-Dapp.debug.videoHook=true</code>；
+        同时把每次新建的 HttpClient 改为复用</td>
+      <td>该钩子每个任务发 6 次 HTTP 到 <code>127.0.0.1:7777</code>。实测该端口<b>不可达且不拒绝</b>，
+        每次都要等满连接超时——等于给每个任务白加约 1.8 秒。62 并发时这是纯浪费。</td>
+    </tr>
+    <tr>
+      <td><span class="tag done">已做</span><br><code>TokenRecorder</code></td>
+      <td>扣费时缺少用户上下文的情况下，回退「第一个账户」时<b>打 WARN 日志</b></td>
+      <td>静默回退会把某个学生的消耗记到管理员头上。并发下这是最难发现的对账错误。</td>
+    </tr>
+    <tr>
+      <td><span class="tag done">已做</span><br><code>deploy.ps1</code></td>
+      <td>推送 <code>data/</code> 前先在服务器备份 <code>app.db → app.db.deploy-bak</code>，并打印黄色告警</td>
+      <td>原脚本默认整包解压覆盖线上 <code>data/</code>。生产跑起来后，一次部署会把线上视频和数据库盖掉。</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="note warn">
+  <b>一个反直觉的结论：连接池不该调大。</b>
+  我一开始把 Hikari 从 8 提到 16 想让 62 个请求更快拿到连接，实测反而让
+  <code>BUSY_SNAPSHOT</code> 明显变多。SQLite 只允许单写，连接越多争抢越凶，
+  最终<b>回退到 8</b>。62 个毫秒级的提交请求，8 个连接轮转已经绰绰有余。
+</div>
+</section>
+
+<section>
+<h2>三、怎么验证的</h2>
+
+<p>用<b>零消耗</b>方式压调度器：直接往库里写 62 条真实作业记录，但
+<code>input</code> 设为 <code>{}</code>，处理器在解析参数时就抛异常，
+<b>根本走不到模型调用那一步</b>。这样压的是调度、抢占、状态流转、重试四条路径，
+不碰上游、不花积分。</p>
+
+<table>
+  <thead><tr><th>轮次</th><th>版本</th><th class="num">并发</th><th class="num">执行次数</th><th class="num">最大槽位</th><th class="num">写冲突重试</th><th>结果</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>第 1 轮</td><td>初版（有界领取，无重试包裹）</td>
+      <td class="num">4</td><td class="num">114</td><td class="num">4</td><td class="num">大量失败</td>
+      <td><span style="color:#A32D2D">35 条卡在 RUNNING</span>，收尾写库全部撞 BUSY</td>
+    </tr>
+    <tr>
+      <td>第 2 轮</td><td>+ 写冲突重试，连接池回到 8，关掉调试钩子</td>
+      <td class="num">4</td><td class="num">186</td><td class="num">4</td><td class="num">150</td>
+      <td>62 条全部 FAILED，无滞留；但重试量偏高</td>
+    </tr>
+    <tr>
+      <td>第 3 轮</td><td>+ 终态改原子条件更新</td>
+      <td class="num">4</td><td class="num">186</td><td class="num">4</td><td class="num" style="color:#0F6E56"><b>0</b></td>
+      <td><b>根因消除</b>，重试从 150 次降到 0</td>
+    </tr>
+    <tr>
+      <td>第 4 轮</td><td>同上，拉高并发找余量</td>
+      <td class="num">16</td><td class="num">186</td><td class="num">11</td><td class="num" style="color:#0F6E56"><b>0</b></td>
+      <td>同样 0 冲突，说明写路径不再随并发恶化</td>
+    </tr>
+  </tbody>
+</table>
+
+<p class="muted">「执行次数」恒为 186 = 62 × 3，即每条任务恰好「首跑 1 次 + 重试 2 次」。
+只要有任意一条被两个执行者领走，这个数字立刻会大于 186——这是验证「不重复执行」最硬的证据。</p>
+
+<h3>同时还验证到的</h3>
+<ul>
+  <li>5 个索引全部创建成功：<code>idx_job_status_created</code>、<code>idx_job_user_status</code>、
+    <code>idx_job_target</code>、<code>idx_output_shot</code>、<code>idx_token_record_job</code>。</li>
+  <li>配置项生效：启动日志打出 <code>TaskRunner ready: maxConcurrentJobs=4 / 16</code>，与设置一致。</li>
+  <li>失败可归因：<code>/api/workshop/jobs/failed</code> 能返回原始异常文本与重试次数。</li>
+  <li>正常链路无回归：登录、模型目录、队列状态、失败列表接口全部 200；
+    历史上成功出片的作业 140 未受影响。</li>
+  <li>额度零消耗：优云智算 11920 → 11920，<code>reserved_points</code> 恒为 0。</li>
+</ul>
+</section>
+
+<section>
+<h2>四、这次没有做的（必须说清）</h2>
+
+<div class="note bad">
+  <b>「62 个学生同时点提交」这条 HTTP 链路还没有压测。</b>
+  本次验证的是<b>调度与执行侧</b>——任务已经躺在库里之后，平台怎么安全地并发消化它们。
+  62 个请求同时打到提交接口（鉴权、去重校验、写作业、扣预占）是另一条路径，
+  要真跑必须先备 62 个学生账号、62 个独立镜头并各自充值，且真实任务会消耗积分（约 1240 积分）。
+  这一轮按「不花额度」的前提没有做。
+</div>
+
+<table>
+  <thead><tr><th style="width:32%">未做的项</th><th>影响与建议</th></tr></thead>
+  <tbody>
+    <tr><td>提交侧 62 并发压测</td>
+      <td>建议在正式跑 62 人测试时一并观察；届时重点看提交接口的 P95 与 <code>JOB_ALREADY_RUNNING</code> 拒绝数。</td></tr>
+    <tr><td>多实例心跳回收</td>
+      <td>启动时仍把残留 RUNNING 一律标 FAILED。单机重启语义正确（旧进程已死），
+        但<b>将来上多实例会误杀别的实例正在跑的任务</b>。切多实例前必须改成心跳判定。</td></tr>
+    <tr><td>扣费幂等与余额条件更新</td>
+      <td><code>token_record</code> 仍无 <code>(job_id, scene)</code> 唯一约束，
+        余额扣减仍是读-改-写。62 人各扣各的账户时冲突概率低，但同一账号连点或重试时仍可能重复扣。
+        这是下一优先级。</td></tr>
+    <tr><td>教师端逐任务看板</td>
+      <td>本轮只让「排队 / 执行」在语义上可区分。要把 62 个学生的状态、排队时长、
+        双轨消耗（平台 token 与优云积分）、成片链接、失败分层聚合到班级视图，还需要新增聚合接口。</td></tr>
+    <tr><td>Job 级别的 token 消耗仍为 0</td>
+      <td><code>generation_job.token_cost</code> 从未被写入，实际消耗只记在 <code>token_record</code>。
+        做看板时不要直接读这个字段，否则会显示成 0。</td></tr>
+  </tbody>
+</table>
+</section>
+
+<section>
+<h2>五、怎么用 / 怎么回滚</h2>
+
+<h3>调整并发度</h3>
+<p>改环境变量即可，不用改代码、不用重新打包：</p>
+<p><code>AIGC_MAX_CONCURRENT_JOBS=12</code>（默认 8）。启动日志会打印实际生效值。</p>
+
+<h3>观察运行状态</h3>
+<p>每个任务开始执行时会打一行：<code>Executing job 123 (type=..., target=Shot:45) slot=3/8</code>。
+<code>slot</code> 是在飞数，正常永远 ≤ 并发度；一旦看到超过，说明闸门失效。</p>
+
+<h3>回滚</h3>
+<ul>
+  <li>只回滚行为：把 <code>AIGC_MAX_CONCURRENT_JOBS</code> 设为 <code>3</code>，即恢复改造前的并发度。</li>
+  <li>回滚代码：本轮改动集中在 6 个文件（见第二节表格），未改表结构、未动数据，
+    数据备份在 <code>data/app.db.bak_before_perfprobe</code>。</li>
+</ul>
+
+<div class="note info">
+  <b>一个实测到的环境坑（不是本次改动引起）：</b>
+  在本机打包时，如果后端进程还在运行会锁住 jar，
+  <code>spring-boot:repackage</code> 会报 <code>Unable to rename ... .jar.original</code>，
+  表面上像构建失败。先停进程再打包即可。
+</div>
+</section>
+
+<footer>62 人并发提交改造 · 2026-11-06 · 本机验证 · 零积分消耗</footer>
+</div>
+</body>
+</html>

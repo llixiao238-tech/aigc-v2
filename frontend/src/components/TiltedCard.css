@@ -1,0 +1,22 @@
+/* === TiltedCard — 项目卡片 3D 倾斜容器 === */
+
+.tilted-card-figure {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  perspective: 500px;
+}
+
+.tilted-card-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+@media (max-width: 640px) {
+  .tilted-card-figure {
+    perspective: none;
+  }
+}

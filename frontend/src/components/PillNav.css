@@ -1,0 +1,108 @@
+/* === PillNav — 胶囊导航栏，适配暗色主题 + 紫色强调 === */
+
+.pn-bar {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.pn-list {
+  list-style: none;
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+  margin: 0;
+  padding: 6px;
+  background: var(--bg-secondary);
+  border-radius: 9999px;
+  height: 52px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pn-list::-webkit-scrollbar { display: none; }
+
+.pn-list > li {
+  display: flex;
+  height: 100%;
+}
+
+.pn-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 34px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  border-radius: 9999px;
+  box-sizing: border-box;
+  font-weight: 700;
+  font-size: 17px;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+  transition: color 200ms ease;
+}
+
+.pn-pill:hover {
+  color: var(--text-primary);
+}
+
+.pn-pill.is-active {
+  color: var(--text-primary);
+  background: var(--bg-card);
+  box-shadow: 0 0 0 1px var(--border-strong), 0 1px 4px rgba(124, 58, 237, 0.18), 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.pn-hover-circle {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  display: block;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.pn-label-stack {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+
+.pn-label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  will-change: transform;
+}
+
+.pn-label-hover {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: #fff;
+  will-change: transform, opacity;
+}
+
+/* 导航项较多（创作工坊 / 剧本广场 / 资产库 / 课程 / 设置 / 工作台）时收窄胶囊，
+   避免中等宽度视口下顶部导航溢出把右侧按钮挤出屏幕 */
+@media (max-width: 1320px) {
+  .pn-pill { padding: 0 22px; font-size: 15px; }
+  .pn-label, .pn-label-hover { gap: 8px; }
+}
+
+@media (max-width: 1080px) {
+  .pn-pill { padding: 0 14px; font-size: 13.5px; }
+  .pn-label svg, .pn-label-hover svg { display: none; }
+}

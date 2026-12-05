@@ -6,5 +6,6 @@ package com.aigc.platform.shared.model;
 public enum Modality {
     TEXT,
     IMAGE,
-    VIDEO
+    VIDEO,
+    THREED
 }
