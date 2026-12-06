@@ -100,8 +100,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
   const toggleTheme = () => setThemeState((t) => (t === 'dark' ? 'light' : 'dark'))
 
-  // 分镜工作台隐藏导航栏，让工作界面占满屏幕
-  const hideNav = location.pathname.includes('/episode/') || location.pathname.includes('/episodes/')
+  // 分镜工作台与新版项目工作台隐藏全局导航栏，让工作界面占满屏幕
+  const hideNav =
+    location.pathname.includes('/episode/') ||
+    location.pathname.includes('/episodes/') ||
+    location.pathname.includes('/workspace')
 
   const navItems = getWorkshopNavItems(role)
   const brandHref = '/workshop'

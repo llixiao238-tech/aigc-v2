@@ -13,6 +13,8 @@ public interface SkillLibraryRepository extends JpaRepository<SkillLibraryItem, 
 
     Optional<SkillLibraryItem> findByExternalId(String externalId);
 
+    List<SkillLibraryItem> findByExternalIdIn(List<String> externalIds);
+
     @Query("""
             select s from SkillLibraryItem s
             where (:q = '' or lower(s.name) like lower(concat('%', :q, '%'))

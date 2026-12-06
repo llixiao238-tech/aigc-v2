@@ -67,17 +67,19 @@ app:
     initial-token-balance: 1000000
   # 模型适配配置
   model:
-    # 文本模型 — Doubao via OpenAI-compatible API（火山方舟 Coding 端点）
+    # 文本模型 — DeepSeek V4.1 Flash via OpenAI-compatible API（火山方舟 Coding 端点）
     text:
       default-provider: deepseek
       provider-key: deepseek
       api-key: ${TEXT_API_KEY:}
       base-url: https://ark.cn-beijing.volces.com/api/coding/v3
-      model: doubao-seed-2.0-mini
-      # 关闭思考模式（推理模型会额外花时间做 chain-of-thought，关闭后响应更快）
+      model: deepseek-v4.1-flash
+      # 常规表单单轮优化关闭思考；Workspace Agent 独立控制推理与 Tool-Calling
       thinking-enabled: false
+    # 图像：默认走优云 Qwen-Image（Key 与视频共用「视频生成」槽位，同一积分账户）
+    # 下面的 volcengine 段仅保留给方舟存量模型（Seedream）兜底，不再是默认生图通道
     image:
-      default-provider: volcengine
+      default-provider: compshare-image
       provider-key: volcengine
       api-key: ${ARK_API_KEY:}
       base-url: https://ark.cn-beijing.volces.com/api/v3

@@ -86,5 +86,11 @@ public enum JobType {
     GENERATE_VOICE,
 
     /** 字幕生成（断句 + 时间轴） */
-    GENERATE_SUBTITLE
+    GENERATE_SUBTITLE,
+
+    /** 统一工作台：节点生图（Agent 或工作台直接发起，结果回写 WorkspaceNode.takes） */
+    WORKSPACE_GENERATE_IMAGE,
+
+    /** 统一工作台：节点生视频（Agent 或工作台直接发起，结果回写 WorkspaceNode.takes） */
+    WORKSPACE_GENERATE_VIDEO
 }

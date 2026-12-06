@@ -63,24 +63,27 @@ public class PlatformModelCatalog {
                 .filter(s -> !s.isEmpty())
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
+        register("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "导演 Agent · 工具编排 / 剧本 / 分镜", "TEXT",
+                "火山方舟 Ark", "openai-text", textBaseUrl, true);
         register("doubao-seed-2.0-mini", "Doubao Seed 2.0 Mini", "文本创作 · 剧本 / 分镜 / 需求细化", "TEXT",
                 "火山方舟 Ark", "openai-text", textBaseUrl, true);
+        // 各模态第一条即前端选择器的默认模型：图像默认 Qwen-Image，视频默认 MiniMax H3（都走优云）
+        register("qwen-image", "Qwen-Image", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
+                "优云智算 Compshare", "compshare-image", COMPSHARE_BASE, true);
         register("doubao-seedream-5-0-260128", "Doubao Seedream 5.0", "文生图 · 参考图", "IMAGE",
                 "火山方舟 Ark", "ark-image", imageBaseUrl, true);
         register("doubao-seedream-5-0-pro-260628", "Doubao Seedream 5.0 Pro", "精细绘制 · 局部重绘", "IMAGE",
                 "火山方舟 Ark", "ark-image", imageBaseUrl, true);
-        register("qwen-image", "Qwen-Image", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
-                "优云智算 Compshare", "compshare-image", COMPSHARE_BASE, true);
+        register("MiniMax-H3", "MiniMax H3", "文生 / 参考生 · 480P-4K", "VIDEO",
+                "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
+        register("minimax-h3-lite", "MiniMax H3 Lite", "轻量 · 文生 / 参考生", "VIDEO",
+                "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
         register("doubao-seedance-2-0-260128", "Seedance 2.0", "720P-2K · 高质量", "VIDEO",
                 "火山方舟 Ark", "ark-video", ARK_VIDEO_BASE, true);
         register("doubao-seedance-2-0-fast-260128", "Seedance 2.0 Fast", "720P-2K · 极速", "VIDEO",
                 "火山方舟 Ark", "ark-video", ARK_VIDEO_BASE, true);
         register("doubao-seedance-2-0-mini-260615", "Seedance 2.0 Mini", "720P-2K · 轻量", "VIDEO",
                 "火山方舟 Ark", "ark-video", ARK_VIDEO_BASE, true);
-        register("MiniMax-H3", "MiniMax H3", "文生 / 参考生 · 480P-4K", "VIDEO",
-                "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
-        register("minimax-h3-lite", "MiniMax H3 Lite", "轻量 · 文生 / 参考生", "VIDEO",
-                "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
         register("minimax-h3", "MiniMax H3（自建工作流）", "云端工作流 · 参考生视频", "VIDEO",
                 "云端工作流 ComfyUI", "zealman", zealmanBaseUrl, false);
         register("wan3.0-video-prime", "万相 3.0 Video Prime", "文生 / 首帧图生 · 480P-1080P · 高质量", "VIDEO",

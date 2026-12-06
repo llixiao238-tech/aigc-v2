@@ -182,7 +182,7 @@ const IMAGE_MODES = [
 ]
 
 /** 各类型默认模型（真实 model ID，与平台目录一致） */
-const DEFAULT_IMAGE_MODEL = 'doubao-seedream-5-0-260128'
+const DEFAULT_IMAGE_MODEL = 'qwen-image'
 const DEFAULT_VIDEO_MODEL = 'MiniMax-H3'
 const DEFAULT_THREED_MODEL = 'hy-3d-3.0'
 /** 局部重绘锁定模型（平台仅 Seedream 5.0 Pro 支持 bbox 区域重绘） */

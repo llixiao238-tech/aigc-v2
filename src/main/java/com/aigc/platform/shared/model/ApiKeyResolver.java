@@ -5,6 +5,7 @@ import com.aigc.platform.account.SystemApiConfigService;
 import com.aigc.platform.account.SystemApiSlots;
 import com.aigc.platform.account.UserCustomModel;
 import com.aigc.platform.account.UserCustomModelRepository;
+import com.aigc.platform.shared.common.BusinessException;
 import com.aigc.platform.shared.context.UserContext;
 import com.aigc.platform.shared.security.ApiKeyCipher;
 import lombok.extern.slf4j.Slf4j;
@@ -23,8 +24,8 @@ import java.util.Optional;
  * 3. application.yml 静态配置：出厂兜底，管理员清空配置时回落到这里
  *
  * 槽位判定说明：
- * 图像与视频适配器的 providerKey 同为 volcengine，仅凭 providerKey 无法区分，
- * 因此按请求模态定槽位；Zealman 走独立的 zealman 槽（无 Key，只有地址）。
+ * 方舟的图像与视频（Seedream / Seedance）是同一个账号、同一把 Key，统一读 image 槽；
+ * 其余供应商按 providerKey 区分；Zealman 走独立的 zealman 槽（无 Key，只有地址）。
  */
 @Slf4j
 @Component
@@ -140,14 +141,19 @@ public class ApiKeyResolver {
             Optional<SystemApiConfigService.RuntimeCredential> db = systemConfigService.resolve(slot);
             if (db.isPresent()) {
                 SystemApiConfigService.RuntimeCredential c = db.get();
-                String platformModel = c.modelId() != null && !c.modelId().isBlank()
-                        ? c.modelId() : defaultYmlModel(request);
+                requireKey(slot, c.apiKey());
+                // 方舟视频借用 image 槽的 Key，槽里存的默认模型是图像模型，不能拿来给视频兜底
+                boolean arkVideo = request != null && request.getModality() == Modality.VIDEO
+                        && SystemApiSlots.IMAGE.equals(slot);
+                String platformModel = arkVideo || c.modelId() == null || c.modelId().isBlank()
+                        ? defaultYmlModel(request) : c.modelId();
                 return new ResolvedCredential(c.apiKey(), c.baseUrl(), false, null, false, platformModel);
             }
         }
 
         // ③ yml 出厂兜底
         String[] platform = platformByProvider.getOrDefault(providerKey, new String[]{"", ""});
+        requireKey(slot, platform[0]);
         return new ResolvedCredential(platform[0], platform[1], false, null, false,
                 defaultYmlModel(request));
     }
@@ -155,12 +161,17 @@ public class ApiKeyResolver {
     /**
      * 判定本次请求应读哪个配置槽位
      *
-     * Zealman 按 providerKey 定（它与其他视频适配器模态相同）；
-     * 其余按模态定，因为图像与视频的 providerKey 相同。
+     * 方舟、万相、优云图像按 providerKey 定（它们与其他适配器模态相同）；
+     * 其余按模态定。
      */
     private String slotFor(ModelRequest request, String providerKey) {
         if ("zealman".equalsIgnoreCase(providerKey)) {
             return SystemApiSlots.ZEALMAN;
+        }
+        // 方舟图像与视频共用同一个账号 Key（providerKey 都是 volcengine）。
+        // 若继续按模态落槽，Seedance 视频会误取优云视频槽的 Key，请求方舟必然 401
+        if ("volcengine".equalsIgnoreCase(providerKey)) {
+            return SystemApiSlots.IMAGE;
         }
         // 万相走独立的 Tokengine 槽位，不能落到优云的视频槽
         if ("tokengine-video".equalsIgnoreCase(providerKey)) {
@@ -179,6 +190,19 @@ public class ApiKeyResolver {
             return null;
         }
         return SystemApiConfigService.slotOfModality(request.getModality().name());
+    }
+
+    /**
+     * 平台槽位缺 Key 时直接给出可执行的配置提示。
+     * 否则会把空 Bearer 发给供应商，只在任务里留下一条看不懂的 401。
+     */
+    private void requireKey(String slot, String apiKey) {
+        if (slot == null) return;
+        SystemApiSlots.SlotMeta meta = SystemApiSlots.of(slot);
+        if (meta != null && meta.hasKey() && (apiKey == null || apiKey.isBlank())) {
+            throw new BusinessException("MODEL_KEY_MISSING",
+                    "平台未配置「" + meta.label() + "」的 API Key，请管理员在 系统配置 → " + meta.label() + " 中填写");
+        }
     }
 
     /**

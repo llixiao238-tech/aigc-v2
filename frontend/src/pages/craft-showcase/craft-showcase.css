@@ -1,0 +1,681 @@
+@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+@import '../../components/craft/craft-tokens.css';
+
+.cs-root {
+  min-height: 100dvh;
+  background: #07080B;
+  color: #EFF2F7;
+  font-family: var(--craft-font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.cs-mono {
+  font-family: var(--craft-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 顶部模式切换微栏（48px 极克制） */
+.cs-switcher-bar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  height: 50px;
+  padding: 0 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: rgba(8, 9, 13, 0.84);
+  backdrop-filter: blur(16px) saturate(160%);
+  border-bottom: 1px solid rgba(239, 242, 247, 0.09);
+}
+
+.cs-sw-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+
+.cs-sw-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: #FB923C;
+  box-shadow: 0 0 10px rgba(251, 146, 60, 0.65);
+}
+
+.cs-sw-tabs {
+  display: inline-flex;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.cs-sw-btn {
+  border: 0;
+  background: transparent;
+  color: #949CAB;
+  padding: 5px 14px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.cs-sw-btn.is-active {
+  background: #171A22;
+  color: #F4F6FA;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.cs-sw-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: #8A93A4;
+  white-space: nowrap;
+}
+
+.cs-pill-link {
+  padding: 5px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(239, 242, 247, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: #EFF2F7;
+  text-decoration: none;
+  font-size: 12px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.cs-pill-link:hover {
+  border-color: #FB923C;
+  background: rgba(251, 146, 60, 0.12);
+}
+
+/* ==================== 标杆 1：AIGC 导演级工作台 ==================== */
+.cs-wb-shell {
+  height: calc(100dvh - 50px);
+  display: grid;
+  grid-template-columns: 232px 1fr 312px;
+  overflow: hidden;
+  background: #08090C;
+}
+
+.cs-wb-nav {
+  background: #0D0F14;
+  border-right: 1px solid rgba(239, 242, 247, 0.08);
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.cs-nav-sec {
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  color: #5E6676;
+  padding: 0 8px;
+  text-transform: uppercase;
+}
+
+.cs-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cs-nav-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #949CAB;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.cs-nav-btn:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: #EFF2F7;
+}
+
+.cs-nav-btn.is-active {
+  background: #151821;
+  color: #EFF2F7;
+  border-color: rgba(239, 242, 247, 0.1);
+}
+
+.cs-nav-card {
+  margin-top: auto;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(239, 242, 247, 0.1);
+  background: #11131A;
+}
+
+.cs-nav-art {
+  height: 82px;
+  background: linear-gradient(180deg, transparent, rgba(17, 19, 26, 0.94)), url('/craft-assets/obsidian-metallic-silk.jpg') center/cover;
+}
+
+.cs-nav-card-body {
+  padding: 10px 12px 12px;
+  font-size: 11.5px;
+  color: #949CAB;
+}
+
+.cs-nav-card-body strong {
+  display: block;
+  color: #EFF2F7;
+  font-size: 12.5px;
+  margin-bottom: 3px;
+}
+
+/* 工作台中央舞台 */
+.cs-wb-stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px 20px 20px;
+  gap: 14px;
+}
+
+.cs-stage-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  position: relative;
+  z-index: 20;
+}
+
+.cs-island-anchor {
+  position: relative;
+  height: 36px;
+  min-width: 210px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.cs-island-anchor > * {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+}
+
+.cs-stage-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 450px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(239, 242, 247, 0.12);
+  background: #0A0B0F;
+  display: flex;
+  flex-direction: column;
+}
+
+.cs-shader-overlay {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  padding: 24px 28px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 20px;
+  background: linear-gradient(95deg, rgba(6, 7, 10, 0.84) 0%, rgba(6, 7, 10, 0.42) 56%, rgba(6, 7, 10, 0.2) 100%);
+}
+
+.cs-art-blend {
+  position: absolute;
+  inset: 0;
+  background: url('/craft-assets/obsidian-metallic-silk.jpg') right center/cover no-repeat;
+  opacity: 0.48;
+  mix-blend-mode: lighten;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.cs-stage-h {
+  margin: 6px 0 0;
+  font-family: var(--craft-font-display);
+  font-size: 42px;
+  font-weight: 400;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  color: #F7F9FC;
+}
+
+.cs-stage-h em {
+  color: #FB923C;
+  font-style: italic;
+}
+
+.cs-stage-sub {
+  margin: 10px 0 0;
+  max-width: 480px;
+  font-size: 13px;
+  color: rgba(239, 242, 247, 0.78);
+  line-height: 1.65;
+}
+
+.cs-stage-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  max-width: 560px;
+}
+
+.cs-kpi-cell {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(11, 13, 19, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+}
+
+.cs-kpi-cell span {
+  display: block;
+  font-size: 10px;
+  color: #949CAB;
+  letter-spacing: 0.06em;
+}
+
+.cs-kpi-cell strong {
+  display: block;
+  margin-top: 3px;
+  font-size: 19px;
+  font-weight: 600;
+  color: #F5F7FB;
+}
+
+/* 工作台右侧 Teenage Engineering 硬件调参台 */
+.cs-wb-inspector {
+  background: #101218;
+  border-left: 1px solid rgba(239, 242, 247, 0.08);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.cs-hw-module {
+  border-radius: 12px;
+  padding: 14px;
+  background: #D9DBDD;
+  color: #161719;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 12px 26px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cs-hw-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10.5px;
+  border-bottom: 1px solid rgba(22, 23, 25, 0.14);
+  padding-bottom: 8px;
+}
+
+.cs-hw-knobs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  justify-items: center;
+}
+
+.cs-hw-keys {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.cs-hw-key {
+  padding: 8px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(22, 23, 25, 0.22);
+  background: #EFF0F2;
+  color: #161719;
+  font-family: var(--craft-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 2px 0 rgba(22, 23, 25, 0.2);
+  transition: transform 90ms ease, background-color 130ms ease, color 130ms ease;
+}
+
+.cs-hw-key:active {
+  transform: translateY(1.5px);
+}
+
+.cs-hw-key.is-active {
+  background: #161719;
+  color: #F4F5F7;
+}
+
+.cs-hw-key.is-orange {
+  background: #FF4F00;
+  color: #FFF8F5;
+  border-color: #C73B00;
+}
+
+/* ==================== 标杆 2：先锋设计工程师个人站 ==================== */
+.cs-ps-wrap {
+  background: #07080B;
+  color: #EFF2F7;
+  padding-bottom: 112px;
+}
+
+.cs-ps-hero {
+  position: relative;
+  min-height: 620px;
+  overflow: hidden;
+  border-bottom: 1px solid rgba(239, 242, 247, 0.09);
+  display: flex;
+  align-items: stretch;
+}
+
+.cs-ps-hero-art {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(96deg, rgba(7, 8, 11, 0.92) 0%, rgba(7, 8, 11, 0.62) 48%, rgba(7, 8, 11, 0.14) 100%),
+    url('/craft-assets/obsidian-metallic-silk.jpg') right center/cover no-repeat;
+}
+
+.cs-ps-inner {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 36px 28px 56px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 36px;
+}
+
+.cs-ps-ruler {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: #949CAB;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(239, 242, 247, 0.12);
+}
+
+.cs-now-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #EFF2F7;
+}
+
+.cs-now-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34D399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+}
+
+.cs-ps-hero-main {
+  display: grid;
+  grid-template-columns: 1.45fr auto;
+  gap: 28px;
+  align-items: end;
+}
+
+.cs-ps-eyebrow {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: #FB923C;
+  margin-bottom: 10px;
+}
+
+.cs-ps-h1 {
+  margin: 0;
+  font-size: clamp(40px, 5.4vw, 68px);
+  font-weight: 700;
+  line-height: 0.98;
+  letter-spacing: -0.04em;
+}
+
+.cs-ps-serif-sub {
+  margin: 14px 0 0;
+  font-family: var(--craft-font-display);
+  font-style: italic;
+  font-size: 28px;
+  font-weight: 400;
+  color: rgba(239, 242, 247, 0.86);
+}
+
+.cs-ps-bio {
+  margin: 16px 0 0;
+  max-width: 540px;
+  font-size: 14.5px;
+  color: #9DA6B6;
+  line-height: 1.72;
+}
+
+.cs-mag-cta {
+  width: 116px;
+  height: 116px;
+  border-radius: 50%;
+  border: 1px solid rgba(251, 146, 60, 0.45);
+  background: #FB923C;
+  color: #140B03;
+  font-family: var(--craft-font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
+  box-shadow: 0 18px 40px rgba(251, 146, 60, 0.25);
+}
+
+/* 第二屏：3D 全息展卡 + 物理抛甩卡堆 + X-Ray 架构透视 */
+.cs-ps-section {
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 64px 28px;
+}
+
+.cs-sec-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  margin-bottom: 26px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(239, 242, 247, 0.1);
+}
+
+.cs-sec-head h2 {
+  margin: 4px 0 0;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+.cs-work-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 340px;
+  gap: 18px;
+  align-items: stretch;
+}
+
+.cs-spec-card {
+  border-radius: 16px;
+  min-height: 290px;
+  padding: 20px;
+  border: 1px solid rgba(239, 242, 247, 0.14);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background-size: cover;
+  background-position: center;
+}
+
+.cs-card-eyebrow-pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  color: #FDBA74;
+  background: rgba(10, 11, 15, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(8px);
+}
+
+.cs-spec-card-dark {
+  background-image: linear-gradient(180deg, rgba(7, 8, 11, 0.28) 0%, rgba(7, 8, 11, 0.92) 78%), url('/craft-assets/obsidian-metallic-silk.jpg');
+}
+
+.cs-spec-card-wabi {
+  background-image: linear-gradient(180deg, rgba(16, 15, 13, 0.36) 0%, rgba(16, 15, 13, 0.08) 38%, rgba(16, 15, 13, 0.92) 84%), url('/craft-assets/wabi-architecture-light.jpg');
+  background-position: 68% 88%;
+}
+
+.cs-deck-panel {
+  border-radius: 16px;
+  border: 1px solid rgba(239, 242, 247, 0.1);
+  background: #0D0F14;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+/* 第三屏：日式建筑和纸美学 · 写作与收尾（锚定 right bottom 完整保留洞石台面与朱砂陶瓷球） */
+.cs-wabi-band {
+  position: relative;
+  min-height: 490px;
+  overflow: hidden;
+  border-top: 1px solid rgba(25, 24, 22, 0.12);
+  border-bottom: 1px solid rgba(25, 24, 22, 0.12);
+  background:
+    linear-gradient(95deg, rgba(242, 239, 233, 0.96) 0%, rgba(242, 239, 233, 0.88) 44%, rgba(242, 239, 233, 0.16) 64%, rgba(242, 239, 233, 0) 100%),
+    url('/craft-assets/wabi-architecture-light.jpg') right bottom/cover no-repeat;
+  color: #191816;
+  display: flex;
+  align-items: center;
+}
+
+.cs-wabi-inner {
+  width: 100%;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 64px 28px 88px;
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  gap: 36px;
+  align-items: start;
+}
+
+.cs-wabi-aside {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: rgba(25, 24, 22, 0.58);
+  padding-top: 6px;
+}
+
+.cs-wabi-title {
+  margin: 8px 0 18px;
+  font-family: var(--craft-font-display);
+  font-size: 42px;
+  font-weight: 400;
+  line-height: 1.1;
+  color: #191816;
+}
+
+.cs-essay-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid rgba(25, 24, 22, 0.14);
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.cs-dock-float {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translate(-50%, 24px);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 60;
+  transition: transform 220ms cubic-bezier(0.23, 1, 0.32, 1), opacity 180ms ease;
+}
+
+.cs-dock-float.is-visible {
+  transform: translate(-50%, 0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (max-width: 1080px) {
+  .cs-wb-shell {
+    height: auto;
+    grid-template-columns: 1fr;
+  }
+  .cs-work-grid,
+  .cs-wabi-inner,
+  .cs-ps-hero-main {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cs-root :focus-visible {
+  outline: 2px solid #FB923C;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-root *, .cs-root *::before, .cs-root *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

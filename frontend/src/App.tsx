@@ -10,6 +10,7 @@ import TaskWidget from './onboarding/TaskWidget'
 import TourOverlay from './onboarding/TourOverlay'
 const WorkshopPage = lazy(() => import('./pages/workshop/WorkshopPage'))
 const ProjectHomePage = lazy(() => import('./pages/workshop/ProjectHomePage'))
+const ProjectWorkspacePage = lazy(() => import('./pages/workspace/ProjectWorkspacePage'))
 const EpisodeDetail = lazy(() => import('./pages/workshop/EpisodeDetail'))
 const DirectorConsole = lazy(() => import('./pages/workshop/DirectorConsole'))
 const LibraryPage = lazy(() => import('./pages/LibraryPage'))
@@ -17,6 +18,7 @@ const SkillsPage = lazy(() => import('./pages/SkillsPage'))
 const AccountPage = lazy(() => import('./pages/AccountPage'))
 const MyCoursesPanel = lazy(() => import('./pages/account/MyCoursesPanel'))
 const AdminPage = lazy(() => import('./pages/AdminPage'))
+const CraftShowcasePage = lazy(() => import('./pages/craft-showcase/CraftShowcasePage'))
 
 function PageLoading() {
   return (
@@ -90,6 +92,7 @@ function AnimatedRoutes() {
           <Routes location={location}>
             <Route path="/workshop" element={<WorkshopPage />} />
             <Route path="/workshop/:projectId" element={<ProjectHomePage />} />
+            <Route path="/workshop/:projectId/workspace" element={<ProjectWorkspacePage />} />
             <Route path="/workshop/:projectId/episodes/:eid" element={<EpisodeDetail />} />
             <Route path="/workshop/:projectId/episodes/:eid/director" element={<DirectorConsole />} />
             <Route path="/workshop/:projectId/episode/:eid" element={<LegacyEpisodeRedirect />} />
@@ -113,6 +116,16 @@ function AnimatedRoutes() {
 
 export default function App() {
   const { isAuthed } = useAuth()
+  const location = useLocation()
+
+  // 独立标杆实战预览路由（零入侵业务鉴权，随时直接打开 /craft-showcase 验收）
+  if (location.pathname === '/craft-showcase') {
+    return (
+      <Suspense fallback={<PageLoading />}>
+        <CraftShowcasePage />
+      </Suspense>
+    )
+  }
 
   if (!isAuthed) {
     return (

@@ -43,7 +43,7 @@ public final class SystemApiSlots {
     public static final List<SlotMeta> SLOTS = List.of(
             new SlotMeta(TEXT, "文本对话", "AI 拆解剧本、生成分镜等文字类能力走这里",
                     "deepseek", "openai-text", true, true, true),
-            new SlotMeta(IMAGE, "图像生成", "角色、场景、分镜的出图凭据",
+            new SlotMeta(IMAGE, "方舟图像 / 视频（存量模型）", "仅供 Seedream / Seedance 存量模型使用；平台默认图像与视频都走下方优云槽位",
                     "volcengine", "ark-image", true, true, false),
             new SlotMeta(VIDEO, "视频生成 / 优云图像", "优云智算 MiniMax H3 视频与 Qwen-Image 生图凭据（同一积分账户）",
                     "compshare-minimax", "compshare-minimax", true, true, false),

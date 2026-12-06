@@ -1,0 +1,176 @@
+package com.aigc.platform.workshop;
+
+import lombok.Data;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 统一项目工作台节点控制器（Flova 1.5 风格单数据源接口）
+ *
+ * - GET    /api/workshop/projects/{projectId}/workspace/nodes                 拉取全项目节点树（首次自动从剧本/主体/分镜初始化）
+ * - POST   /api/workshop/projects/{projectId}/workspace/nodes                 新建节点（分组/序列/资产/文档/3D/剪辑）
+ * - PUT    /api/workshop/projects/{projectId}/workspace/nodes/{nodeId}        更新节点元数据/容器移动/多版本/配方/文档/剪辑轨
+ * - DELETE /api/workshop/projects/{projectId}/workspace/nodes/{nodeId}        删除节点及其子树
+ * - POST   /api/workshop/projects/{projectId}/workspace/nodes/{nodeId}/duplicate 复制节点
+ * - PUT    /api/workshop/projects/{projectId}/workspace/layout                批量更新画布坐标与排序
+ * - POST   /api/workshop/projects/{projectId}/workspace/upload                上传媒体到指定节点或容器
+ * - POST   /api/workshop/projects/{projectId}/workspace/edits/{editId}/export-video    剪辑台导出成片 MP4
+ * - POST   /api/workshop/projects/{projectId}/workspace/edits/{editId}/export-jianying 剪辑台导出剪映草稿 ZIP
+ * - GET    /api/workshop/projects/{projectId}/workspace/export-project        打包导出项目全部文档与素材 ZIP
+ */
+@RestController
+@RequiredArgsConstructor
+@RequestMapping("/api/workshop/projects/{projectId}/workspace")
+public class WorkspaceNodeController {
+
+    private final WorkspaceNodeService workspaceNodeService;
+    private final ProjectAccessGuard guard;
+
+    @GetMapping("/nodes")
+    public List<WorkspaceNode> listNodes(@PathVariable Long projectId) {
+        guard.checkProject(projectId);
+        return workspaceNodeService.listOrBootstrap(projectId);
+    }
+
+    @PostMapping("/nodes")
+    public WorkspaceNode createNode(@PathVariable Long projectId, @RequestBody CreateNodeRequest req) {
+        guard.checkProject(projectId);
+        return workspaceNodeService.createNode(projectId, req);
+    }
+
+    @PutMapping("/nodes/{nodeId}")
+    public WorkspaceNode updateNode(@PathVariable Long projectId,
+                                    @PathVariable Long nodeId,
+                                    @RequestBody UpdateNodeRequest req) {
+        guard.checkProject(projectId);
+        return workspaceNodeService.updateNode(projectId, nodeId, req);
+    }
+
+    @DeleteMapping("/nodes/{nodeId}")
+    public Map<String, Object> deleteNode(@PathVariable Long projectId, @PathVariable Long nodeId) {
+        guard.checkProject(projectId);
+        workspaceNodeService.deleteNode(projectId, nodeId);
+        return Map.of("ok", true);
+    }
+
+    @PostMapping("/nodes/{nodeId}/duplicate")
+    public WorkspaceNode duplicateNode(@PathVariable Long projectId, @PathVariable Long nodeId) {
+        guard.checkProject(projectId);
+        return workspaceNodeService.duplicateNode(projectId, nodeId);
+    }
+
+    @PutMapping("/layout")
+    public List<WorkspaceNode> batchLayout(@PathVariable Long projectId,
+                                           @RequestBody BatchLayoutRequest req) {
+        guard.checkProject(projectId);
+        return workspaceNodeService.batchLayout(projectId, req.getItems());
+    }
+
+    @PostMapping("/upload")
+    public WorkspaceNode uploadMedia(@PathVariable Long projectId,
+                                     @RequestParam(required = false) Long parentId,
+                                     @RequestParam(required = false) Long targetNodeId,
+                                     @RequestParam("file") MultipartFile file) {
+        guard.checkProject(projectId);
+        return workspaceNodeService.uploadMedia(projectId, parentId, targetNodeId, file);
+    }
+
+    @PostMapping("/edits/{editId}/export-video")
+    public ResponseEntity<byte[]> exportEditVideo(@PathVariable Long projectId, @PathVariable Long editId) {
+        guard.checkProject(projectId);
+        byte[] mp4 = workspaceNodeService.exportEditVideoMp4(projectId, editId);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.parseMediaType("video/mp4"));
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename("export_" + projectId + "_" + editId + ".mp4", StandardCharsets.UTF_8).build());
+        return ResponseEntity.ok().headers(headers).body(mp4);
+    }
+
+    @PostMapping("/edits/{editId}/export-jianying")
+    public ResponseEntity<byte[]> exportEditJianying(@PathVariable Long projectId, @PathVariable Long editId) {
+        guard.checkProject(projectId);
+        byte[] zip = workspaceNodeService.exportJianyingDraftZip(projectId, editId);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.parseMediaType("application/zip"));
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename("jianying_draft_" + projectId + "_" + editId + ".zip", StandardCharsets.UTF_8).build());
+        return ResponseEntity.ok().headers(headers).body(zip);
+    }
+
+    @GetMapping("/export-project")
+    public ResponseEntity<byte[]> exportProjectFiles(@PathVariable Long projectId) {
+        guard.checkProject(projectId);
+        byte[] zip = workspaceNodeService.exportProjectFilesZip(projectId);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.parseMediaType("application/zip"));
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename("project_" + projectId + "_files.zip", StandardCharsets.UTF_8).build());
+        return ResponseEntity.ok().headers(headers).body(zip);
+    }
+
+    // --- DTOs ---
+
+    @Data
+    public static class CreateNodeRequest {
+        private Long parentId;
+        private WorkspaceNode.NodeType nodeType;
+        private WorkspaceNode.ScopeCategory scopeCategory;
+        private WorkspaceNode.MediaKind mediaKind;
+        private String title;
+        private String description;
+        private Integer sortOrder;
+        private Double canvasX;
+        private Double canvasY;
+        private Double canvasW;
+        private Double canvasH;
+        private String favoriteTakeId;
+        private String takesJson;
+        private String recipesJson;
+        private String contentJson;
+    }
+
+    @Data
+    public static class UpdateNodeRequest {
+        private Long parentId;
+        private Boolean clearParent;
+        private WorkspaceNode.ScopeCategory scopeCategory;
+        private WorkspaceNode.MediaKind mediaKind;
+        private String title;
+        private String description;
+        private Integer sortOrder;
+        private Double canvasX;
+        private Double canvasY;
+        private Double canvasW;
+        private Double canvasH;
+        private String favoriteTakeId;
+        private String takesJson;
+        private String recipesJson;
+        private String contentJson;
+    }
+
+    @Data
+    public static class BatchLayoutRequest {
+        private List<BatchLayoutItem> items;
+    }
+
+    @Data
+    public static class BatchLayoutItem {
+        private Long id;
+        private Long parentId;
+        private Boolean clearParent;
+        private Integer sortOrder;
+        private Double canvasX;
+        private Double canvasY;
+        private Double canvasW;
+        private Double canvasH;
+    }
+}

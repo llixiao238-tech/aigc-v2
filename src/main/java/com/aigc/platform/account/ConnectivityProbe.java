@@ -117,6 +117,14 @@ public class ConnectivityProbe {
         int code = pr.code();
         String body = pr.body() == null ? "" : pr.body();
         String snippet = snippet(body);
+        // 供应商把「欠费」「端点关闭」也放在 4xx 里，必须先于鉴权判断，
+        // 否则管理员会看到「Key 无效」或「连通成功」这类误导结论
+        if (containsAnyIgnoreCase(body, "accountoverdue", "overdue balance", "欠费")) {
+            return new Result(false, "供应商账号欠费，请充值后重试" + snippet);
+        }
+        if (containsAnyIgnoreCase(body, "closedendpoint", "currently closed", "endpoint is closed")) {
+            return new Result(false, "模型端点已关闭或暂不可用，请更换模型" + snippet);
+        }
         if (code == 401 || code == 403) {
             return new Result(false, "鉴权失败（HTTP " + code + "）：API Key 无效或无权限" + snippet);
         }
@@ -136,6 +144,17 @@ public class ConnectivityProbe {
             return new Result(false, "服务端错误（HTTP " + code + "）" + snippet);
         }
         return new Result(false, "无法识别的响应（HTTP " + code + "）" + snippet);
+    }
+
+    private boolean containsAnyIgnoreCase(String body, String... keys) {
+        if (body == null || body.isEmpty()) return false;
+        String lower = body.toLowerCase(Locale.ROOT);
+        for (String key : keys) {
+            if (lower.contains(key.toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean containsModelNotFound(String body) {

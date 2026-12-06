@@ -140,6 +140,10 @@ public class SystemApiConfigService {
                 if (SystemApiSlots.TEXT.equals(meta.slot())
                         && "system".equals(existing.get().getUpdatedBy()) && seed != null) {
                     refreshTextSeed(existing.get(), seed);
+                } else if (meta.hasKey() && seed != null) {
+                    // 其余槽位只在「系统播种但没 Key」时补一次：历史版本 yml 里还没配 Key，
+                    // 播种出来的行 Key 为空，之后补上 yml 也不会自动生效，必须在这里自愈
+                    fillMissingKey(existing.get(), meta, seed);
                 }
                 continue;
             }
@@ -190,6 +194,22 @@ public class SystemApiConfigService {
             invalidateCache();
             log.info("文本槽位已按 application.yml 刷新：{} / {}", entity.getBaseUrl(), entity.getModelId());
         }
+    }
+
+    /**
+     * 系统播种的槽位缺 Key 时，用 application.yml 的出厂 Key 补上。
+     * 管理员改过的槽位（updatedBy 不是 system）一律不动，避免覆盖线上配置。
+     */
+    private void fillMissingKey(SystemApiConfig entity, SystemApiSlots.SlotMeta meta, Seed seed) {
+        String key = nz(seed.apiKey());
+        if (key.isEmpty() || !"system".equals(entity.getUpdatedBy())) return;
+        if (!isBlank(entity.getKeyCiphertext())) return;
+        entity.setKeyCiphertext(apiKeyCipher.encrypt(key));
+        entity.setKeyLast4(last4(key));
+        entity.setUpdatedAt(LocalDateTime.now());
+        repository.save(entity);
+        invalidateCache();
+        log.info("槽位 {} 的系统 API Key 已按 application.yml 补齐（尾号 {}）", meta.slot(), last4(key));
     }
 
     // ==================================================================

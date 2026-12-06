@@ -44,7 +44,8 @@ public final class JobFailureTranslator {
         // 4. 平台/供应商侧故障：改提示词、换素材都没用
         if (containsAny(text, "空间已满", "226639", "accountoverdue", "欠费",
                 "interrupted by process restart", "doctype html", "上传到 zealman",
-                "生成超时", "rate limit", "限流", "积分不足")) {
+                "生成超时", "rate limit", "限流", "积分不足",
+                "authenticationerror", "api key")) {
             return JobFailureKind.PLATFORM_UNAVAILABLE;
         }
 
@@ -61,7 +62,9 @@ public final class JobFailureTranslator {
         }
 
         // 7. 供应商只认固定模型名，旧节点里残留的已下架模型会落在这里
-        if (text.contains("model must be")) {
+        if (text.contains("model must be")
+                || text.contains("closedendpoint")
+                || text.contains("endpoint is closed")) {
             return JobFailureKind.MODEL_UNAVAILABLE;
         }
 
