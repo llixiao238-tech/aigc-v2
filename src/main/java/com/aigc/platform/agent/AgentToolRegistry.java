@@ -916,6 +916,84 @@ public class AgentToolRegistry {
         return batch;
     }
 
+    /* ==================== C2. 审批阶段的参数覆盖与重新计价 ==================== */
+
+    private static final Set<String> ALLOWED_ASPECT_RATIOS = Set.of("16:9", "9:16", "1:1", "4:3", "3:4");
+    private static final Set<String> ALLOWED_IMAGE_RESOLUTIONS = Set.of("1K", "2K");
+    private static final Set<String> ALLOWED_VIDEO_RESOLUTIONS = Set.of("480P", "768P", "1080P", "2K", "4K");
+    public static final int MIN_VIDEO_SECONDS = 4;
+    public static final int MAX_VIDEO_SECONDS = 10;
+    public static final int MAX_IMAGE_COUNT = 4;
+
+    /**
+     * 应用用户在审批卡里做的参数覆盖（提示词 / 模型 / 画幅 / 清晰度 / 时长 / 数量）。
+     * 非法值一律忽略并保留 Agent 原值，避免用户误改导致任务失败；
+     * 随后按最终参数重新计价（模型或档位变化会改变积分），返回本批总积分。
+     */
+    public int applyItemOverridesAndReprice(List<Map<String, Object>> items,
+                                            Map<String, Map<String, Object>> overrides) {
+        int total = 0;
+        for (Map<String, Object> item : items) {
+            String itemId = String.valueOf(item.get("itemId"));
+            Map<String, Object> ov = overrides != null ? overrides.get(itemId) : null;
+            String mediaType = String.valueOf(item.getOrDefault("mediaType", "IMAGE"));
+            boolean video = "VIDEO".equalsIgnoreCase(mediaType);
+
+            if (ov != null) {
+                if (ov.get("prompt") instanceof String s && !s.isBlank()) {
+                    item.put("prompt", s.trim());
+                }
+                if (ov.get("model") instanceof String s && !s.isBlank()) {
+                    item.put("model", resolvePlatformModel(mediaType, s.trim()));
+                }
+                if (ov.get("aspectRatio") instanceof String s
+                        && ALLOWED_ASPECT_RATIOS.contains(s.trim().toUpperCase(Locale.ROOT))) {
+                    item.put("aspectRatio", s.trim().toUpperCase(Locale.ROOT));
+                }
+                if (ov.get("resolution") instanceof String s) {
+                    String norm = s.trim().toUpperCase(Locale.ROOT);
+                    Set<String> allowed = video ? ALLOWED_VIDEO_RESOLUTIONS : ALLOWED_IMAGE_RESOLUTIONS;
+                    if (allowed.contains(norm)) {
+                        item.put("resolution", norm);
+                    }
+                }
+                if (video && ov.get("durationSec") instanceof Number n) {
+                    item.put("durationSec", Math.max(MIN_VIDEO_SECONDS, Math.min(MAX_VIDEO_SECONDS, n.intValue())));
+                }
+                if (!video && ov.get("count") instanceof Number n) {
+                    item.put("count", Math.max(1, Math.min(MAX_IMAGE_COUNT, n.intValue())));
+                }
+            }
+
+            String prompt = String.valueOf(item.getOrDefault("prompt", "")).trim();
+            if (prompt.isBlank()) {
+                throw new BusinessException("INVALID_PROMPT", "生成提示词不能为空，请补充描述后再批准");
+            }
+            item.put("prompt", prompt);
+
+            String model = resolvePlatformModel(mediaType, String.valueOf(item.getOrDefault("model", "")));
+            item.put("model", model);
+
+            String resolution = String.valueOf(item.getOrDefault("resolution", video ? "768P" : "1K"))
+                    .trim().toUpperCase(Locale.ROOT);
+            int count = item.get("count") instanceof Number n ? n.intValue() : 1;
+            count = video ? 1 : Math.max(1, Math.min(MAX_IMAGE_COUNT, count));
+            item.put("count", count);
+
+            int durationSec = item.get("durationSec") instanceof Number n ? n.intValue() : 5;
+            durationSec = video ? Math.max(MIN_VIDEO_SECONDS, Math.min(MAX_VIDEO_SECONDS, durationSec)) : 0;
+            item.put("durationSec", durationSec);
+
+            int refCount = item.get("referenceFileRefs") instanceof List<?> l ? l.size() : 0;
+            int credits = video
+                    ? tokenPricing.quoteVideo(resolution, durationSec, 1).tokens()
+                    : tokenPricing.quoteImage(model, resolution, refCount).tokens() * count;
+            item.put("estimatedCredits", credits);
+            total += credits;
+        }
+        return total;
+    }
+
     /* ==================== D. 人机交互与计划 ==================== */
 
     private ToolOutcome execAskUserChoices(AgentLlmClient.ToolCall call, JsonNode args) {

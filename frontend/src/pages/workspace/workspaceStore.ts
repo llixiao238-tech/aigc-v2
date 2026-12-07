@@ -344,6 +344,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const savedTabs = loadSavedTabs(projectId)
       const curTab = get().scopeTab
       const keepTab = silent && (curTab === 'ALL' || savedTabs.some((t) => t.id === curTab))
+      // 进入项目时资源区分组文件夹默认收起（静默刷新保留用户的展开状态）
+      const collapsedAll: Record<number, boolean> = {}
+      if (!silent) {
+        for (const n of nodes) {
+          if (isContainerType(n.nodeType)) collapsedAll[n.id] = true
+        }
+      }
       set({
         project,
         nodes,
@@ -352,7 +359,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         loading: false,
         saveStatus: 'saved',
         activeEditId: get().activeEditId ?? firstEdit?.id ?? null,
-        ...(silent ? {} : { undoStack: [], redoStack: [] }),
+        ...(silent ? {} : { undoStack: [], redoStack: [], collapsedIds: collapsedAll }),
       })
     } catch (err: any) {
       if (!silent) {

@@ -111,6 +111,16 @@ export interface ApprovalItem {
   estimatedCredits: number
 }
 
+/** 用户在审批卡里对单条任务的参数覆盖；未填字段沿用 Agent 原值 */
+export interface ApprovalItemOverride {
+  prompt?: string
+  model?: string
+  aspectRatio?: string
+  resolution?: string
+  durationSec?: number
+  count?: number
+}
+
 export interface ApprovalCardData {
   cardType: 'approval'
   toolCallId?: string

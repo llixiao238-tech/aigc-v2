@@ -129,11 +129,26 @@ public class AgentController {
                                        @RequestBody ApprovalRequest body,
                                        HttpServletRequest req) {
         accessGuard.checkProject(projectId);
+        Map<String, Map<String, Object>> overrides = new LinkedHashMap<>();
+        if (body.getItemOverrides() != null) {
+            body.getItemOverrides().forEach((itemId, ov) -> {
+                if (ov == null) return;
+                Map<String, Object> m = new LinkedHashMap<>();
+                if (ov.getPrompt() != null) m.put("prompt", ov.getPrompt());
+                if (ov.getModel() != null) m.put("model", ov.getModel());
+                if (ov.getAspectRatio() != null) m.put("aspectRatio", ov.getAspectRatio());
+                if (ov.getResolution() != null) m.put("resolution", ov.getResolution());
+                if (ov.getDurationSec() != null) m.put("durationSec", ov.getDurationSec());
+                if (ov.getCount() != null) m.put("count", ov.getCount());
+                if (!m.isEmpty()) overrides.put(itemId, m);
+            });
+        }
         AgentRun run = orchestrator.submitApproval(
                 projectId, runId, currentUserId(req),
                 body.isApproved(),
                 body.getSelectedItemIds(),
                 body.getModelOverrides(),
+                overrides,
                 body.getReason()
         );
         return Map.of("runId", run.getId(), "status", run.getStatus().name());
@@ -331,7 +346,19 @@ public class AgentController {
         private boolean approved;
         private List<String> selectedItemIds;
         private Map<String, String> modelOverrides;
+        private Map<String, ItemOverride> itemOverrides;
         private String reason;
+    }
+
+    /** 审批卡里用户对单条任务的参数覆盖；空字段表示沿用 Agent 原值 */
+    @Data
+    public static class ItemOverride {
+        private String prompt;
+        private String model;
+        private String aspectRatio;
+        private String resolution;
+        private Integer durationSec;
+        private Integer count;
     }
 
     @Data

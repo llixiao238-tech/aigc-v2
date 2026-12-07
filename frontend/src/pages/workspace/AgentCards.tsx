@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
-  Coins,
   Eye,
   FileText,
   Film,
@@ -23,8 +22,11 @@ import {
   XCircle,
 } from 'lucide-react'
 import { getPrimaryTake, type WorkspaceNode } from './types'
+import { api } from '../../api/client'
 import type {
   ApprovalCardData,
+  ApprovalItem,
+  ApprovalItemOverride,
   AskUserCardData,
   AvailableModelItem,
   JobBatchCardData,
@@ -183,10 +185,14 @@ export function AskUserCard({
   card,
   submitting,
   onSubmit,
+  onRequestComposer,
+  composerShown,
 }: {
   card: AskUserCardData
   submitting: boolean
   onSubmit: (answers: Record<string, string | string[]>) => void
+  onRequestComposer?: () => void
+  composerShown?: boolean
 }) {
   const [answers, setAnswers] = useState<Record<string, string | string[]>>(() => {
     const init: Record<string, string | string[]> = {}
@@ -268,11 +274,18 @@ export function AskUserCard({
         {isAnswered ? (
           <span className="fws-badge is-seq">已确认</span>
         ) : (
-          total > 1 && (
-            <span className="fws-mono" style={{ fontSize: 11, color: 'var(--ws-text-3)', flexShrink: 0 }}>
-              {safeStepIdx + 1} / {total}
-            </span>
-          )
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            {onRequestComposer && (
+              <button type="button" className="fws-apv-link" onClick={onRequestComposer}>
+                {composerShown ? '收起输入' : '补充说明'}
+              </button>
+            )}
+            {total > 1 && (
+              <span className="fws-mono" style={{ fontSize: 11, color: 'var(--ws-text-3)' }}>
+                {safeStepIdx + 1} / {total}
+              </span>
+            )}
+          </span>
         )}
       </div>
 
@@ -401,6 +414,52 @@ export function AskUserCard({
 }
 
 /* ==================== 4. 积分明细审批卡 ==================== */
+const APV_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
+const APV_IMAGE_RESOLUTIONS = ['1K', '2K']
+const APV_VIDEO_RESOLUTIONS = ['480P', '768P', '1080P', '2K', '4K']
+const APV_MIN_SECONDS = 4
+const APV_MAX_SECONDS = 10
+const APV_MAX_COUNT = 4
+/** 超过该积分或改过参数时，批准前二次确认 */
+const APV_CONFIRM_THRESHOLD = 2000
+
+type ApvDraft = {
+  prompt?: string
+  model?: string
+  aspectRatio?: string
+  resolution?: string
+  durationSec?: number
+  count?: number
+}
+
+function apvFmt(n: number): string {
+  return Number.isFinite(n) ? Math.round(n).toLocaleString('zh-CN') : '0'
+}
+
+/** 决定积分的参数指纹：只有它变化才需要重新报价 */
+function apvPriceKey(it: ApprovalItem, d?: ApvDraft): string {
+  const model = d?.model ?? it.model
+  const resolution = d?.resolution ?? it.resolution
+  const durationSec = it.mediaType === 'VIDEO' ? d?.durationSec ?? it.durationSec ?? 5 : 0
+  const count = it.mediaType === 'IMAGE' ? d?.count ?? it.count ?? 1 : 1
+  const refs = it.referenceTitles?.length ?? 0
+  return [it.mediaType, model, resolution, durationSec, count, refs].join('|')
+}
+
+function renderApvRefThumb(node?: WorkspaceNode) {
+  const primary = node ? getPrimaryTake(node) : undefined
+  if (primary?.kind === 'IMAGE' && primary.url) return <img src={primary.url} alt="" loading="lazy" />
+  if (primary?.kind === 'VIDEO' && primary.url) return <video src={primary.url} muted preload="metadata" />
+  if (node?.nodeType === 'GROUP') return <Folder size={13} style={{ color: 'var(--warning, #f59e0b)' }} />
+  if (node?.nodeType === 'SEQUENCE') return <ListOrdered size={13} style={{ color: 'var(--ws-accent)' }} />
+  if (node?.nodeType === 'DOCUMENT') return <FileText size={13} />
+  if (node?.nodeType === 'SCENE_3D') return <Box size={13} style={{ color: '#a855f7' }} />
+  if (node?.nodeType === 'EDIT') return <Film size={13} style={{ color: 'var(--ws-accent)' }} />
+  if (node?.mediaKind === 'AUDIO' || node?.mediaKind === 'MUSIC') return <Music size={13} style={{ color: 'var(--ws-accent)' }} />
+  if (node?.mediaKind === 'VIDEO') return <Video size={13} />
+  return <ImageIcon size={13} />
+}
+
 export function ApprovalCard({
   card,
   models,
@@ -415,30 +474,116 @@ export function ApprovalCard({
   nodes?: WorkspaceNode[]
   submitting: boolean
   onOpenNode?: (nodeId: number) => void
-  onApprove: (selectedItemIds: string[], modelOverrides: Record<string, string>) => void
-  onReject: () => void
+  onApprove: (
+    selectedItemIds: string[],
+    itemOverrides: Record<string, ApprovalItemOverride>,
+    note?: string,
+  ) => void
+  onReject: (reason?: string) => void
 }) {
+  const isPending = card.status === 'PENDING'
+  const isRejected = card.status === 'REJECTED'
+  // 待审批时固定展开；完成后默认收起，可点击头部展开回看
   const [expanded, setExpanded] = useState(false)
-  const [expandedPrompts, setExpandedPrompts] = useState<Record<string, boolean>>({})
+  const [openIds, setOpenIds] = useState<Record<string, boolean>>({})
   const [selected, setSelected] = useState<Record<string, boolean>>(() => {
     const m: Record<string, boolean> = {}
     card.items.forEach((it) => { m[it.itemId] = true })
     return m
   })
-  const [modelOverrides, setModelOverrides] = useState<Record<string, string>>({})
+  const [drafts, setDrafts] = useState<Record<string, ApvDraft>>({})
+  const [quotes, setQuotes] = useState<Record<string, number>>({})
+  const [quoting, setQuoting] = useState<Record<string, boolean>>({})
+  const [note, setNote] = useState('')
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
 
-  const isPending = card.status === 'PENDING'
-  // 待审批时固定展开；完成后默认收起，可点击头部展开回看
   const showDetails = isPending || expanded
+  const fetchedRef = useRef<Record<string, string>>({})
+  const itemIdsKey = card.items.map((it) => it.itemId).join(',')
 
+  // 初始以 Agent 预估为准，只有用户改动价格相关参数才请求实时报价
+  useEffect(() => {
+    const init: Record<string, string> = {}
+    card.items.forEach((it) => { init[it.itemId] = apvPriceKey(it) })
+    fetchedRef.current = init
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemIdsKey])
+
+  const signatures = useMemo(
+    () => card.items.map((it) => apvPriceKey(it, drafts[it.itemId])),
+    [card.items, drafts],
+  )
+
+  useEffect(() => {
+    if (!isPending) return
+    const timers: number[] = []
+    card.items.forEach((it, idx) => {
+      const sig = signatures[idx]
+      if (fetchedRef.current[it.itemId] === sig) return
+      const d = drafts[it.itemId]
+      timers.push(window.setTimeout(() => {
+        fetchedRef.current[it.itemId] = sig
+        const qs = new URLSearchParams({
+          mediaType: it.mediaType === 'IMAGE' ? 'image' : 'video',
+          model: d?.model ?? it.model,
+          resolution: d?.resolution ?? it.resolution,
+          references: String(it.referenceTitles?.length ?? 0),
+        })
+        if (it.mediaType === 'VIDEO') qs.set('duration', String(d?.durationSec ?? it.durationSec ?? 5))
+        if (it.mediaType === 'IMAGE') qs.set('count', String(d?.count ?? it.count ?? 1))
+        setQuoting((p) => ({ ...p, [it.itemId]: true }))
+        void api<{ tokens?: number }>(`/api/pricing/quote?${qs.toString()}`)
+          .then((res) => {
+            if (typeof res?.tokens === 'number' && res.tokens > 0) {
+              setQuotes((p) => ({ ...p, [it.itemId]: Math.round(res.tokens as number) }))
+            }
+          })
+          .catch(() => { /* 报价失败时沿用 Agent 预估，不阻断审批 */ })
+          .finally(() => setQuoting((p) => ({ ...p, [it.itemId]: false })))
+      }, 220))
+    })
+    return () => timers.forEach((t) => window.clearTimeout(t))
+  }, [signatures, isPending, card.items, drafts])
+
+  const creditsOf = (it: ApprovalItem) => quotes[it.itemId] ?? it.estimatedCredits ?? 0
   const selectedIds = useMemo(
     () => card.items.filter((it) => selected[it.itemId]).map((it) => it.itemId),
     [card.items, selected],
   )
   const selectedCredits = useMemo(
-    () => card.items.filter((it) => selected[it.itemId]).reduce((s, it) => s + (it.estimatedCredits || 0), 0),
-    [card.items, selected],
+    () => card.items.filter((it) => selected[it.itemId]).reduce((s, it) => s + creditsOf(it), 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [card.items, selected, quotes],
   )
+  const anyQuoting = card.items.some((it) => quoting[it.itemId])
+  const allSelected = selectedIds.length === card.items.length
+
+  const overrides = useMemo(() => {
+    const out: Record<string, ApprovalItemOverride> = {}
+    card.items.forEach((it) => {
+      const d = drafts[it.itemId]
+      if (!d) return
+      const ov: ApprovalItemOverride = {}
+      const p = d.prompt?.trim()
+      if (p && p !== it.prompt.trim()) ov.prompt = p
+      if (d.model && d.model !== it.model) ov.model = d.model
+      if (d.aspectRatio && d.aspectRatio !== it.aspectRatio) ov.aspectRatio = d.aspectRatio
+      if (d.resolution && d.resolution !== it.resolution) ov.resolution = d.resolution
+      if (d.durationSec !== undefined && d.durationSec !== (it.durationSec ?? 5)) ov.durationSec = d.durationSec
+      if (d.count !== undefined && d.count !== (it.count ?? 1)) ov.count = d.count
+      if (Object.keys(ov).length > 0) out[it.itemId] = ov
+    })
+    return out
+  }, [card.items, drafts])
+  // 只有改动了会影响计价的参数（模型 / 清晰度 / 时长 / 数量）才需要二次确认，纯改描述不打扰
+  const hasPriceOverrides = Object.values(overrides).some(
+    (ov) => ov.model !== undefined || ov.resolution !== undefined || ov.durationSec !== undefined || ov.count !== undefined,
+  )
+  const blankPromptCount = card.items.filter(
+    (it) => selected[it.itemId] && !(drafts[it.itemId]?.prompt ?? it.prompt).trim(),
+  ).length
+  const needsConfirm = selectedCredits >= APV_CONFIRM_THRESHOLD || hasPriceOverrides
 
   const resolveRefNode = (title: string): WorkspaceNode | undefined => {
     const clean = title.trim()
@@ -449,174 +594,345 @@ export function ApprovalCard({
     )
   }
 
+  const modelName = (id: string) => models.find((m) => m.id === id)?.name || id
+  const isDirty = (it: ApprovalItem) => {
+    const d = drafts[it.itemId]
+    if (!d) return false
+    if (d.prompt !== undefined && d.prompt.trim() !== it.prompt.trim()) return true
+    if (d.model && d.model !== it.model) return true
+    if (d.aspectRatio && d.aspectRatio !== it.aspectRatio) return true
+    if (d.resolution && d.resolution !== it.resolution) return true
+    if (d.durationSec !== undefined && d.durationSec !== (it.durationSec ?? 5)) return true
+    if (d.count !== undefined && d.count !== (it.count ?? 1)) return true
+    return false
+  }
+
+  const patchDraft = (itemId: string, patch: ApvDraft) => {
+    setDrafts((p) => ({ ...p, [itemId]: { ...(p[itemId] || {}), ...patch } }))
+  }
+  const resetDraft = (itemId: string) => {
+    setDrafts((p) => {
+      const next = { ...p }
+      delete next[itemId]
+      return next
+    })
+  }
+  const toggleRow = (itemId: string) => setOpenIds((p) => ({ ...p, [itemId]: !p[itemId] }))
+  const setAllSelected = (next: boolean) => {
+    const m: Record<string, boolean> = {}
+    card.items.forEach((it) => { m[it.itemId] = next })
+    setSelected(m)
+  }
+  const copyPrompt = (itemId: string, text: string) => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopiedId(itemId)
+      window.setTimeout(() => setCopiedId((c) => (c === itemId ? null : c)), 1400)
+    }).catch(() => { /* 剪贴板不可用时静默忽略 */ })
+  }
+
+  const submitApprove = () => {
+    setConfirmOpen(false)
+    onApprove(selectedIds, overrides, note.trim() || undefined)
+  }
+  /** 主按钮：未选任何任务时即「暂不生成」，否则走批准流程 */
+  const handlePrimaryClick = () => {
+    if (submitting) return
+    if (selectedIds.length === 0) {
+      onReject(note.trim() || undefined)
+      return
+    }
+    if (blankPromptCount > 0) return
+    if (needsConfirm) {
+      setConfirmOpen(true)
+      return
+    }
+    submitApprove()
+  }
+
+  const titleNode = (
+    <span className="fws-agent-card-title fws-apv-title">
+      {isPending && <span className="fws-apv-dot" aria-hidden="true" />}
+      <span>{card.mediaType === 'VIDEO' ? '视频生成审批' : '图像生成审批'}</span>
+    </span>
+  )
+
   return (
-    <div className={`fws-agent-card ${!isPending ? 'is-settled' : ''}`}>
+    <div className={`fws-agent-card fws-apv ${!isPending ? 'is-settled' : ''}`}>
       {isPending ? (
-        <div className="fws-agent-card-head">
-          <span className="fws-agent-card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-            {card.mediaType === 'VIDEO' ? (
-              <Film size={13.5} style={{ color: 'var(--ws-sky)', flexShrink: 0 }} />
-            ) : (
-              <ImageIcon size={13.5} style={{ color: 'var(--ws-accent)', flexShrink: 0 }} />
-            )}
-            <span>{card.mediaType === 'VIDEO' ? '视频生成审批' : '图像生成审批'}</span>
-            <span className="fws-mono" style={{ fontSize: 11, fontWeight: 400, color: 'var(--ws-text-3)' }}>
-              · {card.items.length} 项
+        <div className="fws-agent-card-head fws-apv-head">
+          {titleNode}
+          <span className="fws-apv-summary">
+            <span className="fws-apv-sum-item">已选 {selectedIds.length}/{card.items.length}</span>
+            <span className="fws-apv-sum-sep" aria-hidden="true">·</span>
+            <span className="fws-apv-sum-item">
+              预计 <strong className={`fws-apv-total ${anyQuoting ? 'is-loading' : ''}`}>{apvFmt(selectedCredits)}</strong> 积分
             </span>
-          </span>
-          <span className="fws-badge is-credit">
-            <Coins size={11} /> 预计 {selectedCredits} 积分
           </span>
         </div>
       ) : (
         <button
           type="button"
-          className="fws-agent-card-head fws-agent-approval-head-btn"
+          className="fws-agent-card-head fws-agent-approval-head-btn fws-apv-head"
           onClick={() => setExpanded((v) => !v)}
           title={expanded ? '收起生成明细' : '展开查看生成明细'}
         >
-          <span className="fws-agent-card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-            {card.mediaType === 'VIDEO' ? (
-              <Film size={13.5} style={{ color: 'var(--ws-sky)', flexShrink: 0 }} />
-            ) : (
-              <ImageIcon size={13.5} style={{ color: 'var(--ws-accent)', flexShrink: 0 }} />
-            )}
-            <span>{card.mediaType === 'VIDEO' ? '视频生成审批' : '图像生成审批'}</span>
-            <span className="fws-mono" style={{ fontSize: 11, fontWeight: 400, color: 'var(--ws-text-3)' }}>
-              · {card.items.length} 项
+          {titleNode}
+          <span className="fws-apv-summary">
+            <span className={`fws-apv-result ${isRejected ? 'is-rejected' : 'is-approved'}`}>
+              {isRejected ? '已取消' : `已批准 ${card.items.length} 项`}
             </span>
+            {!isRejected && (
+              <span className="fws-apv-sum-item">
+                预计 <strong className="fws-apv-total">{apvFmt(card.totalCredits)}</strong> 积分
+              </span>
+            )}
+            <ChevronDown size={13.5} className={`fws-apv-chevron ${expanded ? 'is-open' : ''}`} />
           </span>
-          <ChevronDown
-            size={13.5}
-            className={`fws-agent-think-chevron ${expanded ? 'is-open' : ''}`}
-            style={{ color: 'var(--ws-text-3)', flexShrink: 0 }}
-          />
         </button>
       )}
 
       {showDetails && (
-        <div className="fws-agent-approval-list">
+        <div className="fws-apv-list">
           {card.items.map((it) => {
             const checked = Boolean(selected[it.itemId])
-            const currentModel = modelOverrides[it.itemId] || it.model
-            const promptOpen = Boolean(expandedPrompts[it.itemId])
-            const canExpandPrompt = (it.prompt || '').length > 68 || (it.prompt || '').includes('\n')
+            const d = drafts[it.itemId]
+            const open = Boolean(openIds[it.itemId])
+            const model = d?.model ?? it.model
+            const aspect = d?.aspectRatio ?? it.aspectRatio
+            const resolution = d?.resolution ?? it.resolution
+            const durationSec = it.mediaType === 'VIDEO' ? d?.durationSec ?? it.durationSec ?? 5 : 0
+            const count = it.mediaType === 'IMAGE' ? d?.count ?? it.count ?? 1 : 1
+            const promptValue = d?.prompt ?? it.prompt
+            const dirty = isDirty(it)
             const refTitles = it.referenceTitles || []
-            const visibleRefs = refTitles.slice(0, 5)
-            const extraRefCount = Math.max(0, refTitles.length - visibleRefs.length)
+            const modelOptions = models.some((m) => m.id === model)
+              ? models
+              : [{ id: model, name: model, spec: '', modality: it.mediaType, provider: '' }, ...models]
+            const resOptions = (it.mediaType === 'VIDEO' ? APV_VIDEO_RESOLUTIONS : APV_IMAGE_RESOLUTIONS)
+              .includes(resolution)
+              ? (it.mediaType === 'VIDEO' ? APV_VIDEO_RESOLUTIONS : APV_IMAGE_RESOLUTIONS)
+              : [resolution, ...(it.mediaType === 'VIDEO' ? APV_VIDEO_RESOLUTIONS : APV_IMAGE_RESOLUTIONS)]
+            const aspectOptions = APV_ASPECTS.includes(aspect) ? APV_ASPECTS : [aspect, ...APV_ASPECTS]
+            const priceChanged =
+              d?.model !== undefined ||
+              d?.resolution !== undefined ||
+              d?.durationSec !== undefined ||
+              d?.count !== undefined
 
             return (
-              <div key={it.itemId} className={`fws-agent-approval-row ${checked ? '' : 'is-dim'}`}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7, justifyContent: 'space-between' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: isPending ? 'pointer' : 'default', minWidth: 0 }}>
+              <div key={it.itemId} className={`fws-apv-row ${open ? 'is-open' : ''} ${checked ? '' : 'is-off'}`}>
+                <div className="fws-apv-row-main">
+                  {isPending && (
                     <input
                       type="checkbox"
-                      disabled={!isPending}
+                      className="fws-apv-check"
                       checked={checked}
                       onChange={(e) => setSelected((p) => ({ ...p, [it.itemId]: e.target.checked }))}
+                      aria-label={`选择 ${it.targetNodeTitle}`}
                     />
-                    <span style={{ fontWeight: 600, fontSize: 12, color: 'var(--ws-text-1)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {it.targetNodeTitle}
-                    </span>
-                  </label>
-                  {isPending && (
-                    <span className="fws-mono" style={{ fontSize: 11, color: 'var(--ws-amber)', flexShrink: 0 }}>
-                      {it.estimatedCredits} 分
-                    </span>
                   )}
+                  <button
+                    type="button"
+                    className="fws-apv-title-btn"
+                    disabled={!onOpenNode}
+                    onClick={() => onOpenNode?.(it.targetNodeId)}
+                    title={onOpenNode ? `预览将写入的节点：${it.targetNodeTitle}` : it.targetNodeTitle}
+                  >
+                    <span className="fws-apv-title-text">{it.targetNodeTitle}</span>
+                    {dirty && <span className="fws-apv-dirty">已改</span>}
+                  </button>
+                  <span className={`fws-apv-credits ${quoting[it.itemId] ? 'is-loading' : ''} ${checked ? '' : 'is-strike'}`}>
+                    {apvFmt(creditsOf(it))} 积分
+                  </span>
                 </div>
 
-                <div className="fws-agent-approval-prompt-wrap">
-                  <div
-                    className={`fws-agent-approval-prompt ${promptOpen ? 'is-expanded' : ''} ${canExpandPrompt ? 'is-expandable' : ''}`}
-                    onClick={() => {
-                      if (!canExpandPrompt) return
-                      setExpandedPrompts((p) => ({ ...p, [it.itemId]: !p[it.itemId] }))
-                    }}
-                    title={canExpandPrompt ? (promptOpen ? '点击收起提示词' : '点击展开完整提示词') : undefined}
-                  >
-                    {it.prompt}
-                  </div>
-                  {canExpandPrompt && (
+                <div className="fws-apv-meta">
+                  <span className="fws-apv-controls">
+                    {isPending ? (
+                      <>
+                        <select
+                          className="fws-apv-select is-inline"
+                          value={model}
+                          onChange={(e) => patchDraft(it.itemId, { model: e.target.value })}
+                          aria-label="模型"
+                          title="模型"
+                        >
+                          {modelOptions.map((m) => (
+                            <option key={m.id} value={m.id}>{m.name}</option>
+                          ))}
+                        </select>
+                        <select
+                          className="fws-apv-select is-inline"
+                          value={aspect}
+                          onChange={(e) => patchDraft(it.itemId, { aspectRatio: e.target.value })}
+                          aria-label="画幅"
+                          title="画幅"
+                        >
+                          {aspectOptions.map((a) => (
+                            <option key={a} value={a}>{a}</option>
+                          ))}
+                        </select>
+                        <select
+                          className="fws-apv-select is-inline"
+                          value={resolution}
+                          onChange={(e) => patchDraft(it.itemId, { resolution: e.target.value })}
+                          aria-label="清晰度"
+                          title="清晰度"
+                        >
+                          {resOptions.map((r) => (
+                            <option key={r} value={r}>{r}</option>
+                          ))}
+                        </select>
+                        {it.mediaType === 'VIDEO' ? (
+                          <span className="fws-apv-stepper is-inline" title="时长">
+                            <button
+                              type="button"
+                              disabled={durationSec <= APV_MIN_SECONDS}
+                              onClick={() => patchDraft(it.itemId, { durationSec: Math.max(APV_MIN_SECONDS, durationSec - 1) })}
+                              aria-label="减少时长"
+                            >
+                              −
+                            </button>
+                            <span>{durationSec}s</span>
+                            <button
+                              type="button"
+                              disabled={durationSec >= APV_MAX_SECONDS}
+                              onClick={() => patchDraft(it.itemId, { durationSec: Math.min(APV_MAX_SECONDS, durationSec + 1) })}
+                              aria-label="增加时长"
+                            >
+                              +
+                            </button>
+                          </span>
+                        ) : (
+                          <span className="fws-apv-stepper is-inline" title="生成数量（抽卡）">
+                            <button
+                              type="button"
+                              disabled={count <= 1}
+                              onClick={() => patchDraft(it.itemId, { count: Math.max(1, count - 1) })}
+                              aria-label="减少数量"
+                            >
+                              −
+                            </button>
+                            <span>×{count}</span>
+                            <button
+                              type="button"
+                              disabled={count >= APV_MAX_COUNT}
+                              onClick={() => patchDraft(it.itemId, { count: Math.min(APV_MAX_COUNT, count + 1) })}
+                              aria-label="增加数量"
+                            >
+                              +
+                            </button>
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="fws-apv-params">
+                        <span>{modelName(model)}</span>
+                        <i aria-hidden="true">·</i>
+                        <span>{aspect}</span>
+                        <i aria-hidden="true">·</i>
+                        <span>{resolution}</span>
+                        {durationSec ? (
+                          <>
+                            <i aria-hidden="true">·</i>
+                            <span>{durationSec}s</span>
+                          </>
+                        ) : null}
+                        {it.mediaType === 'IMAGE' && count > 1 ? (
+                          <>
+                            <i aria-hidden="true">·</i>
+                            <span>×{count}</span>
+                          </>
+                        ) : null}
+                      </span>
+                    )}
+                  </span>
+
+                  <span className="fws-apv-meta-actions">
+                    {refTitles.length > 0 && (
+                      <span className="fws-ref-stack" title={`参考资源：${refTitles.join('、')}`}>
+                        {refTitles.slice(0, 5).map((refTitle, rIdx) => {
+                          const refNode = resolveRefNode(refTitle)
+                          const canPreview = Boolean(refNode && onOpenNode)
+                          return (
+                            <button
+                              key={`${refTitle}-${rIdx}`}
+                              type="button"
+                              className={`fws-ref-stack-item ${canPreview ? 'is-clickable' : ''}`}
+                              disabled={!canPreview}
+                              title={canPreview ? `点击预览：${refTitle}` : refTitle}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                if (refNode && onOpenNode) onOpenNode(refNode.id)
+                              }}
+                            >
+                              {renderApvRefThumb(refNode)}
+                            </button>
+                          )
+                        })}
+                        {refTitles.length > 5 && (
+                          <span className="fws-ref-stack-item is-more">+{refTitles.length - 5}</span>
+                        )}
+                      </span>
+                    )}
                     <button
                       type="button"
-                      className="fws-agent-prompt-toggle"
-                      onClick={() => setExpandedPrompts((p) => ({ ...p, [it.itemId]: !p[it.itemId] }))}
+                      className="fws-apv-toggle"
+                      aria-expanded={open}
+                      onClick={() => toggleRow(it.itemId)}
+                      title={open ? '收起描述' : '编辑描述（提示词）'}
                     >
-                      {promptOpen ? '收起' : '展开'}
+                      {open ? '收起' : '描述'}
+                      <ChevronDown size={12} className={`fws-apv-chevron ${open ? 'is-open' : ''}`} />
                     </button>
-                  )}
+                  </span>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                  {isPending && models.length > 0 ? (
-                    <select
-                      className="fws-select"
-                      style={{ width: 'auto', height: 24, fontSize: 11, padding: '0 6px' }}
-                      value={currentModel}
-                      onChange={(e) => setModelOverrides((p) => ({ ...p, [it.itemId]: e.target.value }))}
-                    >
-                      {models.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <span className="fws-badge">{currentModel}</span>
-                  )}
-                  <span className="fws-badge">{it.aspectRatio}</span>
-                  <span className="fws-badge">{it.resolution}</span>
-                  {it.mediaType === 'VIDEO' && it.durationSec ? <span className="fws-badge">{it.durationSec}s</span> : null}
-                  {it.mediaType === 'IMAGE' && (it.count || 1) > 1 ? <span className="fws-badge">×{it.count}</span> : null}
-                  {refTitles.length > 0 && (
-                    <div className="fws-ref-stack" title={`参考资源：${refTitles.join('、')}`}>
-                      {visibleRefs.map((refTitle, rIdx) => {
-                        const refNode = resolveRefNode(refTitle)
-                        const primary = refNode ? getPrimaryTake(refNode) : undefined
-                        const canPreview = Boolean(refNode && onOpenNode)
-                        return (
+                {priceChanged && (
+                  <p className="fws-apv-hint">
+                    {it.mediaType === 'VIDEO'
+                      ? '已按新参数重算：视频按「清晰度 × 时长」计价，与模型无关'
+                      : !model.toLowerCase().startsWith('qwen')
+                        ? '已按新参数重算：该模型按固定价计费，清晰度档位可能不生效'
+                        : '已按新参数重算积分'}
+                  </p>
+                )}
+
+                <div className={`fws-apv-panel ${open ? 'is-open' : ''}`}>
+                  <div className="fws-apv-panel-inner">
+                    <div className="fws-apv-field is-full">
+                      <div className="fws-apv-field-head">
+                        <span className="fws-apv-label">描述（提示词）</span>
+                        <span className="fws-apv-field-tools">
                           <button
-                            key={`${refTitle}-${rIdx}`}
                             type="button"
-                            className={`fws-ref-stack-item ${canPreview ? 'is-clickable' : ''}`}
-                            disabled={!canPreview}
-                            title={canPreview ? `点击预览：${refTitle}` : refTitle}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              if (refNode && onOpenNode) onOpenNode(refNode.id)
-                            }}
+                            className="fws-apv-mini"
+                            onClick={() => copyPrompt(it.itemId, promptValue)}
                           >
-                            {primary?.kind === 'IMAGE' && primary.url ? (
-                              <img src={primary.url} alt={refTitle} loading="lazy" />
-                            ) : primary?.kind === 'VIDEO' && primary.url ? (
-                              <video src={primary.url} muted preload="metadata" />
-                            ) : refNode?.nodeType === 'GROUP' ? (
-                              <Folder size={11} style={{ color: 'var(--warning, #f59e0b)' }} />
-                            ) : refNode?.nodeType === 'SEQUENCE' ? (
-                              <ListOrdered size={11} style={{ color: 'var(--ws-accent)' }} />
-                            ) : refNode?.nodeType === 'DOCUMENT' ? (
-                              <FileText size={11} />
-                            ) : refNode?.nodeType === 'SCENE_3D' ? (
-                              <Box size={11} style={{ color: '#a855f7' }} />
-                            ) : refNode?.nodeType === 'EDIT' ? (
-                              <Film size={11} style={{ color: 'var(--ws-accent)' }} />
-                            ) : refNode?.mediaKind === 'AUDIO' || refNode?.mediaKind === 'MUSIC' ? (
-                              <Music size={11} style={{ color: 'var(--ws-accent)' }} />
-                            ) : refNode?.mediaKind === 'VIDEO' ? (
-                              <Video size={11} />
-                            ) : (
-                              <ImageIcon size={11} />
-                            )}
+                            {copiedId === it.itemId ? '已复制' : '复制'}
                           </button>
-                        )
-                      })}
-                      {extraRefCount > 0 && (
-                        <span className="fws-ref-stack-item is-more">+{extraRefCount}</span>
+                          {dirty && (
+                            <button type="button" className="fws-apv-mini" onClick={() => resetDraft(it.itemId)}>
+                              恢复默认
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                      {isPending ? (
+                        <textarea
+                          className="fws-apv-textarea"
+                          rows={4}
+                          value={promptValue}
+                          onChange={(e) => patchDraft(it.itemId, { prompt: e.target.value })}
+                          placeholder="补充或修改这条生成的描述…"
+                        />
+                      ) : (
+                        <div className="fws-apv-prompt-full">{promptValue}</div>
                       )}
                     </div>
-                  )}
+                  </div>
                 </div>
+
               </div>
             )
           })}
@@ -624,20 +940,72 @@ export function ApprovalCard({
       )}
 
       {isPending && (
-        <div className="fws-agent-card-foot">
-          <button className="fws-btn is-sm is-ghost" disabled={submitting} onClick={onReject}>
-            暂不生成
-          </button>
-          <button
-            className="fws-btn is-sm is-cta"
-            disabled={submitting || selectedIds.length === 0}
-            onClick={() => onApprove(selectedIds, modelOverrides)}
-          >
-            {submitting ? <Loader2 size={12} className="fws-spin" /> : <Play size={11.5} />}
-            批准执行 ({selectedIds.length})
-          </button>
+        <div className="fws-apv-foot">
+          {confirmOpen && (
+            <div className="fws-apv-pop" role="dialog" aria-label="确认批准">
+              <p className="fws-apv-pop-text">
+                将扣除 <strong>{apvFmt(selectedCredits)}</strong> 积分并立即开始生成，生成后不可撤销。
+              </p>
+              <div className="fws-apv-pop-actions">
+                <button type="button" className="fws-btn is-sm is-ghost" onClick={() => setConfirmOpen(false)}>
+                  再看看
+                </button>
+                <button type="button" className="fws-btn is-sm is-cta" disabled={submitting} onClick={submitApprove}>
+                  确认批准
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="fws-apv-foot-row">
+            <input
+              className="fws-apv-note"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="有什么要求直接写在这里，会随本次审批一起告诉 Agent"
+              aria-label="补充说明"
+            />
+            <span className="fws-apv-foot-actions">
+              <button
+                type="button"
+                className="fws-apv-link"
+                onClick={() => setAllSelected(true)}
+                disabled={allSelected}
+              >
+                全选
+              </button>
+              <button
+                type="button"
+                className="fws-apv-link"
+                onClick={() => setAllSelected(false)}
+                disabled={selectedIds.length === 0}
+              >
+                清空
+              </button>
+              <button
+                type="button"
+                className={`fws-btn is-sm ${selectedIds.length === 0 ? 'is-ghost' : 'is-cta'}`}
+                disabled={submitting || (selectedIds.length > 0 && blankPromptCount > 0)}
+                onClick={handlePrimaryClick}
+                title={selectedIds.length > 0 && blankPromptCount > 0 ? '请先补全空的描述' : undefined}
+              >
+                {submitting ? (
+                  <Loader2 size={12} className="fws-spin" />
+                ) : selectedIds.length === 0 ? null : (
+                  <Play size={11.5} />
+                )}
+                {selectedIds.length === 0
+                  ? '暂不生成'
+                  : `批准执行 ${selectedIds.length} 项 · ${apvFmt(selectedCredits)} 积分`}
+              </button>
+            </span>
+          </div>
+          {blankPromptCount > 0 && (
+            <span className="fws-apv-warn">{blankPromptCount} 条描述为空，请先补全</span>
+          )}
         </div>
       )}
+
     </div>
   )
 }
@@ -724,12 +1092,16 @@ export function ReviewReadyCard({
   submitting,
   onOpenNode,
   onContinue,
+  onRequestComposer,
+  composerShown,
 }: {
   card: ReviewReadyCardData
   actualCredits?: number
   submitting: boolean
   onOpenNode: (nodeId: number) => void
   onContinue: (feedback?: string) => void
+  onRequestComposer?: () => void
+  composerShown?: boolean
 }) {
   const [feedback, setFeedback] = useState('')
   const isConfirmed = card.status === 'CONFIRMED'
@@ -738,15 +1110,21 @@ export function ReviewReadyCard({
     <div className={`fws-agent-card ${isConfirmed ? 'is-settled' : ''}`}>
       <div className="fws-agent-card-head">
         <span className="fws-agent-card-title">阶段成果验收</span>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          {typeof actualCredits === 'number' && actualCredits > 0 && (
-            <span className="fws-badge is-credit">
-              <Coins size={11} /> 消耗 {actualCredits} 积分
-            </span>
+        <span className="fws-apv-summary">
+          {!isConfirmed && onRequestComposer && (
+            <button type="button" className="fws-apv-link" onClick={onRequestComposer}>
+              {composerShown ? '收起输入' : '补充说明'}
+            </button>
           )}
-          <span className="fws-badge is-seq">
-            成功 {card.succeeded}/{card.total}
-          </span>
+          <span className="fws-apv-sum-item">成功 {card.succeeded}/{card.total}</span>
+          {typeof actualCredits === 'number' && actualCredits > 0 && (
+            <>
+              <span className="fws-apv-sum-sep" aria-hidden="true">·</span>
+              <span className="fws-apv-sum-item">
+                消耗 <strong className="fws-apv-total">{apvFmt(actualCredits)}</strong> 积分
+              </span>
+            </>
+          )}
         </span>
       </div>
 

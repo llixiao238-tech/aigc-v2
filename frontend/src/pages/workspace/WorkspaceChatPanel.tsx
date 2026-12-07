@@ -51,6 +51,7 @@ import {
   type AgentRunDTO,
   type AgentSessionDTO,
   type AgentUiCard,
+  type ApprovalItemOverride,
   type AvailableModelItem,
   type PlanStep,
   type QuickSkillItem,
@@ -253,6 +254,30 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
 
   // 输入区与双弹窗状态
   const [input, setInput] = useState('')
+  // 待用户交互的卡片（审批 / 提问 / 验收）出现时直接隐藏输入区，把注意力让给当前决策；
+  // 卡片上的「补充说明」可以临时把输入区叫回来，处理完后自动恢复显示
+  const [composerForceShown, setComposerForceShown] = useState(false)
+  const pendingInteractiveCount = useMemo(() => {
+    let n = 0
+    messages.forEach((m) => {
+      const c = safeJsonParse<AgentUiCard>(m.uiCardJson)
+      if (!c) return
+      if ((c.cardType === 'approval' || c.cardType === 'ask_user' || c.cardType === 'review_ready') && c.status === 'PENDING') {
+        n += 1
+      }
+    })
+    return n
+  }, [messages])
+  const runWaitingUser =
+    activeRun?.status === 'WAITING_APPROVAL' ||
+    activeRun?.status === 'WAITING_USER_INPUT' ||
+    activeRun?.status === 'AWAITING_REVIEW'
+  const pendingInteraction = pendingInteractiveCount > 0 || runWaitingUser
+  const composerVisible = !pendingInteraction || composerForceShown
+  useEffect(() => {
+    setComposerForceShown(false)
+  }, [pendingInteraction])
+  const toggleComposer = useCallback(() => setComposerForceShown((v) => !v), [])
   const [sending, setSending] = useState(false)
   const [cardBusy, setCardBusy] = useState(false)
   const [permMode, setPermMode] = useState<AgentPermissionMode>('ASK_BEFORE_GEN')
@@ -565,6 +590,11 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [projectId, loadWorkspace])
+
+  // 进入项目时预览默认关闭（切换项目也不沿用上一项目的展开状态）
+  useEffect(() => {
+    setPreviewFolded(true)
+  }, [projectId])
 
   // 当用户在工作台或对话卡片点击图片/视频触发预览：跨会话直接更新顶舱预览区并展开，不切换当前会话
   useEffect(() => {
@@ -1425,7 +1455,8 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
     runId: number,
     approved: boolean,
     selectedItemIds?: string[],
-    modelOverrides?: Record<string, string>,
+    itemOverrides?: Record<string, ApprovalItemOverride>,
+    reason?: string,
   ) => {
     if (!projectId || cardBusy) return
     if (approved) {
@@ -1437,7 +1468,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
     try {
       await api(`/api/workshop/projects/${projectId}/agent/runs/${runId}/approve`, {
         method: 'POST',
-        body: JSON.stringify({ approved, selectedItemIds, modelOverrides }),
+        body: JSON.stringify({ approved, selectedItemIds, itemOverrides, reason }),
       })
     } catch (err: any) {
       setRunError(err?.message || '审批提交失败')
@@ -1473,6 +1504,8 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
           card={card}
           submitting={cardBusy}
           onSubmit={(ans) => void handleSubmitAnswers(targetRunId, ans)}
+          onRequestComposer={toggleComposer}
+          composerShown={composerVisible}
         />
       )
     }
@@ -1485,8 +1518,8 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
           nodes={nodes}
           submitting={cardBusy}
           onOpenNode={(nid) => openPreview(nid)}
-          onApprove={(ids, overrides) => void handleSubmitApproval(targetRunId, true, ids, overrides)}
-          onReject={() => void handleSubmitApproval(targetRunId, false)}
+          onApprove={(ids, overrides, note) => void handleSubmitApproval(targetRunId, true, ids, overrides, note)}
+          onReject={(reason) => void handleSubmitApproval(targetRunId, false, undefined, undefined, reason)}
         />
       )
     }
@@ -1533,6 +1566,8 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
           submitting={cardBusy}
           onOpenNode={(nid) => openPreview(nid)}
           onContinue={(fb) => void handleContinueReview(targetRunId, fb)}
+          onRequestComposer={toggleComposer}
+          composerShown={composerVisible}
         />
       )
     }
@@ -1544,6 +1579,39 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
     ? { width: `calc(${(canvasChatRatio * 100).toFixed(2)}% - 14px)`, minWidth: CHAT_MIN_WIDTH }
     : { width: `calc(${(chatRatio * 100).toFixed(2)}% + 3px)`, minWidth: CHAT_MIN_WIDTH }
 
+  // IP 形象生命周期：驱动顶部最左侧形象的状态动画
+  const mascotLifecycle: MascotLifecycle =
+    runError || activeRun?.status === 'FAILED'
+      ? 'error'
+      : activeRun?.status === 'WAITING_APPROVAL' ||
+          activeRun?.status === 'WAITING_USER_INPUT' ||
+          activeRun?.status === 'AWAITING_REVIEW'
+        ? 'waiting'
+        : activeRun?.status === 'WAITING_JOBS' ||
+            (isRunning &&
+              (streamTools.some((t) => t.status === 'running') ||
+                planSteps.some((s) => s.status === 'in_progress')))
+          ? 'working'
+          : sending || isRunning
+            ? 'thinking'
+            : doneFlash
+              ? 'done'
+              : 'idle'
+
+  // 预览区是否有可视资源（顶部形象与预览浮层共用）
+  const isVisualPreviewNode = (n?: (typeof nodes)[number], takeId?: string) => {
+    if (!n) return false
+    const tk = takeId ? n.takes.find((t) => t.id === takeId) : getPrimaryTake(n)
+    if (tk?.kind === 'IMAGE' || tk?.kind === 'VIDEO') return true
+    return (
+      n.nodeType === 'ASSET' &&
+      (n.mediaKind === 'IMAGE' || n.mediaKind === 'VIDEO' || n.mediaKind === 'MIXED')
+    )
+  }
+  const hasVisualPreview = Boolean(
+    ephemeralPreview && isVisualPreviewNode(nodes.find((n) => n.id === ephemeralPreview.nodeId), ephemeralPreview.takeId),
+  )
+
   const chatAside = (
     <aside
       className={`fws-island fws-chat ${floating ? 'is-floating' : ''} ${isDraggingSplit ? 'is-dragging-split' : ''}`}
@@ -1551,6 +1619,28 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
     >
         {/* 持久化多会话 Tab 顶栏 */}
         <div className="fws-chat-head">
+          <button
+            type="button"
+            className={`fws-chat-mascot-btn ${!previewFolded ? 'is-open' : ''}`}
+            onClick={() => setPreviewFolded((v) => !v)}
+            title={previewFolded ? '点击展开预览区' : '点击收起预览区'}
+            aria-expanded={!previewFolded}
+          >
+            <DirectorClapperMascot
+              lifecycle={mascotLifecycle}
+              isTyping={inputFocused || input.trim().length > 0}
+              typeBeatSeq={typeBeatSeq}
+              triggerPulseSeq={triggerPulseSeq}
+              inspectPulseSeq={inspectPulseSeq}
+              sendPulseSeq={sendPulseSeq}
+              confirmPulseSeq={confirmPulseSeq}
+              rejectPulseSeq={rejectPulseSeq}
+              compareMode={compareMode}
+              panelRatio={effectiveChatRatio}
+              hasPreview={hasVisualPreview && !previewFolded}
+              size={28}
+            />
+          </button>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, overflowX: 'auto', flex: 1 }}>
             {sessions.map((s) => (
               <div
@@ -1635,8 +1725,12 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
           }
 
           return (
-            <div ref={capsuleRef} className={`fws-agent-capsule ${!previewFolded ? 'is-expanded' : ''}`}>
-              {/* 统一全舱背景层：翡翠绿色丝绸纹理或用户自定义背景图片，贯通 Agent 顶条 + 任务计划 + 预览区 */}
+            <div ref={capsuleRef} className={`fws-chat-preview-anchor ${!previewFolded ? 'is-open' : ''}`}>
+
+
+              {/* 融合弹性预览区（跨会话自由预览，无资源时也支持展开空态引导） */}
+              <div className={`fws-capsule-reveal ${!previewFolded ? 'is-open' : ''}`}>
+              {/* 预览浮层背景：沿用 IP 形象条的流光层（翡翠丝绸纹理或用户自定义背景图） */}
               <div className="fws-capsule-bg-layer" aria-hidden="true">
                 {agentBg.type === 'image' ? (
                   <>
@@ -1652,105 +1746,18 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
                   />
                 )}
               </div>
-
-              {/* 顶条：整条点击可展开/收起预览区，未放入资源时显示「在这里预览资源」 */}
-              {(() => {
-                const mascotLifecycle: MascotLifecycle =
-                  runError || activeRun?.status === 'FAILED'
-                    ? 'error'
-                    : activeRun?.status === 'WAITING_APPROVAL' ||
-                        activeRun?.status === 'WAITING_USER_INPUT' ||
-                        activeRun?.status === 'AWAITING_REVIEW'
-                      ? 'waiting'
-                      : activeRun?.status === 'WAITING_JOBS' ||
-                          (isRunning &&
-                            (streamTools.some((t) => t.status === 'running') ||
-                              planSteps.some((s) => s.status === 'in_progress')))
-                        ? 'working'
-                        : sending || isRunning
-                          ? 'thinking'
-                          : doneFlash
-                            ? 'done'
-                            : 'idle'
-
-                const donePlanCount = planSteps.filter((s) => s.status === 'done').length
-                const statusCaption =
-                  mascotLifecycle === 'working'
-                    ? planSteps.length > 0
-                      ? `拍摄中 ${donePlanCount}/${planSteps.length}`
-                      : '执行中…'
-                    : mascotLifecycle === 'thinking'
-                      ? '构思中…'
-                      : mascotLifecycle === 'waiting'
-                        ? '等你确认'
-                        : mascotLifecycle === 'done'
-                          ? '已完成'
-                          : mascotLifecycle === 'error'
-                            ? '遇到问题'
-                            : null
-
-                return (
-                  <div
-                    className="fws-capsule-head is-toggleable"
-                    onClick={() => setPreviewFolded((v) => !v)}
-                    title={previewFolded ? '点击展开预览区' : '点击收起预览区'}
-                  >
-                    <div className="fws-capsule-head-inner">
-                      <div className="fws-chat-aura-content" style={{ minWidth: 0, flex: 1 }}>
-                        <div className="fws-capsule-brand-row">
-                          <DirectorClapperMascot
-                            lifecycle={mascotLifecycle}
-                            isTyping={inputFocused || input.trim().length > 0}
-                            typeBeatSeq={typeBeatSeq}
-                            triggerPulseSeq={triggerPulseSeq}
-                            inspectPulseSeq={inspectPulseSeq}
-                            sendPulseSeq={sendPulseSeq}
-                            confirmPulseSeq={confirmPulseSeq}
-                            rejectPulseSeq={rejectPulseSeq}
-                            compareMode={compareMode}
-                            panelRatio={effectiveChatRatio}
-                            hasPreview={hasPreview && !previewFolded}
-                            size={36}
-                          />
-                          {statusCaption && (
-                            <span className={`fws-mascot-status is-${mascotLifecycle} fws-mono`}>
-                              {statusCaption}
-                            </span>
-                          )}
-                          {hasPreview && activeSlotNode ? (
-                            <span
-                              className="fws-capsule-focus-label"
-                              title={`点击展开/收起 · ${activeSlotNode.title}`}
-                            >
-                              {statusCaption ? '· ' : ''}
-                              {compareMode ? `[${activeSlotIdx === 1 && compareSlotB ? 'B' : 'A'}] ` : ''}
-                              {activeSlotNode.title}
-                            </span>
-                          ) : (
-                            !statusCaption && <span className="fws-capsule-idle-hint">在这里预览资源</span>
-                          )}
-                        </div>
-                      </div>
-
-                      {hasPreview && (
-                        <div className="fws-capsule-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            className={`fws-capsule-icon-btn ${compareMode ? 'is-active' : ''}`}
-                            onClick={toggleCompareMode}
-                            title={compareMode ? '退出对比模式' : '开启双资源对比'}
-                          >
-                            <Columns2 size={13} />
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                {hasPreview && (
+                  <div className="fws-capsule-actions is-overlay" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className={`fws-capsule-icon-btn ${compareMode ? 'is-active' : ''}`}
+                      onClick={toggleCompareMode}
+                      title={compareMode ? '退出对比模式' : '开启双资源对比'}
+                    >
+                      <Columns2 size={13} />
+                    </button>
                   </div>
-                )
-              })()}
-
-              {/* 融合弹性预览区（跨会话自由预览，无资源时也支持展开空态引导） */}
-              <div className={`fws-capsule-reveal ${!previewFolded ? 'is-open' : ''}`}>
+                )}
                 <div className="fws-capsule-reveal-inner">
                   {hasPreview && ephemeralPreview ? (
                     <div className={`fws-capsule-preview ${!compareMode ? 'is-single-bleed' : ''}`}>
@@ -2742,6 +2749,8 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
             </>
           )}
 
+        <div className={`fws-composer-fold ${composerVisible ? '' : 'is-hidden'}`} aria-hidden={!composerVisible}>
+          <div className="fws-composer-fold-inner">
           <div className="fws-chat-composer-card">
             {/* 已挂载技能 & @引用胶囊区 */}
             {(pinnedSkills.length > 0 || chatRefs.length > 0) && (
@@ -2984,6 +2993,8 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
               </div>
             </div>
           </div>
+          </div>
+        </div>
         </div>
       </aside>
   )

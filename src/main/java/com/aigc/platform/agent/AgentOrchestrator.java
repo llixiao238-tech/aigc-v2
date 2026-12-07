@@ -300,7 +300,8 @@ public class AgentOrchestrator {
                                    boolean approved,
                                    List<String> selectedItemIds,
                                    Map<String, String> modelOverrides,
-                                   String rejectReason) {
+                                   Map<String, Map<String, Object>> itemOverrides,
+                                   String note) {
         AgentRun r = requireRun(projectId, runId);
         if (r.getStatus() != AgentRun.Status.WAITING_APPROVAL) {
             throw new BusinessException("INVALID_STATE", "当前任务不在等待审批状态");
@@ -330,7 +331,7 @@ public class AgentOrchestrator {
                         .toolName(toolName)
                         .contentText(toJson(Map.of(
                                 "approved", false,
-                                "reason", rejectReason != null && !rejectReason.isBlank() ? rejectReason : "用户取消了本次生成，请询问是否需要修改参数或跳过"
+                                "reason", note != null && !note.isBlank() ? note : "用户取消了本次生成，请询问是否需要修改参数或跳过"
                         )))
                         .build());
                 r.setStatus(AgentRun.Status.RUNNING);
@@ -362,14 +363,23 @@ public class AgentOrchestrator {
             throw new BusinessException("EMPTY_SELECTION", "请至少勾选 1 个生成任务");
         }
 
+        // 应用用户在审批卡里改过的提示词/画幅/清晰度/时长/数量，并按最终参数重新计价
+        int finalTotalCredits = toolRegistry.applyItemOverridesAndReprice(chosen, itemOverrides);
+
         // 投递异步任务（在事务外调用，内部自带短事务）
         Map<String, Object> batchCard = toolRegistry.dispatchGenerationBatch(session, r, toolCallId, toolName, chosen);
+        // 用户在审批卡底部写的补充说明：随批次挂起上下文保存，整批完成时一并回传给 Agent
+        if (note != null && !note.isBlank()) {
+            batchCard.put("userNote", note.trim());
+        }
 
         AgentRun updated = sqliteBusyRetry.execute("agent.approve-dispatch", () -> transactionTemplate.execute(st -> {
             if (cardMsgId != null) {
                 messageRepository.findById(cardMsgId).ifPresent(m -> {
                     Map<String, Object> card = parseMap(m.getUiCardJson());
                     card.put("status", "APPROVED");
+                    card.put("items", chosen);
+                    card.put("totalCredits", finalTotalCredits);
                     m.setUiCardJson(toJson(card));
                     messageRepository.save(m);
                     sseHub.emit(r.getSessionId(), "card_updated", Map.of("messageId", m.getId(), "uiCard", card));
@@ -540,6 +550,10 @@ public class AgentOrchestrator {
                 summary.put("succeeded", finalCompleted);
                 summary.put("failed", finalFailed);
                 summary.put("results", jobs);
+                Object userNote = batch.get("userNote");
+                if (userNote instanceof String s && !s.isBlank()) {
+                    summary.put("user_note", s.trim());
+                }
 
                 messageRepository.save(AgentMessage.builder()
                         .sessionId(run.getSessionId())

@@ -40,6 +40,29 @@ import {
   type LayoutRect,
 } from './canvasLayout'
 
+/** 画布视口默认值（首次进入且没有历史视口时使用） */
+const DEFAULT_CANVAS_VP = { x: 320, y: 40, k: 0.78 }
+const CANVAS_VP_STORAGE_PREFIX = 'fws_canvas_viewport_'
+
+/** 读取上次离开画布时的视口（按项目区分，会话级存储） */
+function loadPersistedViewport(projectId: number | null) {
+  try {
+    const raw = sessionStorage.getItem(`${CANVAS_VP_STORAGE_PREFIX}${projectId ?? 'default'}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { x?: number; y?: number; k?: number }
+    if (
+      typeof parsed.x === 'number' && Number.isFinite(parsed.x) &&
+      typeof parsed.y === 'number' && Number.isFinite(parsed.y) &&
+      typeof parsed.k === 'number' && Number.isFinite(parsed.k) && parsed.k > 0
+    ) {
+      return { x: parsed.x, y: parsed.y, k: parsed.k }
+    }
+  } catch {
+    // 忽略存储不可用或数据损坏
+  }
+  return null
+}
+
 interface DragDropFeedback {
   action: 'stay' | 'move_in' | 'move_out'
   targetParentId: number | null
@@ -60,6 +83,7 @@ interface ContainerMenuState {
  */
 export default function PureCanvasView({ active = true }: { active?: boolean }) {
   const {
+    projectId,
     nodes,
     scopeTab,
     pinnedTabs,
@@ -96,7 +120,10 @@ export default function PureCanvasView({ active = true }: { active?: boolean }) 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadTargetParentRef = useRef<number | null>(null)
 
-  const [vp, setVp] = useState({ x: 320, y: 40, k: 0.78 })
+  // 重新挂载（标签页切换/组件卸载重挂）时恢复上次视口，避免视图跳回默认大小
+  const [restoredViewport] = useState(() => loadPersistedViewport(projectId))
+  const [vpStorageKey] = useState(() => `${CANVAS_VP_STORAGE_PREFIX}${projectId ?? 'default'}`)
+  const [vp, setVp] = useState(restoredViewport ?? DEFAULT_CANVAS_VP)
   const [spaceDown, setSpaceDown] = useState(false)
   const [panning, setPanning] = useState(false)
   const [arrangeMenu, setArrangeMenu] = useState<{ x: number; y: number; topY: number } | null>(null)
@@ -113,8 +140,17 @@ export default function PureCanvasView({ active = true }: { active?: boolean }) 
   const [descDraft, setDescDraft] = useState('')
   const [pendingFitSeq, setPendingFitSeq] = useState(0)
 
-  const hasAutoFittedRef = useRef(false)
+  const hasAutoFittedRef = useRef(restoredViewport !== null)
   const lastScopeTabRef = useRef(scopeTab)
+
+  // 持续记录视口；有历史视口时跳过首次自动适配，保持用户离开时的缩放与位置
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(vpStorageKey, JSON.stringify(vp))
+    } catch {
+      // 忽略存储不可用
+    }
+  }, [vp, vpStorageKey])
 
   const depthMap = useMemo(() => computeNodeDepthMap(nodes), [nodes])
 
