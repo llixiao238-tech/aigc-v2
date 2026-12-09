@@ -1,0 +1,2927 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AIGC Studio v4 — 自由分组可复用工具台 × 配方快照 × Agent 语义联动</title>
+<style>
+/* ============================================================================
+   AIGC Studio v4 — Warm Paper + Flat Matte Unified Modality System
+   暖纸白 #F7F7F5 · 纯净白 #FFFFFF · 暖石浅灰 #F3F3F1 · 炭黑操作 #181818
+   统一模态域色：
+   文件夹/自由组 橘黄 #F59E0B · 文档 棕色 #8B5E3C
+   图像 晴空蓝 #3A82F6 · 视频 薄荷青 #4BB8A9 · 音频 嫩草绿 #4BC068
+   剪辑 莓果粉 #EB4D98 · 3D 电光紫 #7C5CFF · 信息/管理操作 炭黑 #181818
+   ============================================================================ */
+:root {
+  --bg-page: #f7f7f5;
+  --bg-surface: #ffffff;
+  --bg-well: #f3f3f1;
+  --bg-well-hover: #eaeae6;
+  --bg-canvas: #f8f8f6;
+
+  --ink-1: #1a1a1a;
+  --ink-2: #666662;
+  --ink-3: #969690;
+
+  --bd-subtle: rgba(26, 26, 24, 0.075);
+  --bd-default: rgba(26, 26, 24, 0.115);
+  --bd-strong: rgba(26, 26, 24, 0.21);
+
+  --sh-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --sh-sm: 0 2px 8px rgba(0, 0, 0, 0.045), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --sh-float: 0 10px 30px rgba(0, 0, 0, 0.085), 0 2px 6px rgba(0, 0, 0, 0.04);
+
+  --cta-bg: #181818;
+  --cta-hover: #2d2d2b;
+  --cta-fg: #ffffff;
+
+  --c-mint: #4bb8a9;    --c-mint-soft: #ecf8f6;    /* 视频域 */
+  --c-blue: #3a82f6;    --c-blue-soft: #eef4ff;    /* 图像域 */
+  --c-violet: #7c5cff;  --c-violet-soft: #f2efff;  /* 3D 域 */
+  --c-pink: #eb4d98;    --c-pink-soft: #fdf0f6;    /* 剪辑域 */
+  --c-green: #4bc068;   --c-green-soft: #eef9f1;   /* 音频域 */
+  --c-brown: #8b5e3c;   --c-brown-soft: #f5efe9;   /* 文档域：棕色 */
+  --c-folder: #f59e0b;  --c-folder-soft: #fef6e6;  /* 文件夹/自由组：橘黄色 */
+  --c-red: #e5484d;     --c-red-soft: #feefef;
+
+  --r-xl: 18px;
+  --r-lg: 14px;
+  --r-md: 11px;
+  --r-sm: 8px;
+
+  --font-sans: 'Inter', 'PingFang SC', 'HarmonyOS Sans SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --spring-morph: cubic-bezier(0.22, 1.08, 0.36, 1);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: var(--bg-page); color: var(--ink-1);
+  font-family: var(--font-sans); font-size: 13px; line-height: 1.48;
+  -webkit-font-smoothing: antialiased; user-select: none;
+}
+button, input, textarea, select {
+  font-family: inherit; color: inherit; background: none; border: none;
+}
+button { cursor: pointer; }
+:focus:not(:focus-visible) { outline-style: none; }
+:focus-visible { outline: 2px solid var(--ink-1); outline-offset: 2px; }
+.tabular { font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
+
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(26,26,24,0.14); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(26,26,24,0.24); }
+
+/* ============================================================================
+   1. 顶栏 Studio Header (52px)
+   ============================================================================ */
+.app-root {
+  display: flex; flex-direction: column;
+  width: 100vw; height: 100vh; overflow: hidden;
+  background: var(--bg-page);
+}
+
+.studio-header {
+  height: 52px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 16px; gap: 12px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--bd-subtle);
+  z-index: 80;
+}
+.hdr-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.hdr-right { display: flex; align-items: center; gap: 7px; }
+
+.brand-lockup { display: inline-flex; align-items: center; gap: 8px; }
+.brand-name { font-size: 15px; font-weight: 700; letter-spacing: -0.025em; }
+
+.mode-switcher {
+  position: relative; display: inline-flex; align-items: center;
+  padding: 3px; border-radius: 12px; background: var(--bg-well);
+}
+.mode-thumb {
+  position: absolute; top: 3px; bottom: 3px; left: 3px;
+  width: calc(50% - 3px); border-radius: 9px;
+  background: var(--bg-surface); box-shadow: var(--sh-xs);
+  transition: transform 300ms var(--spring-morph);
+  pointer-events: none;
+}
+.mode-switcher[data-mode="workflow"] .mode-thumb { transform: translateX(100%); }
+.mode-btn {
+  position: relative; z-index: 1;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 28px; min-width: 106px; padding: 0 12px; border-radius: 9px;
+  font-size: 12.5px; font-weight: 500; color: var(--ink-2);
+  transition: color 140ms;
+}
+.mode-btn.is-active { color: var(--ink-1); font-weight: 600; }
+.mode-kbd {
+  font-size: 10px; font-family: var(--font-mono);
+  padding: 1px 5px; border-radius: 5px;
+  background: var(--bg-well); color: var(--ink-3);
+}
+
+.pill-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 31px; padding: 0 11px; border-radius: 99px;
+  font-size: 12px; font-weight: 500; color: var(--ink-1);
+  background: var(--bg-surface); border: 1px solid var(--bd-default);
+  transition: background-color 130ms, border-color 130ms, transform 120ms;
+}
+.pill-btn:hover { background: var(--bg-well); border-color: var(--bd-strong); }
+.pill-btn:active { transform: scale(0.97); }
+.pill-btn.is-soft { background: var(--bg-well); border-color: transparent; }
+.pill-btn.is-soft:hover { background: var(--bg-well-hover); }
+
+.dark-cta {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 14px; border-radius: 99px;
+  font-size: 12px; font-weight: 600;
+  background: var(--cta-bg); color: var(--cta-fg);
+  transition: background-color 130ms, transform 120ms;
+}
+.dark-cta:hover { background: var(--cta-hover); }
+.dark-cta:active { transform: scale(0.97); }
+.dark-cta:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.credit-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 31px; padding: 0 11px; border-radius: 99px;
+  background: var(--bg-well); color: var(--ink-1);
+  font-size: 12px; font-weight: 700;
+}
+
+/* ============================================================================
+   2. 主舞台容器
+   ============================================================================ */
+.stage-viewport {
+  position: relative; flex: 1; overflow: hidden;
+  background: var(--bg-page);
+}
+
+/* ============================================================================
+   3. 态 A：左侧资源管理区（成果保险箱 · 自带配方快照 · 仅右键二级工具箱）
+   ============================================================================ */
+.resource-panel {
+  position: absolute; top: 12px; bottom: 12px; left: 12px;
+  width: calc(46% - 16px);
+  background: var(--bg-surface);
+  border: 1px solid var(--bd-subtle);
+  border-radius: var(--r-xl);
+  box-shadow: var(--sh-sm);
+  display: flex; flex-direction: column; overflow: hidden;
+  z-index: 40;
+  transform-origin: left center;
+  transition: opacity 280ms var(--ease-out-expo), transform 360ms var(--spring-morph);
+}
+.stage-viewport[data-mode="workflow"] .resource-panel {
+  opacity: 0; transform: translateX(-28px) scale(0.96); pointer-events: none;
+}
+.resource-panel.is-dragover { border: 2px dashed var(--ink-1); background: var(--bg-well); }
+
+.panel-head {
+  height: 48px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 14px; border-bottom: 1px solid var(--bd-subtle);
+}
+.panel-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.panel-title { font-size: 13.5px; font-weight: 700; }
+.count-pill {
+  font-size: 11px; font-family: var(--font-mono); font-weight: 600;
+  padding: 1px 7px; border-radius: 99px;
+  background: var(--bg-well); color: var(--ink-1);
+}
+
+.subview-switch {
+  display: inline-flex; padding: 2px; border-radius: 9px; background: var(--bg-well);
+}
+.subview-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 24px; padding: 0 9px; border-radius: 7px;
+  font-size: 11.5px; font-weight: 500; color: var(--ink-2);
+  transition: background-color 130ms, color 130ms;
+}
+.subview-btn.is-on { background: var(--bg-surface); color: var(--ink-1); font-weight: 600; box-shadow: var(--sh-xs); }
+
+.res-filter-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 14px; border-bottom: 1px solid var(--bd-subtle);
+}
+.search-input-wrap {
+  flex: 1; display: flex; align-items: center; gap: 7px;
+  height: 30px; padding: 0 10px; border-radius: 99px;
+  background: var(--bg-well); color: var(--ink-2);
+}
+.search-input-wrap input { width: 100%; font-size: 12px; color: var(--ink-1); }
+.search-input-wrap input::placeholder { color: var(--ink-3); }
+
+.bulk-bar {
+  display: none; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 14px; background: var(--bg-well); border-bottom: 1px solid var(--bd-default);
+  font-size: 12px; color: var(--ink-1); font-weight: 600;
+}
+.bulk-bar.is-show { display: flex; }
+
+.res-scroll { flex: 1; overflow-y: auto; padding: 10px 12px 24px; }
+.res-section { margin-bottom: 14px; }
+.sec-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 5px 8px 6px; font-size: 12px; font-weight: 700; color: var(--ink-1);
+}
+.sec-head-left { display: flex; align-items: center; gap: 7px; }
+.sec-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+.res-list { display: flex; flex-direction: column; gap: 2px; }
+.res-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; border-radius: 11px;
+  cursor: pointer; transition: background-color 120ms;
+}
+.res-row:hover { background: var(--bg-well); }
+.res-row.is-selected { background: var(--bg-well); box-shadow: inset 0 0 0 1px var(--bd-strong); }
+.res-row.is-checked { background: var(--bg-well-hover); }
+.res-row.is-flash { animation: softFlash 900ms var(--ease-out-expo); }
+@keyframes softFlash { 0% { background: var(--c-folder-soft); } 100% { background: var(--bg-well); } }
+
+.row-check {
+  width: 15px; height: 15px; border-radius: 5px; flex-shrink: 0;
+  border: 1.5px solid var(--bd-strong); display: grid; place-items: center;
+  background: var(--bg-surface); color: var(--cta-fg); font-size: 10px;
+  opacity: 0; transition: opacity 120ms, background-color 120ms, border-color 120ms;
+}
+.res-row:hover .row-check, .res-row.is-checked .row-check, .has-bulk .row-check { opacity: 1; }
+.res-row.is-checked .row-check { background: var(--cta-bg); border-color: var(--cta-bg); }
+
+.row-thumb {
+  width: 40px; height: 30px; border-radius: 7px; flex-shrink: 0;
+  display: grid; place-items: center; overflow: hidden;
+  background: var(--bg-well); color: var(--ink-1); font-size: 11px; font-weight: 700;
+}
+.row-info { flex: 1; min-width: 0; }
+.row-title {
+  font-size: 13px; font-weight: 500; color: var(--ink-1);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.row-meta { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 11px; color: var(--ink-3); }
+.recipe-pill {
+  font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 99px;
+  background: var(--bg-well); color: var(--ink-2); flex-shrink: 0;
+}
+.row-hint { font-size: 10.5px; color: var(--ink-3); opacity: 0; transition: opacity 120ms; flex-shrink: 0; }
+.res-row:hover .row-hint { opacity: 1; }
+
+.kind-tag { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 99px; }
+.kind-tag.is-doc   { background: var(--c-brown-soft); color: var(--c-brown); }
+.kind-tag.is-image { background: var(--c-blue-soft);  color: var(--c-blue); }
+.kind-tag.is-video { background: var(--c-mint-soft);  color: var(--c-mint); }
+.kind-tag.is-audio { background: var(--c-green-soft); color: var(--c-green); }
+.kind-tag.is-edit  { background: var(--c-pink-soft);  color: var(--c-pink); }
+
+.res-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); gap: 9px; }
+.grid-card {
+  border-radius: 13px; padding: 6px; background: var(--bg-well);
+  cursor: pointer; transition: background-color 130ms, transform 140ms;
+}
+.grid-card:hover { background: var(--bg-well-hover); transform: translateY(-1px); }
+.grid-card.is-selected { box-shadow: inset 0 0 0 1.5px var(--ink-1); }
+.grid-cover {
+  position: relative; height: 92px; border-radius: 9px; overflow: hidden;
+  background: var(--bg-surface); display: grid; place-items: center; color: var(--ink-2);
+}
+.grid-title { font-size: 12px; font-weight: 600; margin-top: 7px; padding: 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid-sub { font-size: 10.5px; color: var(--ink-3); padding: 1px 3px 2px; }
+
+.empty-res-state {
+  height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; padding: 28px; gap: 12px; color: var(--ink-2);
+}
+
+/* ============================================================================
+   4. 态 B：可复用自由分组工作流画布 + 「大纲 / 取料」双页签左侧导航
+   ============================================================================ */
+.workflow-layer {
+  position: absolute; inset: 0;
+  background-color: var(--bg-canvas);
+  background-image: radial-gradient(rgba(26, 26, 24, 0.1) 1px, transparent 1px);
+  background-size: 22px 22px;
+  opacity: 0; transform: scale(0.975); pointer-events: none;
+  transition: opacity 260ms var(--ease-out-expo), transform 360ms var(--spring-morph);
+  overflow: hidden;
+}
+.stage-viewport[data-mode="workflow"] .workflow-layer {
+  opacity: 1; transform: scale(1); pointer-events: auto;
+}
+
+.wf-canvas-world { position: absolute; inset: 0; transform-origin: 0 0; cursor: grab; }
+.wf-canvas-world.is-panning { cursor: grabbing; }
+
+/* 自由分组框（单层扁平、可整组拖拽、可重命名、可一键折叠成胶囊且跨组连线自动收敛！） */
+.wf-group-frame {
+  position: absolute; border-radius: 16px;
+  border: 1.5px dashed rgba(26, 26, 24, 0.16);
+  background: rgba(26, 26, 24, 0.02);
+  transition: border-color 160ms, background-color 160ms;
+  pointer-events: none;
+}
+.wf-group-frame.is-highlight { border-style: solid; border-color: rgba(26, 26, 24, 0.32); }
+.wf-group-bar {
+  position: absolute; top: -15px; left: 12px; right: 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  pointer-events: auto;
+}
+.wf-group-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 11px; border-radius: 99px;
+  background: var(--bg-surface); border: 1px solid var(--bd-default);
+  color: var(--ink-1); font-size: 11.5px; font-weight: 700;
+  box-shadow: var(--sh-xs); cursor: move;
+}
+.wf-group-pill:hover { border-color: var(--bd-strong); }
+.wf-group-actions { display: inline-flex; align-items: center; gap: 4px; }
+.grp-mini-btn {
+  height: 24px; padding: 0 9px; border-radius: 99px;
+  background: var(--bg-surface); border: 1px solid var(--bd-default);
+  font-size: 10.5px; font-weight: 600; color: var(--ink-1);
+  box-shadow: var(--sh-xs); transition: background-color 120ms, color 120ms;
+}
+.grp-mini-btn:hover { background: var(--cta-bg); color: var(--cta-fg); border-color: var(--cta-bg); }
+
+/* 折叠后的自由分组胶囊（左右自带连线收敛锚点） */
+.wf-group-collapsed {
+  position: absolute; width: 256px; padding: 13px 15px; border-radius: 15px;
+  background: var(--bg-surface); border: 1.5px solid var(--ink-1);
+  box-shadow: var(--sh-sm); display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  cursor: pointer; pointer-events: auto;
+}
+.wf-group-collapsed:hover { box-shadow: var(--sh-float); }
+
+.wf-edges-svg {
+  position: absolute; top: 0; left: 0; width: 4600px; height: 2800px;
+  pointer-events: none; overflow: visible;
+}
+.wf-edge-path {
+  fill: none; stroke: rgba(26, 26, 24, 0.22); stroke-width: 2;
+  pointer-events: stroke; cursor: pointer;
+  transition: stroke 160ms, stroke-width 160ms;
+}
+.wf-edge-path:hover { stroke: var(--c-red); stroke-width: 3; }
+.wf-edge-path.is-pending { stroke: rgba(26,26,24,0.34); stroke-width: 2.2; stroke-dasharray: 6 5; animation: dashFlow 1.1s linear infinite; }
+.wf-edge-draft { fill: none; stroke: var(--ink-1); stroke-width: 2.3; stroke-dasharray: 5 4; pointer-events: none; }
+@keyframes dashFlow { to { stroke-dashoffset: -22; } }
+
+.marquee-box {
+  position: fixed; border: 1.5px solid var(--ink-1);
+  background: rgba(26, 26, 24, 0.07); border-radius: 6px;
+  pointer-events: none; z-index: 65; display: none;
+}
+
+/* ====== 画布左侧单个展开按钮 + 「大纲 / 取料」双页签工作台导航 ====== */
+.wf-left-solo {
+  position: absolute; top: 14px; left: 14px; z-index: 50;
+  opacity: 0; pointer-events: none; transform: translateX(-12px);
+  transition: opacity 220ms var(--ease-out-expo), transform 280ms var(--spring-morph);
+}
+.stage-viewport[data-mode="workflow"] .wf-left-solo[data-open="false"] {
+  opacity: 1; pointer-events: auto; transform: translateX(0);
+}
+.nav-expand-solo-btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  height: 38px; padding: 0 13px; border-radius: 12px;
+  background: var(--bg-surface); border: 1px solid var(--bd-default);
+  box-shadow: var(--sh-sm); color: var(--ink-1); font-size: 12.5px; font-weight: 600;
+  transition: background-color 130ms, box-shadow 140ms;
+}
+.nav-expand-solo-btn:hover { background: var(--bg-well); box-shadow: var(--sh-float); }
+
+.wf-aside-drawer {
+  position: absolute; top: 14px; bottom: 14px; left: 14px; width: 276px; z-index: 52;
+  background: rgba(255, 255, 255, 0.98); backdrop-filter: blur(12px);
+  border: 1px solid var(--bd-default); border-radius: var(--r-xl);
+  box-shadow: var(--sh-float);
+  display: flex; flex-direction: column; overflow: hidden;
+  opacity: 0; pointer-events: none; transform: translateX(-16px) scale(0.97);
+  transform-origin: top left;
+  transition: opacity 220ms var(--ease-out-expo), transform 300ms var(--spring-morph);
+}
+.stage-viewport[data-mode="workflow"] .wf-aside-drawer[data-open="true"] {
+  opacity: 1; pointer-events: auto; transform: translateX(0) scale(1);
+}
+
+.aside-tabs {
+  display: inline-flex; padding: 2px; border-radius: 9px; background: var(--bg-well);
+}
+.aside-tab-btn {
+  height: 26px; padding: 0 11px; border-radius: 7px;
+  font-size: 12px; font-weight: 600; color: var(--ink-2);
+  transition: background-color 120ms, color 120ms;
+}
+.aside-tab-btn.is-on { background: var(--bg-surface); color: var(--ink-1); box-shadow: var(--sh-xs); }
+
+.aside-search-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 10px 9px; border-bottom: 1px solid var(--bd-subtle);
+}
+.aside-filter-btn {
+  position: relative; display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+  height: 29px; padding: 0 9px; border-radius: 99px;
+  background: var(--bg-well); color: var(--ink-1); font-size: 11.5px; font-weight: 600;
+  transition: background-color 120ms, color 120ms;
+}
+.aside-filter-btn:hover { background: var(--bg-well-hover); }
+.aside-filter-btn.is-active { background: var(--cta-bg); color: var(--cta-fg); }
+.aside-filter-cnt {
+  font-size: 10px; font-family: var(--font-mono); padding: 0 5px; border-radius: 99px;
+  background: rgba(255,255,255,0.22); color: inherit;
+}
+
+.aside-tree-scroll { flex: 1; overflow-y: auto; padding: 8px 7px 14px; }
+.aside-grp-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 6px 8px; border-radius: 8px; cursor: pointer;
+  font-size: 12.5px; font-weight: 600; color: var(--ink-1);
+}
+.aside-grp-head:hover { background: var(--bg-well); }
+.aside-grp-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.aside-chev { color: var(--ink-3); flex-shrink: 0; transition: transform 160ms; }
+.aside-chev.is-fold { transform: rotate(-90deg); }
+
+.aside-tree-item {
+  width: 100%; display: flex; align-items: center; gap: 7px;
+  padding: 6px 9px 6px 24px; border-radius: 8px; text-align: left;
+  font-size: 12.5px; color: var(--ink-2);
+  transition: background-color 110ms, color 110ms;
+}
+.aside-tree-item:hover { background: var(--bg-well); color: var(--ink-1); }
+.aside-tree-item.is-active { background: var(--bg-well-hover); color: var(--ink-1); font-weight: 600; }
+.aside-type-ico { flex-shrink: 0; display: grid; place-items: center; }
+.aside-tree-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aside-item-cnt { font-size: 10.5px; font-family: var(--font-mono); color: var(--ink-3); flex-shrink: 0; }
+
+/* 取料页签行：支持拖拽进画布 / 拖到源头节点一键换料 / 点按钮放入 */
+.pick-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 8px; border-radius: 10px;
+  cursor: grab; transition: background-color 110ms;
+}
+.pick-row:hover { background: var(--bg-well); }
+.pick-row:active { cursor: grabbing; }
+.pick-badge {
+  font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 99px;
+  background: var(--bg-well-hover); color: var(--ink-1); flex-shrink: 0;
+}
+.pick-add-btn {
+  font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 99px;
+  background: var(--cta-bg); color: var(--cta-fg); flex-shrink: 0;
+}
+
+/* ====== Krea 3 节点形态 × Pika 调参控件（干净零脏标记） ====== */
+.wf-node {
+  position: absolute; width: 248px;
+  background: var(--bg-surface);
+  border: 1px solid var(--bd-default);
+  border-radius: 16px;
+  box-shadow: var(--sh-sm);
+  transition: width 260ms var(--spring-morph), border-color 150ms, box-shadow 180ms;
+  cursor: default;
+}
+.wf-node.is-tool.is-expanded { width: 332px; border-color: var(--ink-1); box-shadow: var(--sh-float); z-index: 15; }
+.wf-node:hover { border-color: var(--bd-strong); }
+.wf-node.is-selected { border-color: var(--ink-1); box-shadow: 0 0 0 2.5px rgba(26, 26, 24, 0.14), var(--sh-float); }
+.wf-node.is-drop-ok { border: 2px solid var(--c-green); box-shadow: 0 0 0 4px var(--c-green-soft); }
+.wf-node.is-drop-bad { border: 2px solid var(--c-red); opacity: 0.65; }
+.wf-node.is-error { border-color: var(--c-red); }
+.wf-node.is-pulse { animation: nodeRing 760ms var(--ease-out-expo); }
+@keyframes nodeRing {
+  0% { box-shadow: 0 0 0 0 rgba(26,26,24,0.45), var(--sh-float); }
+  100% { box-shadow: 0 0 0 14px rgba(26,26,24,0), var(--sh-float); }
+}
+
+.wf-node-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 9px 11px 8px; cursor: move;
+}
+.wf-node-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.node-color-dot { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; }
+.wf-node-name { font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-node-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.node-cu { font-size: 11px; font-family: var(--font-mono); font-weight: 600; color: var(--ink-2); }
+.icon-mini {
+  width: 24px; height: 24px; border-radius: 7px;
+  display: grid; place-items: center; color: var(--ink-2);
+  transition: background-color 120ms, color 120ms;
+}
+.icon-mini:hover { background: var(--bg-well); color: var(--ink-1); }
+
+.krea-viewport {
+  position: relative; margin: 0 9px 9px; height: 150px; border-radius: 12px;
+  background: var(--bg-well); overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--bd-subtle);
+}
+.krea-viewport.is-short { height: 114px; }
+.krea-placeholder {
+  text-align: center; padding: 14px; color: var(--ink-3); font-size: 12px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+}
+.krea-running {
+  position: absolute; inset: 0; background: rgba(255,255,255,0.93);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  padding: 16px;
+}
+.krea-prog-bar { width: 72%; height: 6px; border-radius: 99px; background: var(--bg-well-hover); overflow: hidden; }
+.krea-prog-fill { height: 100%; background: var(--cta-bg); border-radius: 99px; transition: width 180ms; }
+.krea-error-box {
+  position: absolute; inset: 0; background: var(--c-red-soft);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  padding: 14px; text-align: center; color: var(--c-red);
+}
+
+.vp-badge-tl {
+  position: absolute; top: 8px; left: 8px;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 8px; border-radius: 99px; font-size: 10.5px; font-weight: 700;
+  background: rgba(255,255,255,0.94); color: var(--ink-1); box-shadow: var(--sh-xs);
+}
+.vp-badge-tl.is-saved { background: var(--cta-bg); color: var(--cta-fg); }
+
+.save-lib-btn {
+  position: absolute; top: 8px; right: 8px;
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px; padding: 0 9px; border-radius: 99px;
+  background: rgba(24,24,24,0.88); color: #ffffff;
+  font-size: 11px; font-weight: 600;
+  transition: background-color 120ms, transform 120ms;
+}
+.save-lib-btn:hover { background: var(--cta-bg); transform: scale(1.03); }
+
+.vp-bottom-tag {
+  position: absolute; left: 8px; bottom: 8px;
+  font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px;
+  background: rgba(255,255,255,0.92); color: var(--ink-1);
+}
+
+.krea-compact-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 0 9px 9px; padding: 7px 10px; border-radius: 10px;
+  background: var(--bg-well); font-size: 11.5px; color: var(--ink-2);
+  cursor: pointer; transition: background-color 120ms;
+}
+.krea-compact-bar:hover { background: var(--bg-well-hover); color: var(--ink-1); }
+
+.krea-params { padding: 0 10px 11px; display: flex; flex-direction: column; gap: 8px; }
+.connected-inputs-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-2); }
+.mini-in-stack { display: flex; align-items: center; }
+.mini-in-dot { width: 22px; height: 22px; border-radius: 7px; border: 2px solid var(--bg-surface); margin-left: -5px; overflow: hidden; }
+.mini-in-dot:first-child { margin-left: 0; }
+
+.pika-seg-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 3px; border-radius: 11px; background: var(--bg-well); }
+.pika-seg-btn { padding: 5px 2px; border-radius: 8px; font-size: 11px; font-weight: 500; color: var(--ink-2); }
+.pika-seg-btn.is-on { background: var(--bg-surface); color: var(--ink-1); font-weight: 700; box-shadow: var(--sh-xs); }
+
+.krea-prompt-box { background: var(--bg-well); border-radius: 11px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.krea-prompt-box textarea { width: 100%; min-height: 46px; resize: none; font-size: 12px; line-height: 1.48; color: var(--ink-1); }
+
+.krea-pill-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.krea-pill {
+  position: relative; display: inline-flex; align-items: center;
+  height: 28px; padding: 0 9px; border-radius: 99px;
+  background: var(--bg-well); font-size: 11.5px; font-weight: 600; color: var(--ink-1);
+}
+.krea-pill select { appearance: none; padding-right: 14px; font-weight: 600; font-size: 11.5px; cursor: pointer; }
+.krea-pill svg { position: absolute; right: 7px; pointer-events: none; color: var(--ink-3); }
+
+.krea-settings-acc { border-radius: 11px; background: var(--bg-well); overflow: hidden; }
+.krea-settings-head { width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; font-size: 11.5px; color: var(--ink-2); }
+.krea-settings-head strong { color: var(--ink-1); margin-right: 6px; }
+.krea-settings-body { padding: 8px 10px 9px; display: none; flex-direction: column; gap: 7px; border-top: 1px solid var(--bd-subtle); }
+.krea-settings-acc.is-open .krea-settings-body { display: flex; }
+
+.pika-toggle { position: relative; width: 38px; height: 22px; border-radius: 99px; flex-shrink: 0; background: #d5d5d0; transition: background-color 160ms; }
+.pika-toggle.is-on { background: var(--cta-bg); }
+.pika-toggle::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--bg-surface); box-shadow: 0 1px 2px rgba(0,0,0,0.16); transition: transform 180ms var(--spring-morph);
+}
+.pika-toggle.is-on::after { transform: translateX(16px); }
+
+.krea-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 2px; }
+
+.port-in, .port-out {
+  position: absolute; top: 96px; width: 12px; height: 12px; border-radius: 50%;
+  border: 2.5px solid var(--bg-surface); box-shadow: 0 0 0 1.5px rgba(26,26,24,0.18);
+  cursor: crosshair; z-index: 4; transition: transform 120ms;
+}
+.port-in { left: -6px; }
+.port-out { right: -6px; }
+.port-in:hover, .port-out:hover { transform: scale(1.3); }
+
+.add-downstream-btn {
+  position: absolute; right: -28px; top: 92px; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--bg-surface); border: 1px solid var(--bd-strong);
+  color: var(--ink-1); display: grid; place-items: center; box-shadow: var(--sh-xs);
+  opacity: 0; transition: opacity 140ms, transform 140ms;
+}
+.wf-node:hover .add-downstream-btn, .wf-node.is-selected .add-downstream-btn { opacity: 1; }
+.add-downstream-btn:hover { background: var(--cta-bg); color: var(--cta-fg); transform: scale(1.1); }
+
+/* 底部画布 HUD */
+.wf-bottom-hud {
+  position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 35;
+  display: flex; align-items: center; gap: 4px; padding: 5px 7px; border-radius: 99px;
+  background: var(--bg-surface); border: 1px solid var(--bd-default); box-shadow: var(--sh-float);
+}
+.hud-btn {
+  display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border-radius: 99px;
+  font-size: 12px; font-weight: 500; color: var(--ink-1); transition: background-color 120ms;
+}
+.hud-btn:hover { background: var(--bg-well); }
+.hud-btn.is-dark { background: var(--cta-bg); color: var(--cta-fg); font-weight: 600; }
+.hud-btn.is-dark:hover { background: var(--cta-hover); }
+.hud-sep { width: 1px; height: 15px; background: var(--bd-default); margin: 0 2px; }
+
+.wf-minimap {
+  position: absolute; right: 16px; bottom: 74px; z-index: 35;
+  width: 154px; height: 96px; border-radius: 13px;
+  background: rgba(255, 255, 255, 0.94); border: 1px solid var(--bd-default);
+  box-shadow: var(--sh-sm); overflow: hidden; cursor: pointer;
+}
+.wf-minimap-label { position: absolute; top: 5px; left: 7px; font-size: 9.5px; font-weight: 700; color: var(--ink-3); pointer-events: none; }
+
+/* ============================================================================
+   5. 右侧简洁对话区 ↔ 右下角悬浮按钮
+   ============================================================================ */
+.chat-morph-shell {
+  position: absolute; top: 12px; right: 12px;
+  width: calc(54% - 16px); height: calc(100% - 24px);
+  border-radius: var(--r-xl); background: var(--bg-surface);
+  border: 1px solid var(--bd-subtle); box-shadow: var(--sh-sm);
+  overflow: hidden; z-index: 48; display: flex; flex-direction: column;
+  transform-origin: bottom right;
+  transition: width 400ms var(--spring-morph), height 400ms var(--spring-morph), top 400ms var(--spring-morph), right 380ms var(--spring-morph), border-radius 320ms var(--ease-out-expo), box-shadow 260ms;
+}
+.stage-viewport[data-mode="workflow"] .chat-morph-shell[data-chat="fab"] {
+  top: calc(100% - 62px); right: 16px; width: 154px; height: 46px; border-radius: 99px;
+  background: var(--bg-surface); border: 1px solid var(--bd-strong); box-shadow: var(--sh-float); cursor: pointer;
+}
+.stage-viewport[data-mode="workflow"] .chat-morph-shell[data-chat="fab"]:hover { background: var(--bg-well); transform: translateY(-1px); }
+.stage-viewport[data-mode="workflow"] .chat-morph-shell[data-chat="open"] {
+  top: 14px; right: 14px; width: 416px; height: calc(100% - 28px);
+  border-radius: var(--r-xl); border-color: var(--bd-default); box-shadow: var(--sh-float);
+}
+
+.chat-fab-face {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
+  opacity: 0; pointer-events: none; transition: opacity 160ms;
+}
+.stage-viewport[data-mode="workflow"] .chat-morph-shell[data-chat="fab"] .chat-fab-face { opacity: 1; pointer-events: auto; }
+.fab-badge { font-size: 10.5px; font-family: var(--font-mono); font-weight: 700; padding: 1px 6px; border-radius: 99px; background: var(--cta-bg); color: var(--cta-fg); }
+
+.chat-full-face { display: flex; flex-direction: column; height: 100%; width: 100%; min-width: 340px; opacity: 1; transition: opacity 160ms; }
+.stage-viewport[data-mode="workflow"] .chat-morph-shell[data-chat="fab"] .chat-full-face { opacity: 0; pointer-events: none; }
+
+.chat-head { height: 54px; flex-shrink: 0; position: relative; display: flex; align-items: center; justify-content: center; padding: 0 16px; }
+.chat-agent-pill {
+  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px 0 8px; border-radius: 99px;
+  background: var(--bg-surface); border: 1px solid var(--bd-default); box-shadow: var(--sh-xs); font-size: 13px; font-weight: 600;
+}
+.chat-head-right { position: absolute; right: 14px; display: flex; gap: 6px; }
+.chat-collapse-btn { display: none; }
+.stage-viewport[data-mode="workflow"] .chat-collapse-btn { display: inline-flex; }
+
+.chat-messages { flex: 1; overflow-y: auto; padding: 8px 20px 18px; display: flex; flex-direction: column; gap: 16px; }
+.chat-time-stamp { text-align: center; font-size: 11px; color: var(--ink-3); }
+.msg { display: flex; flex-direction: column; gap: 8px; max-width: 90%; }
+.msg.is-user { align-self: flex-end; align-items: flex-end; }
+.msg.is-agent { align-self: flex-start; align-items: flex-start; }
+
+.msg-bubble { padding: 11px 15px; border-radius: 18px; font-size: 13.5px; line-height: 1.58; }
+.msg.is-agent .msg-bubble { background: var(--bg-well); color: var(--ink-1); border-top-left-radius: 6px; }
+.msg.is-user .msg-bubble { background: var(--cta-bg); color: var(--cta-fg); border-bottom-right-radius: 6px; }
+
+.ref-link {
+  display: inline-flex; align-items: center; padding: 0 7px; margin: 0 2px; border-radius: 99px;
+  font-size: 12px; font-weight: 600; background: var(--bg-surface); color: var(--ink-1);
+  border: 1px solid var(--bd-default); cursor: pointer;
+}
+.msg.is-user .ref-link { background: rgba(255,255,255,0.18); color: #ffffff; border-color: transparent; }
+
+.chat-card {
+  width: 100%; min-width: 320px; max-width: 450px;
+  background: var(--bg-surface); border: 1px solid var(--bd-default);
+  border-radius: 16px; padding: 13px; box-shadow: var(--sh-xs);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.chat-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chat-card-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 700; }
+.status-chip { font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: var(--bg-well); color: var(--ink-1); }
+.status-chip.is-done { background: var(--cta-bg); color: var(--cta-fg); }
+
+.ap-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.ap-kv { background: var(--bg-well); border-radius: 10px; padding: 7px 10px; }
+.ap-k { font-size: 10.5px; color: var(--ink-3); }
+.ap-v { font-size: 12px; font-weight: 600; color: var(--ink-1); }
+
+/* Agent 语义级上游联动同步列表 */
+.sync-item {
+  display: flex; align-items: flex-start; gap: 9px; padding: 9px 10px; border-radius: 11px;
+  background: var(--bg-well); cursor: pointer; transition: background-color 120ms;
+}
+.sync-item:hover { background: var(--bg-well-hover); }
+.sync-chk {
+  width: 16px; height: 16px; border-radius: 5px; flex-shrink: 0; margin-top: 2px;
+  border: 1.5px solid var(--bd-strong); background: var(--bg-surface);
+  display: grid; place-items: center; font-size: 10px; color: var(--cta-fg);
+}
+.sync-item.is-on .sync-chk { background: var(--cta-bg); border-color: var(--cta-bg); }
+
+.batch-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.batch-item { position: relative; border-radius: 11px; overflow: hidden; border: 2px solid transparent; cursor: pointer; background: var(--bg-well); }
+.batch-item.is-picked { border-color: var(--cta-bg); }
+.batch-thumb { height: 74px; width: 100%; position: relative; }
+.batch-pick-dot {
+  position: absolute; top: 6px; right: 6px; width: 18px; height: 18px; border-radius: 50%;
+  background: rgba(255,255,255,0.9); border: 1.5px solid var(--bd-strong);
+  display: grid; place-items: center; font-size: 11px; color: #ffffff;
+}
+.batch-item.is-picked .batch-pick-dot { background: var(--cta-bg); border-color: var(--cta-bg); }
+.batch-foot { padding: 5px 8px; font-size: 11px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+
+.chat-composer { padding: 10px 18px 16px; display: flex; flex-direction: column; gap: 7px; }
+.composer-refs { display: flex; gap: 5px; flex-wrap: wrap; }
+.composer-ref-chip {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600;
+  padding: 2px 9px; border-radius: 99px; background: var(--bg-well); color: var(--ink-1);
+}
+.composer-pill-bar {
+  display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 8px; border-radius: 99px;
+  background: var(--bg-surface); border: 1px solid var(--bd-default); box-shadow: var(--sh-xs);
+}
+.composer-pill-bar:focus-within { border-color: var(--bd-strong); box-shadow: var(--sh-sm); }
+.composer-plus-btn {
+  width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0;
+  background: var(--bg-well); color: var(--ink-1); display: grid; place-items: center;
+}
+.composer-plus-btn:hover { background: var(--bg-well-hover); }
+.composer-input { flex: 1; font-size: 13.5px; color: var(--ink-1); min-width: 0; }
+.composer-input::placeholder { color: var(--ink-3); }
+.composer-send-circle {
+  width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0;
+  background: var(--cta-bg); color: var(--cta-fg); display: grid; place-items: center;
+}
+.composer-send-circle:hover { background: var(--cta-hover); }
+
+/* ============================================================================
+   6. 底部时间轴剪辑抽屉 & 模态浮层（配方快照 / 空间涂抹 / 导出）
+   ============================================================================ */
+.timeline-drawer {
+  position: fixed; left: 12px; right: 12px; bottom: 12px; height: 220px; z-index: 95;
+  background: var(--bg-surface); border: 1px solid var(--bd-default); border-radius: var(--r-xl);
+  box-shadow: var(--sh-float); display: flex; flex-direction: column; overflow: hidden;
+  transform: translateY(calc(100% + 24px)); transition: transform 320ms var(--spring-morph);
+}
+.timeline-drawer.is-open { transform: translateY(0); }
+.tl-head { height: 44px; padding: 0 14px; border-bottom: 1px solid var(--bd-subtle); display: flex; align-items: center; justify-content: space-between; }
+.tl-tracks { flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; overflow-x: auto; }
+.tl-track-row { display: flex; align-items: center; gap: 10px; }
+.tl-track-label { width: 58px; font-size: 11px; font-weight: 700; color: var(--ink-2); flex-shrink: 0; }
+.tl-clips { flex: 1; display: flex; gap: 6px; padding: 5px; border-radius: 10px; background: var(--bg-well); min-height: 44px; align-items: center; }
+.tl-clip { height: 34px; padding: 0 12px; border-radius: 8px; display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 600; color: #ffffff; }
+
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 160;
+  background: rgba(24, 24, 24, 0.28); backdrop-filter: blur(6px);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.modal-card {
+  width: 660px; max-width: 94vw; max-height: 86vh;
+  background: var(--bg-surface); border-radius: 20px; border: 1px solid var(--bd-default);
+  box-shadow: var(--sh-float); display: flex; flex-direction: column; overflow: hidden;
+  animation: popIn 180ms var(--ease-out-expo);
+}
+@keyframes popIn { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+.modal-head { padding: 13px 16px; border-bottom: 1px solid var(--bd-subtle); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.modal-body { padding: 16px; background: var(--bg-page); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.modal-foot { padding: 12px 16px; border-top: 1px solid var(--bd-subtle); background: var(--bg-surface); display: flex; flex-direction: column; gap: 8px; }
+
+.recipe-box {
+  background: var(--bg-surface); border: 1px solid var(--bd-default); border-radius: 14px; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 9px;
+}
+.recipe-chain { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; }
+.recipe-step-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 99px;
+  background: var(--bg-well); color: var(--ink-1); font-weight: 600;
+}
+
+.paint-stage { position: relative; width: 100%; height: 280px; border-radius: 14px; overflow: hidden; cursor: crosshair; border: 1px solid var(--bd-default); }
+.paint-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+.ctx-menu {
+  position: fixed; z-index: 220; min-width: 230px;
+  background: var(--bg-surface); border: 1px solid var(--bd-default); border-radius: 14px;
+  padding: 5px; box-shadow: var(--sh-float); animation: popIn 140ms var(--ease-out-expo);
+}
+.ctx-head { padding: 5px 9px 6px; font-size: 11px; font-weight: 700; color: var(--ink-3); border-bottom: 1px solid var(--bd-subtle); margin-bottom: 4px; display: flex; align-items: center; justify-content: space-between; }
+.ctx-item { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 9px; border-radius: 9px; font-size: 12.5px; font-weight: 500; color: var(--ink-1); text-align: left; }
+.ctx-item:hover { background: var(--bg-well); }
+.ctx-item.is-danger { color: var(--c-red); }
+.ctx-item.is-danger:hover { background: var(--c-red-soft); }
+.ctx-item-left { display: flex; align-items: center; gap: 8px; }
+.ctx-sub { font-size: 11px; color: var(--ink-3); }
+.ctx-divider { height: 1px; background: var(--bd-subtle); margin: 4px 0; }
+
+.toast {
+  position: fixed; top: 62px; left: 50%; transform: translateX(-50%) translateY(-6px);
+  padding: 7px 15px; border-radius: 99px; z-index: 300;
+  background: var(--cta-bg); color: var(--cta-fg);
+  font-size: 12px; font-weight: 500; box-shadow: var(--sh-float);
+  opacity: 0; pointer-events: none; transition: opacity 160ms, transform 200ms var(--ease-out-expo);
+}
+.toast.is-show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+.art-linfeng { background: radial-gradient(circle at 66% 30%, rgba(75,184,169,0.52), transparent 52%), linear-gradient(155deg, #253036 0%, #36454d 58%, #1d252a 100%); }
+.art-street  { background: radial-gradient(circle at 76% 28%, rgba(235,110,45,0.5), transparent 48%), linear-gradient(160deg, #2c2a28 0%, #443e39 58%, #211f1d 100%); }
+.art-shot1   { background: radial-gradient(circle at 48% 36%, rgba(58,130,246,0.46), transparent 50%), radial-gradient(circle at 78% 72%, rgba(235,110,45,0.34), transparent 48%), linear-gradient(145deg, #232a34 0%, #343f4d 55%, #1c222a 100%); }
+.art-shot2   { background: radial-gradient(circle at 38% 34%, rgba(75,192,104,0.44), transparent 52%), linear-gradient(150deg, #24302a 0%, #35473e 55%, #1c2621 100%); }
+.art-shot3   { background: radial-gradient(circle at 60% 40%, rgba(235,77,152,0.44), transparent 52%), linear-gradient(150deg, #32242c 0%, #48333f 55%, #241a20 100%); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+</style>
+</head>
+<body>
+
+<div class="app-root">
+  <!-- ================= 1. 顶栏 ================= -->
+  <header class="studio-header">
+    <div class="hdr-left">
+      <div class="brand-lockup">
+        <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="14" fill="#4bb8a9"/>
+          <rect x="13" y="10" width="2.8" height="7" rx="1.4" fill="#ffffff" transform="rotate(-14 14 13)"/>
+          <rect x="19" y="9" width="2.8" height="7" rx="1.4" fill="#ffffff" transform="rotate(-14 20 12)"/>
+        </svg>
+        <span class="brand-name">雨夜回眸 · 第1集</span>
+      </div>
+
+      <div class="mode-switcher" id="modeSwitcher" data-mode="resource">
+        <div class="mode-thumb"></div>
+        <button class="mode-btn is-active" data-target="resource" onclick="setWorkspaceMode('resource')"><span>资源管理</span></button>
+        <button class="mode-btn" data-target="workflow" onclick="setWorkspaceMode('workflow')"><span>工作流画布</span><span class="mode-kbd">Tab</span></button>
+      </div>
+    </div>
+
+    <div class="hdr-right">
+      <button class="pill-btn is-soft" onclick="toggleEmptyProjectDemo()" id="btnEmptyToggle">空白项目演示</button>
+      <button class="pill-btn is-soft" onclick="simulateBatchReview()">模拟批量验收</button>
+      <button class="pill-btn is-soft" onclick="triggerAgentUpstreamSync('林风 · 主角定妆照', '黑风衣 → 浅灰白衬衫')" title="演示策略 A：定稿更新后 Agent 语义级影响评估与联动">模拟上游定稿更新</button>
+      <button class="pill-btn" onclick="toggleTimelineDrawer()">
+        <span style="width:7px;height:7px;border-radius:50%;background:var(--c-pink)"></span>
+        <span>剪辑台</span>
+      </button>
+      <div class="credit-pill tabular">⚡ <span id="creditValue">1,280</span></div>
+    </div>
+  </header>
+
+  <!-- ================= 2. 统一主舞台 ================= -->
+  <main class="stage-viewport" id="stageViewport" data-mode="resource">
+
+    <!-- 2A. 态 A：左侧资源管理区（成果保险箱 + 自包含配方快照） -->
+    <aside class="resource-panel" id="resourcePanel"
+           ondragover="onResDragOver(event)" ondragleave="onResDragLeave()" ondrop="onResDrop(event)">
+      <div class="panel-head">
+        <div class="panel-head-left">
+          <span class="panel-title">项目资源</span>
+          <span class="count-pill" id="resTotalCount">0</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <div class="subview-switch" role="tablist">
+            <button class="subview-btn is-on" id="btnListView" onclick="setResourceLayout('list')">列表</button>
+            <button class="subview-btn" id="btnGridView" onclick="setResourceLayout('grid')">宫格</button>
+          </div>
+          <button class="pill-btn" style="height:28px;padding:0 10px;font-size:11.5px" onclick="downloadProjectZip()">打包下载</button>
+        </div>
+      </div>
+
+      <div class="res-filter-bar">
+        <div class="search-input-wrap">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="resSearchInput" placeholder="搜索资源 · 单击看配方快照 · 右键呼出工具箱" oninput="renderResourceArea()" />
+        </div>
+        <button class="pill-btn is-soft" style="height:29px;padding:0 10px;font-size:11.5px" onclick="triggerMockUpload()">+ 上传</button>
+      </div>
+
+      <div class="bulk-bar" id="bulkBar">
+        <span id="bulkCountLabel">已选 0 项</span>
+        <div style="display:flex;gap:6px">
+          <button class="pill-btn" style="height:25px;font-size:11px" onclick="bulkMoveSelected()">移至分镜</button>
+          <button class="pill-btn" style="height:25px;font-size:11px;color:var(--c-red)" onclick="bulkDeleteSelected()">移出资源库</button>
+          <button class="pill-btn" style="height:25px;font-size:11px" onclick="clearBulkSelection()">取消</button>
+        </div>
+      </div>
+
+      <div class="res-scroll" id="resScroll"></div>
+    </aside>
+
+    <!-- 2B. 态 B：可复用自由分组工作流画布 -->
+    <section class="workflow-layer" id="workflowLayer"
+             oncontextmenu="openCanvasContextMenu(event)"
+             ondragover="onCanvasDragOver(event)"
+             ondrop="onCanvasDrop(event)">
+      <div class="wf-canvas-world" id="wfWorld">
+        <div id="wfGroupsLayer"></div>
+        <svg class="wf-edges-svg" id="wfEdgesSvg"></svg>
+        <div id="wfNodesLayer"></div>
+      </div>
+
+      <!-- 收起态：单个干净的「工作台导航」按钮 -->
+      <div class="wf-left-solo" id="wfLeftSolo" data-open="false">
+        <button class="nav-expand-solo-btn" onclick="setAsideDrawerOpen(true)" title="展开工作台导航（画布结构 / 项目资源）">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          <span>工作台导航</span>
+        </button>
+      </div>
+
+      <!-- 展开态：「画布结构」+「项目资源」双页签 -->
+      <aside class="wf-aside-drawer" id="wfAsideDrawer" data-open="false">
+        <div class="panel-head" style="height:46px;padding:0 10px 0 10px">
+          <div class="aside-tabs" role="tablist">
+            <button class="aside-tab-btn is-on" id="tabOutline" onclick="setAsideTab('outline')">画布结构</button>
+            <button class="aside-tab-btn" id="tabPick" onclick="setAsideTab('pick')">项目资源</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:2px">
+            <button class="icon-mini" onclick="openAddNodeMenu(event)" title="新建工具节点">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+            <button class="icon-mini" onclick="toggleAllAsideGroups()" title="全部展开 / 全部折叠">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+            </button>
+            <button class="icon-mini" onclick="setAsideDrawerOpen(false)" title="收起导航">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="aside-search-row">
+          <div class="search-input-wrap" style="height:29px">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="asideSearchInput" placeholder="搜索..." oninput="renderAsidePanel()" />
+          </div>
+          <button class="aside-filter-btn" id="asideFilterBtn" onclick="openAsideUnifiedFilterMenu(event)" title="筛选">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+            <span>筛选</span>
+            <span class="aside-filter-cnt" id="asideFilterCnt" style="display:none">0</span>
+          </button>
+        </div>
+        <div class="aside-tree-scroll" id="asideTreeScroll"></div>
+      </aside>
+
+      <!-- 底部画布控制条（含 Ctrl+G 自由成组 / 自动排版 / 撤销重做 / 沉淀 Skill） -->
+      <div class="wf-bottom-hud">
+        <button class="hud-btn is-dark" onclick="openAddNodeMenu(event)">+ 添加节点</button>
+        <span class="hud-sep"></span>
+        <button class="hud-btn" onclick="groupSelectedNodes()" title="将选中节点打成自由分组 (Ctrl+G)">成组</button>
+        <button class="hud-btn" onclick="autoLayoutWorkflow()" title="一键整理画布排版">自动排版</button>
+        <button class="hud-btn" onclick="undoCanvas()" title="撤销 (Ctrl+Z)">撤销</button>
+        <button class="hud-btn" onclick="redoCanvas()" title="重做 (Ctrl+Y)">重做</button>
+        <span class="hud-sep"></span>
+        <button class="hud-btn" onclick="openSkillExtractTip()">沉淀 Skill</button>
+        <span class="hud-sep"></span>
+        <button class="hud-btn" onclick="zoomCanvas(-0.12)">−</button>
+        <span class="tabular" id="zoomLabel" style="font-size:11.5px;min-width:40px;text-align:center;font-weight:600">88%</span>
+        <button class="hud-btn" onclick="zoomCanvas(0.12)">+</button>
+        <button class="hud-btn" onclick="fitWorkflowCanvas()">适配</button>
+      </div>
+
+      <div class="wf-minimap" id="wfMinimap" onclick="onMinimapClick(event)" title="点击小地图快速跳转">
+        <span class="wf-minimap-label">全景缩略</span>
+        <svg id="minimapSvg" width="154" height="96"></svg>
+      </div>
+    </section>
+
+    <!-- 2C. 右侧简洁对话区 ↔ 右下角悬浮按钮 -->
+    <aside class="chat-morph-shell" id="chatMorphShell" data-chat="fab" onclick="onChatShellClick(event)">
+      <div class="chat-fab-face">
+        <svg width="20" height="20" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#4bb8a9"/><rect x="13" y="10" width="2.8" height="7" rx="1.4" fill="#fff" transform="rotate(-14 14 13)"/><rect x="19" y="9" width="2.8" height="7" rx="1.4" fill="#fff" transform="rotate(-14 20 12)"/></svg>
+        <span style="font-size:12.5px;font-weight:700">导演对话</span>
+        <span class="fab-badge" id="chatPendingBadge">1</span>
+      </div>
+
+      <div class="chat-full-face">
+        <div class="chat-head">
+          <div class="chat-agent-pill">
+            <svg width="20" height="20" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#4bb8a9"/><rect x="13" y="10" width="2.8" height="7" rx="1.4" fill="#fff" transform="rotate(-14 14 13)"/><rect x="19" y="9" width="2.8" height="7" rx="1.4" fill="#fff" transform="rotate(-14 20 12)"/></svg>
+            <span>导演机器人</span>
+          </div>
+          <div class="chat-head-right">
+            <button class="pill-btn is-soft chat-collapse-btn" style="height:28px;padding:0 10px" onclick="setChatFloatState('fab')">缩小</button>
+          </div>
+        </div>
+
+        <div class="chat-messages" id="chatMessages"></div>
+
+        <div class="chat-composer">
+          <div class="composer-refs" id="composerRefs"></div>
+          <div class="composer-pill-bar">
+            <button class="composer-plus-btn" onclick="triggerMockUpload()" title="上传素材或挂载 Skill">+</button>
+            <input class="composer-input" id="chatInput" placeholder="告诉导演你想拍什么、或者喊它同步受影响镜头..." onkeydown="if(event.key==='Enter')sendUserMessage()" />
+            <button class="composer-send-circle" onclick="sendUserMessage()" title="发送">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+  </main>
+</div>
+
+<!-- 底部可拉起「时间轴剪辑抽屉」 -->
+<section class="timeline-drawer" id="timelineDrawer">
+  <div class="tl-head">
+    <div style="display:flex;align-items:center;gap:10px">
+      <span style="width:9px;height:9px;border-radius:50%;background:var(--c-pink)"></span>
+      <strong style="font-size:13px">第1集 · 多镜头剪辑时间轴</strong>
+      <span class="count-pill tabular">00:15 · 24fps</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:7px">
+      <button class="pill-btn is-soft" style="height:29px;font-size:11.5px" onclick="toggleTimelineDrawer(false);bringAssetToCanvas('res_edit')">送入画布做全片后期 ↗</button>
+      <button class="dark-cta" style="height:29px;font-size:11.5px" onclick="openExportModal()">导出成片 (MP4 / ProRes)</button>
+      <button class="pill-btn is-soft" style="height:29px;font-size:11.5px" onclick="toggleTimelineDrawer(false)">收起</button>
+    </div>
+  </div>
+  <div class="tl-tracks">
+    <div class="tl-track-row">
+      <span class="tl-track-label">视频轨 V1</span>
+      <div class="tl-clips">
+        <div class="tl-clip" style="width:190px;background:var(--c-mint)">镜头01 · 雨夜回眸 (5s)</div>
+        <div class="tl-clip" style="width:160px;background:var(--c-mint)">镜头02 · 撑伞转身 (5s)</div>
+        <div class="tl-clip" style="width:150px;background:var(--c-mint)">镜头03 · 霓虹特写 (5s)</div>
+      </div>
+    </div>
+    <div class="tl-track-row">
+      <span class="tl-track-label">音频轨 A1</span>
+      <div class="tl-clips">
+        <div class="tl-clip" style="width:320px;background:var(--c-green)">原生雨声 + 低沉画外音（Seedance 原生音轨）</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="marquee-box" id="marqueeBox"></div>
+<div id="modalRoot"></div>
+<div id="ctxMenuRoot"></div>
+<div class="toast" id="toastEl"></div>
+
+<script>
+/* ============================================================================
+   1. 数据模型：资源自包含 Recipe Snapshot · 自由分组 · 统一模态色 · 剪辑可作输入
+   ============================================================================ */
+const MODALITY_COLOR = {
+  IMAGE: '#3a82f6',
+  VIDEO: '#4bb8a9',
+  AUDIO: '#4bc068',
+  DOCUMENT: '#8b5e3c',
+  EDIT: '#eb4d98',
+  '3D': '#7c5cff',
+};
+
+const SECTIONS = [
+  { id: 'DOC',        title: '文档与规范' },
+  { id: 'SUBJECT',    title: '主体设定' },
+  { id: 'STORYBOARD', title: '分镜序列' },
+  { id: 'EDIT',       title: '剪辑工程' },
+];
+
+const ATOMIC_TOOLS = {
+  IMAGE: [
+    { id: 'video.i2v',      label: '图生视频 (I2V)',   color: '#4bb8a9', inColor: '#3a82f6', cost: 45, kind: 'VIDEO', openWf: true },
+    { id: 'image.inpaint',  label: '局部涂抹重绘',      color: '#3a82f6', inColor: '#3a82f6', cost: 20, kind: 'IMAGE', openWf: true, spatial: true },
+    { id: 'image.relight',  label: 'AI 重打光 Relight', color: '#3a82f6', inColor: '#3a82f6', cost: 18, kind: 'IMAGE', openWf: true, spatial: true },
+    { id: 'image.upscale',  label: '4x 超分精修',       color: '#3a82f6', inColor: '#3a82f6', cost: 15, kind: 'IMAGE', openWf: true },
+    { id: 'image.matting',  label: '一键抠图去背',      color: '#3a82f6', inColor: '#3a82f6', cost: 2,  kind: 'IMAGE', openWf: false },
+  ],
+  VIDEO: [
+    { id: 'video.upscale',  label: '视频超分 / 补帧',   color: '#4bb8a9', inColor: '#4bb8a9', cost: 35, kind: 'VIDEO', openWf: true },
+    { id: 'video.color',    label: '全片调色 / 胶片LUT',color: '#4bb8a9', inColor: '#4bb8a9', cost: 12, kind: 'VIDEO', openWf: true },
+    { id: 'video.subtitle', label: 'AI 双语字幕烧录',   color: '#4bb8a9', inColor: '#4bb8a9', cost: 6,  kind: 'VIDEO', openWf: true },
+    { id: 'media.lastframe',label: '提取尾帧为新图',    color: '#3a82f6', inColor: '#4bb8a9', cost: 0,  kind: 'IMAGE', openWf: false },
+  ],
+  DOCUMENT: [
+    { id: 'script.shots',   label: '拆分分镜序列',      color: '#8b5e3c', inColor: '#8b5e3c', cost: 5,  kind: 'DOCUMENT', openWf: true },
+    { id: 'script.subject', label: '生成主体设定图',    color: '#3a82f6', inColor: '#8b5e3c', cost: 12, kind: 'IMAGE', openWf: true },
+  ],
+  EDIT: [
+    { id: 'video.color',    label: '全片统一调色 LUT',  color: '#4bb8a9', inColor: '#4bb8a9', cost: 12, kind: 'VIDEO', openWf: true },
+    { id: 'video.subtitle', label: '全片双语字幕包装',  color: '#4bb8a9', inColor: '#4bb8a9', cost: 6,  kind: 'VIDEO', openWf: true },
+    { id: 'video.reframe',  label: '9:16 竖屏预告切片', color: '#4bb8a9', inColor: '#4bb8a9', cost: 15, kind: 'VIDEO', openWf: true },
+    { id: 'edit.timeline',  label: '打开时间轴剪辑导出',color: '#eb4d98', inColor: '#eb4d98', cost: 0,  kind: 'EDIT',  openWf: false },
+  ],
+};
+
+const state = {
+  mode: 'resource',
+  emptyDemo: false,
+  resourceLayout: 'list',
+  asideOpen: false,
+  asideTab: 'outline',       // 'outline'(画布结构) | 'pick'(项目资源)
+  outlineRoleFilter: 'ALL',  // 'ALL' | 'TOOL' | 'INPUT'
+  outlineStatusFilter: 'ALL',// 'ALL' | 'TODO' | 'UNSAVED' | 'SAVED'
+  outlineKindFilter: 'ALL',
+  pickScopeFilter: 'ALL',    // 'ALL' | 'NOT_ON_CANVAS'
+  pickKindFilter: 'ALL',
+  workflowChat: 'fab',
+  timelineOpen: false,
+  selectedResId: 'res_shot1_img',
+  checkedResIds: [],
+  selectedNodeIds: ['n_tool_i2v'],
+  expandedNodeId: 'n_tool_i2v',
+  globalSpecInject: true,
+  credits: 1280,
+  composerRefs: [],
+  cam: { x: 82, y: 62, scale: 0.88 },
+  collapsedGroups: {},
+  collapsedAsideGrps: {},
+  draggingPickResId: null,
+  clipboard: null,
+  undoStack: [],
+  redoStack: [],
+};
+
+/* 每个工具产出的正式资源都自包含不可变 Recipe Snapshot（删了原画布也能一键重建！） */
+let resources = [
+  { id: 'res_agents', section: 'DOC', title: 'AGENTS.md · 视觉红线', kind: 'DOCUMENT', meta: '全局自动注入 · 已开启', nodeId: 'n_agents', art: '',
+    docBody: '# 全局视觉规范（自动注入画布工具与 Agent）\n• 色调：冷雨夜街头 + 暖橘街灯反差\n• 主角一致锁：林风深灰风衣、利落短发\n• 镜头语言：35mm 电影浅景深' },
+  { id: 'res_script', section: 'DOC', title: '第1集剧本 · 雨夜回眸', kind: 'DOCUMENT', meta: 'Markdown · 8 场戏', nodeId: 'n_script', art: '',
+    docBody: '【场01 · 旧街 · 雨夜】\n细雨斜掠过湿润街角，林风停步回眸，眼神沉静而锋利。' },
+  { id: 'res_linfeng', section: 'SUBJECT', title: '林风 · 主角定妆照', kind: 'IMAGE', meta: '定稿 v2 · 2048px', nodeId: 'n_linfeng', art: 'art-linfeng' },
+  { id: 'res_street', section: 'SUBJECT', title: '雨夜旧街场景参考', kind: 'IMAGE', meta: '定稿 v1 · 16:9', nodeId: 'n_street', art: 'art-street' },
+  { id: 'res_shot1_img', section: 'STORYBOARD', title: '镜头01 · 雨夜回眸首帧', kind: 'IMAGE', meta: '已入库 · 含配方快照', nodeId: 'n_tool_fusion', art: 'art-shot1',
+    recipe: {
+      toolId: 'image.generate', toolLabel: '多图融合 · 首帧画面', color: '#3a82f6', inColor: '#3a82f6',
+      model: 'Flux 2 Pro', ratio: '16:9', resolution: '2K', seed: '849201', cost: 12,
+      inputs: ['res_script', 'res_linfeng', 'res_street'],
+      prompt: '雨夜旧街街头，林风侧身回眸，湿润风衣泛起冷色微光，35mm 电影浅景深',
+    },
+  },
+  { id: 'res_shot2_img', section: 'STORYBOARD', title: '镜头02 · 撑伞转身', kind: 'IMAGE', meta: '已入库 · 含配方快照', nodeId: 'n_shot2', art: 'art-shot2',
+    recipe: {
+      toolId: 'image.inpaint', toolLabel: '局部涂抹重绘 · 撑伞转身', color: '#3a82f6', inColor: '#3a82f6', spatial: true,
+      model: 'Flux Inpaint', ratio: '16:9', resolution: '2K', seed: '39104', cost: 20,
+      inputs: ['res_linfeng'],
+      prompt: '林风撑黑伞在雨夜街角缓缓转身，保留远处暖橘街灯',
+    },
+  },
+  { id: 'res_shot4_arch', section: 'STORYBOARD', title: '镜头04 · 远景背影（原工位已删）', kind: 'IMAGE', meta: '可从配方快照一键重建', nodeId: null, art: 'art-shot3',
+    recipe: {
+      toolId: 'image.upscale', toolLabel: '4x 超分精修 · 远景背影', color: '#3a82f6', inColor: '#3a82f6',
+      model: 'Flux 2 Pro', ratio: '16:9', resolution: '4K', seed: '112098', cost: 15,
+      inputs: ['res_street', 'res_linfeng'],
+      prompt: '雨夜旧街远景，林风背影隐入细雨与暖橘街灯之中',
+    },
+  },
+  { id: 'res_edit', section: 'EDIT', title: '第1集粗剪时间轴', kind: 'EDIT', meta: '3 段镜头 · 可拖入画布做后期', nodeId: null, art: '' },
+];
+
+/* 自由分组（单层扁平，按需成组！默认只有 1 个“镜头01 生产工位”自由组，其余自由散放） */
+let wfGroups = [
+  { id: 'fg_shot1', label: '镜头01 · 可复用生成工位', nodeIds: ['n_tool_fusion', 'n_tool_i2v'] },
+];
+
+let wfNodes = [
+  {
+    id: 'n_agents', type: 'spec', resId: 'res_agents', title: 'AGENTS.md · 全局规范',
+    kind: 'DOCUMENT', color: '#8b5e3c', inColor: '#8b5e3c', x: 54, y: 66,
+    excerpt: '自动向所有画布工具与 Agent 注入画风与主角一致锁，无需手动连线。',
+  },
+  {
+    id: 'n_script', type: 'source', resId: 'res_script', title: '第1集剧本 · 场01',
+    kind: 'DOCUMENT', color: '#8b5e3c', inColor: '#8b5e3c', x: 54, y: 218,
+    excerpt: '「细雨斜掠过湿润街角，林风停步回眸，眼神沉静而锋利。」',
+  },
+  {
+    id: 'n_linfeng', type: 'source', resId: 'res_linfeng', title: '林风 · 主角定妆照',
+    kind: 'IMAGE', color: '#3a82f6', inColor: '#3a82f6', x: 54, y: 386, art: 'art-linfeng', savedInLib: true,
+  },
+  {
+    id: 'n_street', type: 'source', resId: 'res_street', title: '雨夜旧街场景参考',
+    kind: 'IMAGE', color: '#3a82f6', inColor: '#3a82f6', x: 54, y: 568, art: 'art-street', savedInLib: true,
+  },
+  {
+    id: 'n_tool_fusion', type: 'tool', resId: 'res_shot1_img',
+    title: '多图融合 · 首帧画面', toolId: 'image.generate', kind: 'IMAGE', color: '#3a82f6', inColor: '#3a82f6',
+    x: 386, y: 162, status: 'done', art: 'art-shot1', savedInLib: true, settingsOpen: false,
+    params: {
+      model: 'Flux 2 Pro', ratio: '16:9', resolution: '2K', seed: '849201',
+      prompt: '雨夜旧街街头，林风侧身回眸，湿润风衣泛起冷色微光，35mm 电影浅景深', cost: 12,
+    },
+  },
+  {
+    id: 'n_tool_i2v', type: 'tool', resId: null,
+    title: '图生视频 · 镜头01', toolId: 'video.i2v', kind: 'VIDEO', color: '#4bb8a9', inColor: '#3a82f6',
+    x: 702, y: 102, status: 'idle', art: '', savedInLib: false, settingsOpen: false,
+    params: {
+      subMode: 'Omni', model: 'Seedance 2.5', ratio: '16:9', resolution: '1080p', duration: '5s',
+      audioOn: true, seed: 'Auto', prompt: '镜头从肩背缓缓推近至林风侧脸，细雨缓慢划落，眼神沉静坚定', cost: 45,
+    },
+  },
+  {
+    id: 'n_shot2', type: 'tool', resId: 'res_shot2_img',
+    title: '局部重绘 · 镜头02 撑伞', toolId: 'image.inpaint', kind: 'IMAGE', color: '#3a82f6', inColor: '#3a82f6', spatial: true,
+    x: 386, y: 492, status: 'done', art: 'art-shot2', savedInLib: true, settingsOpen: false,
+    params: {
+      model: 'Flux Inpaint', ratio: '16:9', resolution: '2K', seed: '39104',
+      prompt: '林风撑黑伞在雨夜街角缓缓转身，保留远处暖橘街灯', cost: 20,
+    },
+  },
+];
+
+let wfEdges = [
+  { id: 'e1', from: 'n_script',      to: 'n_tool_fusion', status: 'active' },
+  { id: 'e2', from: 'n_linfeng',     to: 'n_tool_fusion', status: 'active' },
+  { id: 'e3', from: 'n_street',      to: 'n_tool_fusion', status: 'active' },
+  { id: 'e4', from: 'n_tool_fusion', to: 'n_tool_i2v',    status: 'pending' },
+  { id: 'e5', from: 'n_linfeng',     to: 'n_shot2',       status: 'active' },
+];
+
+let messages = [
+  {
+    id: 'm1', role: 'agent',
+    text: '早上好！已载入 {{res_agents}} 与 {{res_script}}。我帮你把 {{res_shot1_img}} 排好了图生视频工位，你可以直接在对话确认，也可以进工作流画布微调后再跑：',
+    approval: {
+      id: 'ap_1', nodeId: 'n_tool_i2v', title: '图生视频 · 镜头01',
+      status: 'pending', model: 'Seedance 2.5', spec: '16:9 · 1080p · 5s',
+      audio: '原生对白与雨声', cost: 45,
+    },
+  },
+];
+
+/* ============================================================================
+   2. 通用辅助 + 撤销栈
+   ============================================================================ */
+function showToast(msg) {
+  const el = document.getElementById('toastEl');
+  el.textContent = msg;
+  el.classList.add('is-show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove('is-show'), 2300);
+}
+
+function pushUndoSnapshot() {
+  state.undoStack.push(JSON.stringify({ wfNodes, wfEdges, wfGroups }));
+  if (state.undoStack.length > 25) state.undoStack.shift();
+  state.redoStack = [];
+}
+function undoCanvas() {
+  if (!state.undoStack.length) { showToast('没有可撤销的操作'); return; }
+  state.redoStack.push(JSON.stringify({ wfNodes, wfEdges, wfGroups }));
+  const prev = JSON.parse(state.undoStack.pop());
+  wfNodes = prev.wfNodes; wfEdges = prev.wfEdges; wfGroups = prev.wfGroups;
+  renderWorkflow(); renderAsidePanel(); showToast('已撤销上一步画布操作');
+}
+function redoCanvas() {
+  if (!state.redoStack.length) { showToast('没有可重做的操作'); return; }
+  state.undoStack.push(JSON.stringify({ wfNodes, wfEdges, wfGroups }));
+  const next = JSON.parse(state.redoStack.pop());
+  wfNodes = next.wfNodes; wfEdges = next.wfEdges; wfGroups = next.wfGroups;
+  renderWorkflow(); renderAsidePanel(); showToast('已重做画布操作');
+}
+
+function folderIconSvg(size = 14) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="#fef6e6" stroke="#f59e0b" stroke-width="1.9" style="flex-shrink:0"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`;
+}
+function fileTypeIconSvg(kind) {
+  if (kind === 'VIDEO') return `<span class="aside-type-ico" style="color:var(--c-mint)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2.5"/></svg></span>`;
+  if (kind === 'AUDIO') return `<span class="aside-type-ico" style="color:var(--c-green)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>`;
+  if (kind === 'DOCUMENT') return `<span class="aside-type-ico" style="color:var(--c-brown)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5Z"/><polyline points="14 2 14 8 20 8"/></svg></span>`;
+  if (kind === 'EDIT') return `<span class="aside-type-ico" style="color:var(--c-pink)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect width="18" height="18" x="3" y="3" rx="2.5"/><path d="M7 3v18M17 3v18M3 12h18"/></svg></span>`;
+  if (kind === '3D') return `<span class="aside-type-ico" style="color:var(--c-violet)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg></span>`;
+  return `<span class="aside-type-ico" style="color:var(--c-blue)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg></span>`;
+}
+function getNodeKind(n) {
+  if (n.kind) return n.kind;
+  if (n.type === 'spec') return 'DOCUMENT';
+  if (n.toolId && n.toolId.startsWith('video')) return 'VIDEO';
+  return 'IMAGE';
+}
+function isNodeTodo(n) {
+  return n.type === 'tool' && (n.status === 'idle' || n.status === 'running' || n.status === 'error');
+}
+
+/* ============================================================================
+   3. 双态切换 & 工作台导航（「大纲」+「取料」）
+   ============================================================================ */
+function setWorkspaceMode(nextMode, opts = {}) {
+  closeCtxMenu(); closeModal();
+  state.mode = nextMode;
+  document.getElementById('stageViewport').dataset.mode = nextMode;
+  document.getElementById('modeSwitcher').dataset.mode = nextMode;
+  document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('is-active', b.dataset.target === nextMode));
+
+  if (nextMode === 'workflow') {
+    state.workflowChat = opts.keepChatOpen ? 'open' : 'fab';
+    syncFloatingStates();
+    if (opts.focusNodeId) {
+      const n = wfNodes.find(x => x.id === opts.focusNodeId);
+      if (n && n.type === 'tool') state.expandedNodeId = n.id;
+      setTimeout(() => focusWorkflowNode(opts.focusNodeId), 100);
+    } else {
+      setTimeout(() => { renderWorkflowGroups(); renderWorkflowEdges(); renderMinimap(); }, 60);
+    }
+  } else {
+    syncFloatingStates();
+    if (opts.focusResId) setTimeout(() => locateResource(opts.focusResId), 180);
+  }
+  renderResourceArea();
+  renderAsidePanel();
+}
+
+function syncFloatingStates() {
+  document.getElementById('chatMorphShell').dataset.chat = state.workflowChat;
+  document.getElementById('wfLeftSolo').dataset.open = String(state.asideOpen);
+  document.getElementById('wfAsideDrawer').dataset.open = String(state.asideOpen);
+}
+function setAsideDrawerOpen(open) {
+  state.asideOpen = open;
+  syncFloatingStates();
+  if (open) renderAsidePanel();
+}
+function setAsideTab(tab) {
+  state.asideTab = tab;
+  document.getElementById('tabOutline').classList.toggle('is-on', tab === 'outline');
+  document.getElementById('tabPick').classList.toggle('is-on', tab === 'pick');
+  renderAsidePanel();
+}
+function setChatFloatState(next) {
+  if (state.mode !== 'workflow') return;
+  state.workflowChat = next;
+  syncFloatingStates();
+}
+function onChatShellClick(e) {
+  if (state.mode === 'workflow' && state.workflowChat === 'fab') { e.stopPropagation(); setChatFloatState('open'); }
+}
+
+function toggleAllAsideGroups() {
+  const keys = [...wfGroups.map(g => g.id), '__ungrouped__', ...SECTIONS.map(s => 'pick_' + s.id)];
+  const anyOpen = keys.some(k => !state.collapsedAsideGrps[k]);
+  keys.forEach(k => { state.collapsedAsideGrps[k] = anyOpen; });
+  renderAsidePanel();
+}
+
+function renderAsidePanel() {
+  const host = document.getElementById('asideTreeScroll');
+  const filterBtn = document.getElementById('asideFilterBtn');
+  const filterCntEl = document.getElementById('asideFilterCnt');
+  const q = (document.getElementById('asideSearchInput')?.value || '').trim().toLowerCase();
+  const chevSvg = (fold) => `<svg class="aside-chev ${fold ? 'is-fold' : ''}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>`;
+
+  if (state.asideTab === 'outline') {
+    const activeFilterCount = (state.outlineRoleFilter !== 'ALL' ? 1 : 0) + (state.outlineStatusFilter !== 'ALL' ? 1 : 0) + (state.outlineKindFilter !== 'ALL' ? 1 : 0);
+    if (filterBtn) filterBtn.classList.toggle('is-active', activeFilterCount > 0);
+    if (filterCntEl) { filterCntEl.textContent = activeFilterCount; filterCntEl.style.display = activeFilterCount ? 'inline-block' : 'none'; }
+
+    const groupedIds = new Set(wfGroups.flatMap(g => g.nodeIds));
+    const matchNode = (n) => {
+      if (q && !n.title.toLowerCase().includes(q) && !(n.params?.model || '').toLowerCase().includes(q)) return false;
+      if (state.outlineRoleFilter === 'TOOL' && n.type !== 'tool') return false;
+      if (state.outlineRoleFilter === 'INPUT' && n.type === 'tool') return false;
+      if (state.outlineStatusFilter === 'TODO' && !isNodeTodo(n)) return false;
+      if (state.outlineStatusFilter === 'UNSAVED' && !(n.type === 'tool' && n.status === 'done' && !n.savedInLib)) return false;
+      if (state.outlineStatusFilter === 'SAVED' && !n.savedInLib) return false;
+      if (state.outlineKindFilter !== 'ALL' && getNodeKind(n) !== state.outlineKindFilter) return false;
+      return true;
+    };
+    const isFiltering = q || activeFilterCount > 0;
+
+    let html = wfGroups.map(g => {
+      const nodes = g.nodeIds.map(id => wfNodes.find(n => n.id === id)).filter(Boolean).filter(matchNode);
+      if (isFiltering && !nodes.length) return '';
+      const fold = !!state.collapsedAsideGrps[g.id];
+      return `
+        <div style="margin-bottom:5px">
+          <div class="aside-grp-head" onclick="focusGroupOnCanvas('${g.id}')">
+            <span class="aside-grp-left">
+              <span onclick="event.stopPropagation();state.collapsedAsideGrps['${g.id}']=!state.collapsedAsideGrps['${g.id}'];renderAsidePanel()">${chevSvg(fold)}</span>
+              ${folderIconSvg(14)}
+              <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${g.label}</span>
+            </span>
+            <span class="aside-item-cnt">${nodes.length}</span>
+          </div>
+          ${fold ? '' : nodes.map(n => `
+            <button class="aside-tree-item ${state.selectedNodeIds.includes(n.id) ? 'is-active' : ''}" onclick="focusWorkflowNode('${n.id}')">
+              ${fileTypeIconSvg(getNodeKind(n))}
+              <span class="aside-tree-label">${n.title}</span>
+              ${isNodeTodo(n) ? `<span style="width:6px;height:6px;border-radius:50%;background:var(--cta-bg);flex-shrink:0" title="待处理"></span>` : ''}
+            </button>`).join('')}
+        </div>`;
+    }).join('');
+
+    const ungrouped = wfNodes.filter(n => !groupedIds.has(n.id)).filter(matchNode);
+    if (ungrouped.length) {
+      const fold = !!state.collapsedAsideGrps.__ungrouped__;
+      html += `
+        <div style="margin-top:6px">
+          <div class="aside-grp-head" onclick="state.collapsedAsideGrps.__ungrouped__=!state.collapsedAsideGrps.__ungrouped__;renderAsidePanel()">
+            <span class="aside-grp-left">${chevSvg(fold)} <span style="color:var(--ink-2)">未分组节点</span></span>
+            <span class="aside-item-cnt">${ungrouped.length}</span>
+          </div>
+          ${fold ? '' : ungrouped.map(n => `
+            <button class="aside-tree-item ${state.selectedNodeIds.includes(n.id) ? 'is-active' : ''}" onclick="focusWorkflowNode('${n.id}')">
+              ${fileTypeIconSvg(getNodeKind(n))}
+              <span class="aside-tree-label">${n.title}</span>
+              ${isNodeTodo(n) ? `<span style="width:6px;height:6px;border-radius:50%;background:var(--cta-bg);flex-shrink:0"></span>` : ''}
+            </button>`).join('')}
+        </div>`;
+    }
+    host.innerHTML = html || `<div style="padding:24px 12px;text-align:center;font-size:12px;color:var(--ink-3)">暂无匹配的画布节点</div>`;
+    return;
+  }
+
+  /* Tab 2：项目资源（所有筛选也收进右上角筛选按钮） */
+  const pickFilterActive = (state.pickScopeFilter !== 'ALL' ? 1 : 0) + (state.pickKindFilter !== 'ALL' ? 1 : 0);
+  if (filterBtn) filterBtn.classList.toggle('is-active', pickFilterActive > 0);
+  if (filterCntEl) { filterCntEl.textContent = pickFilterActive; filterCntEl.style.display = pickFilterActive ? 'inline-block' : 'none'; }
+
+  host.innerHTML = SECTIONS.map(sec => {
+    const items = resources.filter(r => r.section === sec.id)
+      .filter(r => !q || r.title.toLowerCase().includes(q))
+      .filter(r => state.pickKindFilter === 'ALL' || r.kind === state.pickKindFilter)
+      .filter(r => state.pickScopeFilter === 'ALL' || !wfNodes.some(n => n.resId === r.id));
+    if (!items.length) return '';
+    const key = 'pick_' + sec.id;
+    const fold = !!state.collapsedAsideGrps[key];
+    return `
+      <div style="margin-bottom:6px">
+        <div class="aside-grp-head" onclick="state.collapsedAsideGrps['${key}']=!state.collapsedAsideGrps['${key}'];renderAsidePanel()">
+          <span class="aside-grp-left">${chevSvg(fold)} ${folderIconSvg(14)} <span>${sec.title}</span></span>
+          <span class="aside-item-cnt">${items.length}</span>
+        </div>
+        ${fold ? '' : items.map(r => {
+          const onCanvasNode = wfNodes.find(n => n.resId === r.id);
+          return `
+            <div class="pick-row" draggable="true"
+                 ondragstart="onPickDragStart(event,'${r.id}')"
+                 ondragend="onPickDragEnd()">
+              ${fileTypeIconSvg(r.kind)}
+              <span class="aside-tree-label" style="font-size:12px;color:var(--ink-1)">${r.title}</span>
+              ${onCanvasNode
+                ? `<button class="pick-badge" onclick="focusWorkflowNode('${onCanvasNode.id}')" title="定位画布中已有节点（仍可拖出新引用）">在画布</button>`
+                : `<button class="pick-add-btn" onclick="bringAssetToCanvas('${r.id}')" title="放入画布作为输入源">+ 放入</button>`}
+            </div>`;
+        }).join('')}
+      </div>`;
+  }).join('') || `<div style="padding:24px 12px;text-align:center;font-size:12px;color:var(--ink-3)">暂无可取料资产</div>`;
+}
+
+function openAsideUnifiedFilterMenu(e) {
+  e.stopPropagation();
+  const rect = document.getElementById('asideFilterBtn').getBoundingClientRect();
+  const left = Math.min(rect.left, window.innerWidth - 245);
+  const top = rect.bottom + 6;
+
+  if (state.asideTab === 'outline') {
+    const roles = [
+      { id: 'ALL', label: '全部节点' },
+      { id: 'TOOL', label: '工具' },
+      { id: 'INPUT', label: '输入' },
+    ];
+    const statuses = [
+      { id: 'ALL', label: '全部状态' },
+      { id: 'TODO', label: `待处理 (${wfNodes.filter(isNodeTodo).length})` },
+      { id: 'UNSAVED', label: '已完成 · 未入库' },
+      { id: 'SAVED', label: '已完成 · 已入库' },
+    ];
+    const kinds = [
+      { id: 'ALL', label: '全模态', color: '#1a1a1a' },
+      { id: 'IMAGE', label: '图像', color: MODALITY_COLOR.IMAGE },
+      { id: 'VIDEO', label: '视频', color: MODALITY_COLOR.VIDEO },
+      { id: 'AUDIO', label: '音频', color: MODALITY_COLOR.AUDIO },
+      { id: 'DOCUMENT', label: '文档', color: MODALITY_COLOR.DOCUMENT },
+      { id: 'EDIT', label: '剪辑', color: MODALITY_COLOR.EDIT },
+    ];
+    const hasAny = state.outlineRoleFilter !== 'ALL' || state.outlineStatusFilter !== 'ALL' || state.outlineKindFilter !== 'ALL';
+    document.getElementById('ctxMenuRoot').innerHTML = `
+      <div class="ctx-menu" style="left:${left}px;top:${top}px" onclick="event.stopPropagation()">
+        <div class="ctx-head"><span>节点角色</span></div>
+        ${roles.map(r => `<button class="ctx-item" onclick="state.outlineRoleFilter='${r.id}';renderAsidePanel();openAsideUnifiedFilterMenu({stopPropagation:()=>{}})"><span>${r.label}</span>${state.outlineRoleFilter===r.id?'<span>✓</span>':''}</button>`).join('')}
+        <div class="ctx-divider"></div>
+        <div class="ctx-head" style="border:none;margin-bottom:2px"><span>运行与入库状态</span></div>
+        ${statuses.map(s => `<button class="ctx-item" onclick="state.outlineStatusFilter='${s.id}';renderAsidePanel();openAsideUnifiedFilterMenu({stopPropagation:()=>{}})"><span>${s.label}</span>${state.outlineStatusFilter===s.id?'<span>✓</span>':''}</button>`).join('')}
+        <div class="ctx-divider"></div>
+        <div class="ctx-head" style="border:none;margin-bottom:2px"><span>模态类型</span></div>
+        ${kinds.map(k => `<button class="ctx-item" onclick="state.outlineKindFilter='${k.id}';renderAsidePanel();openAsideUnifiedFilterMenu({stopPropagation:()=>{}})"><span class="ctx-item-left"><span class="sec-dot" style="background:${k.color}"></span><span>${k.label}</span></span>${state.outlineKindFilter===k.id?'<span>✓</span>':''}</button>`).join('')}
+        ${hasAny ? `<div class="ctx-divider"></div><button class="ctx-item" style="justify-content:center;font-weight:700" onclick="state.outlineRoleFilter='ALL';state.outlineStatusFilter='ALL';state.outlineKindFilter='ALL';closeCtxMenu();renderAsidePanel()">重置筛选</button>` : ''}
+      </div>`;
+    return;
+  }
+
+  const scopes = [
+    { id: 'ALL', label: '全部资源' },
+    { id: 'NOT_ON_CANVAS', label: '仅未入画布' },
+  ];
+  const kinds = [
+    { id: 'ALL', label: '全模态', color: '#1a1a1a' },
+    { id: 'IMAGE', label: '图像', color: MODALITY_COLOR.IMAGE },
+    { id: 'VIDEO', label: '视频', color: MODALITY_COLOR.VIDEO },
+    { id: 'DOCUMENT', label: '文档', color: MODALITY_COLOR.DOCUMENT },
+    { id: 'EDIT', label: '剪辑', color: MODALITY_COLOR.EDIT },
+  ];
+  const hasAny = state.pickScopeFilter !== 'ALL' || state.pickKindFilter !== 'ALL';
+  document.getElementById('ctxMenuRoot').innerHTML = `
+    <div class="ctx-menu" style="left:${left}px;top:${top}px" onclick="event.stopPropagation()">
+      <div class="ctx-head"><span>画布使用状态</span></div>
+      ${scopes.map(s => `<button class="ctx-item" onclick="state.pickScopeFilter='${s.id}';renderAsidePanel();openAsideUnifiedFilterMenu({stopPropagation:()=>{}})"><span>${s.label}</span>${state.pickScopeFilter===s.id?'<span>✓</span>':''}</button>`).join('')}
+      <div class="ctx-divider"></div>
+      <div class="ctx-head" style="border:none;margin-bottom:2px"><span>模态类型</span></div>
+      ${kinds.map(k => `<button class="ctx-item" onclick="state.pickKindFilter='${k.id}';renderAsidePanel();openAsideUnifiedFilterMenu({stopPropagation:()=>{}})"><span class="ctx-item-left"><span class="sec-dot" style="background:${k.color}"></span><span>${k.label}</span></span>${state.pickKindFilter===k.id?'<span>✓</span>':''}</button>`).join('')}
+      ${hasAny ? `<div class="ctx-divider"></div><button class="ctx-item" style="justify-content:center;font-weight:700" onclick="state.pickScopeFilter='ALL';state.pickKindFilter='ALL';closeCtxMenu();renderAsidePanel()">重置筛选</button>` : ''}
+    </div>`;
+}
+
+function focusGroupOnCanvas(groupId) {
+  const g = wfGroups.find(x => x.id === groupId);
+  if (g && g.nodeIds.length) focusWorkflowNode(g.nodeIds[0]);
+}
+
+/* 取料拖拽：拖到空白处生成引用源头 / 拖到同类型源头节点一键换料（跨模态自动防错喂！） */
+function onPickDragStart(e, resId) {
+  state.draggingPickResId = resId;
+  e.dataTransfer.setData('text/plain', resId);
+  const res = resources.find(r => r.id === resId);
+  const resOutKind = res.kind === 'EDIT' ? 'VIDEO' : res.kind;
+  wfNodes.forEach(n => {
+    if (n.type !== 'source') return;
+    const el = document.getElementById('wfnode_' + n.id);
+    if (!el) return;
+    const nOutKind = n.kind === 'EDIT' ? 'VIDEO' : n.kind;
+    el.classList.add(nOutKind === resOutKind ? 'is-drop-ok' : 'is-drop-bad');
+  });
+}
+function onPickDragEnd() {
+  state.draggingPickResId = null;
+  document.querySelectorAll('.wf-node').forEach(el => el.classList.remove('is-drop-ok', 'is-drop-bad'));
+}
+function onCanvasDragOver(e) {
+  if (state.draggingPickResId) e.preventDefault();
+}
+function onCanvasDrop(e) {
+  if (!state.draggingPickResId) return;
+  e.preventDefault();
+  const resId = state.draggingPickResId;
+  const targetNodeEl = e.target.closest('.wf-node');
+  onPickDragEnd();
+
+  if (targetNodeEl) {
+    const targetId = targetNodeEl.id.replace('wfnode_', '');
+    const targetNode = wfNodes.find(x => x.id === targetId);
+    const res = resources.find(x => x.id === resId);
+    if (targetNode && targetNode.type === 'source' && res) {
+      const rKind = res.kind === 'EDIT' ? 'VIDEO' : res.kind;
+      const nKind = targetNode.kind === 'EDIT' ? 'VIDEO' : targetNode.kind;
+      if (rKind !== nKind) {
+        showToast(`类型不匹配：无法将「${res.kind}」替换到「${targetNode.kind}」输入槽`);
+        return;
+      }
+      pushUndoSnapshot();
+      targetNode.resId = res.id;
+      targetNode.title = res.title;
+      targetNode.art = res.art || targetNode.art;
+      targetNode.excerpt = res.docBody || targetNode.excerpt;
+      targetNode.savedInLib = true;
+      renderWorkflow(); renderAsidePanel();
+      showToast(`已一键换料为「${res.title}」，下游连线与参数完整保留`);
+      return;
+    }
+  }
+
+  const rect = document.getElementById('workflowLayer').getBoundingClientRect();
+  const wx = Math.round((e.clientX - rect.left - state.cam.x) / state.cam.scale);
+  const wy = Math.round((e.clientY - rect.top - state.cam.y) / state.cam.scale);
+  bringAssetToCanvas(resId, { x: wx, y: wy });
+}
+
+function bringAssetToCanvas(resId, customPos) {
+  const r = resources.find(x => x.id === resId);
+  if (!r) return;
+  pushUndoSnapshot();
+  const id = 'n_ref_' + Date.now().toString(36);
+  const isEdit = r.kind === 'EDIT';
+  const node = {
+    id, type: 'source', resId: r.id, title: r.title, kind: r.kind,
+    color: isEdit ? MODALITY_COLOR.VIDEO : MODALITY_COLOR[r.kind], // 剪辑工程输出视频流（薄荷青端口）
+    badgeColor: MODALITY_COLOR[r.kind],
+    inColor: MODALITY_COLOR[r.kind],
+    x: customPos ? customPos.x : 180 + Math.round(Math.random() * 80),
+    y: customPos ? customPos.y : 260 + Math.round(Math.random() * 80),
+    art: r.art || (isEdit ? 'art-shot1' : ''),
+    excerpt: r.docBody || '',
+    savedInLib: true,
+  };
+  wfNodes.push(node);
+  if (state.mode !== 'workflow') setWorkspaceMode('workflow', { focusNodeId: id });
+  else { focusWorkflowNode(id); renderAsidePanel(); }
+  showToast(isEdit ? `已将剪辑工程「${r.title}」作为视频流源头放入画布` : `已将「${r.title}」作为引用源头放入画布`);
+}
+
+/* ============================================================================
+   4. 资源管理区 + 资源自包含「配方快照」预览与一键重建
+   ============================================================================ */
+function setResourceLayout(layout) {
+  state.resourceLayout = layout;
+  document.getElementById('btnListView').classList.toggle('is-on', layout === 'list');
+  document.getElementById('btnGridView').classList.toggle('is-on', layout === 'grid');
+  renderResourceArea();
+}
+
+function renderResourceArea() {
+  const scroller = document.getElementById('resScroll');
+  const q = (document.getElementById('resSearchInput')?.value || '').trim().toLowerCase();
+  const visible = state.emptyDemo ? [] : resources.filter(r => !q || r.title.toLowerCase().includes(q));
+  document.getElementById('resTotalCount').textContent = visible.length;
+
+  const bulkBar = document.getElementById('bulkBar');
+  bulkBar.classList.toggle('is-show', state.checkedResIds.length > 0);
+  document.getElementById('bulkCountLabel').textContent = `已选 ${state.checkedResIds.length} 项（多图组合请进画布）`;
+  scroller.classList.toggle('has-bulk', state.checkedResIds.length > 0);
+
+  if (!visible.length) {
+    scroller.innerHTML = `
+      <div class="empty-res-state">
+        <svg width="42" height="42" viewBox="0 0 32 32"><rect x="3" y="4" width="26" height="24" rx="7" fill="#fef6e6"/><circle cx="13" cy="15" r="2" fill="#f59e0b"/><circle cx="19" cy="15" r="2" fill="#f59e0b"/></svg>
+        <div style="font-size:14px;font-weight:700;color:var(--ink-1)">${state.emptyDemo ? '全新空白项目已就绪' : '没有匹配的正式资产'}</div>
+        <div style="font-size:12px;max-width:265px">拖入本地素材，或直接和右侧导演机器人聊着开始；画布中满意的产物点「收入资源库」后会连同配方快照一并存入这里。</div>
+        <div style="display:flex;gap:8px;margin-top:4px">
+          <button class="dark-cta" onclick="triggerMockUpload()">+ 上传本地素材</button>
+          <button class="pill-btn" onclick="setWorkspaceMode('workflow')">进入工作流画布</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  scroller.innerHTML = SECTIONS.map(sec => {
+    const items = visible.filter(r => r.section === sec.id);
+    if (!items.length) return '';
+    return `
+      <div class="res-section" id="sec_${sec.id}">
+        <div class="sec-head">
+          <div class="sec-head-left">${folderIconSvg(14)}<span>${sec.title}</span></div>
+          <span class="count-pill">${items.length}</span>
+        </div>
+        ${state.resourceLayout === 'grid' ? renderGrid(items) : renderList(items)}
+      </div>`;
+  }).join('');
+}
+
+function kindBadge(kind) {
+  if (kind === 'VIDEO') return `<span class="kind-tag is-video">视频</span>`;
+  if (kind === 'IMAGE') return `<span class="kind-tag is-image">图像</span>`;
+  if (kind === 'AUDIO') return `<span class="kind-tag is-audio">音频</span>`;
+  if (kind === 'DOCUMENT') return `<span class="kind-tag is-doc">文档</span>`;
+  return `<span class="kind-tag is-edit">剪辑</span>`;
+}
+
+function renderList(items) {
+  return `<div class="res-list">${items.map(r => {
+    const checked = state.checkedResIds.includes(r.id);
+    return `
+      <div class="res-row ${state.selectedResId === r.id ? 'is-selected' : ''} ${checked ? 'is-checked' : ''}"
+           id="resrow_${r.id}"
+           onclick="onResourceClick(event, '${r.id}')"
+           ondblclick="onResourceDblClick('${r.id}')"
+           oncontextmenu="openResourceContextMenu(event, '${r.id}')">
+        <span class="row-check" onclick="event.stopPropagation();toggleCheckRes('${r.id}')">${checked ? '✓' : ''}</span>
+        <div class="row-thumb ${r.art || ''}">${!r.art ? fileTypeIconSvg(r.kind) : ''}</div>
+        <div class="row-info">
+          <div class="row-title">${r.title}</div>
+          <div class="row-meta">${kindBadge(r.kind)} <span>${r.meta}</span></div>
+        </div>
+        ${r.recipe ? `<span class="recipe-pill">配方</span>` : ''}
+        <span class="row-hint">右键工具箱</span>
+      </div>`;
+  }).join('')}</div>`;
+}
+
+function renderGrid(items) {
+  return `<div class="res-grid">${items.map(r => `
+    <div class="grid-card ${state.selectedResId === r.id ? 'is-selected' : ''}"
+         id="resrow_${r.id}"
+         onclick="onResourceClick(event, '${r.id}')"
+         ondblclick="onResourceDblClick('${r.id}')"
+         oncontextmenu="openResourceContextMenu(event, '${r.id}')">
+      <div class="grid-cover ${r.art || ''}">
+        ${!r.art ? fileTypeIconSvg(r.kind) : ''}
+        <span class="vp-bottom-tag">${r.kind === 'VIDEO' ? '▶ 视频' : r.kind === 'IMAGE' ? '图像' : r.kind === 'DOCUMENT' ? '文档' : '剪辑'}</span>
+      </div>
+      <div class="grid-title">${r.title}</div>
+      <div class="grid-sub">${r.meta}</div>
+    </div>
+  `).join('')}</div>`;
+}
+
+let resClickTimer = null;
+function onResourceClick(e, resId) {
+  if (e.ctrlKey || e.metaKey) { toggleCheckRes(resId); return; }
+  clearTimeout(resClickTimer);
+  resClickTimer = setTimeout(() => {
+    state.selectedResId = resId; renderResourceArea(); openResourcePreviewModal(resId);
+  }, 190);
+}
+function onResourceDblClick(resId) {
+  clearTimeout(resClickTimer);
+  const r = resources.find(x => x.id === resId);
+  if (r?.kind === 'EDIT') { toggleTimelineDrawer(true); return; }
+  const liveNode = r?.nodeId && wfNodes.find(n => n.id === r.nodeId);
+  if (liveNode) setWorkspaceMode('workflow', { focusNodeId: liveNode.id });
+  else if (r?.recipe) rebuildRecipeOnCanvas(resId);
+  else openResourcePreviewModal(resId);
+}
+
+/* 从资源自包含配方快照一键重建完整工具链（哪怕原工位已被删除或换料！） */
+function rebuildRecipeOnCanvas(resId) {
+  const r = resources.find(x => x.id === resId);
+  if (!r?.recipe) return;
+  closeModal(); closeCtxMenu();
+  pushUndoSnapshot();
+
+  const rc = r.recipe;
+  const baseX = 760, baseY = 470;
+  const grpNodeIds = [];
+  const toolId = 'n_rb_' + Date.now().toString(36);
+
+  rc.inputs.forEach((inResId, idx) => {
+    const inRes = resources.find(x => x.id === inResId);
+    if (!inRes) return;
+    const srcNodeId = 'n_rbs_' + idx + '_' + Date.now().toString(36);
+    wfNodes.push({
+      id: srcNodeId, type: 'source', resId: inRes.id, title: inRes.title, kind: inRes.kind,
+      color: MODALITY_COLOR[inRes.kind], inColor: MODALITY_COLOR[inRes.kind],
+      x: baseX, y: baseY + idx * 145, art: inRes.art || '', excerpt: inRes.docBody || '', savedInLib: true,
+    });
+    grpNodeIds.push(srcNodeId);
+    wfEdges.push({ id: 'e_rb_' + srcNodeId, from: srcNodeId, to: toolId, status: 'active' });
+  });
+
+  wfNodes.push({
+    id: toolId, type: 'tool', resId: r.id, title: rc.toolLabel, toolId: rc.toolId,
+    kind: r.kind, color: rc.color, inColor: rc.inColor, spatial: !!rc.spatial,
+    x: baseX + 320, y: baseY + 40, status: 'done', art: r.art, savedInLib: true, settingsOpen: false,
+    params: { model: rc.model, ratio: rc.ratio, resolution: rc.resolution, seed: rc.seed, prompt: rc.prompt, cost: rc.cost },
+  });
+  grpNodeIds.push(toolId);
+
+  const grpId = 'fg_rb_' + Date.now().toString(36);
+  wfGroups.push({ id: grpId, label: `重建配方 · ${r.title.split('·')[0].trim()}`, nodeIds: grpNodeIds });
+  r.nodeId = toolId;
+
+  setWorkspaceMode('workflow', { focusNodeId: toolId });
+  showToast(`已根据「${r.title}」的配方快照在画布重建完整工具链`);
+}
+
+function toggleCheckRes(resId) {
+  state.checkedResIds = state.checkedResIds.includes(resId)
+    ? state.checkedResIds.filter(x => x !== resId)
+    : [...state.checkedResIds, resId];
+  renderResourceArea();
+}
+function clearBulkSelection() { state.checkedResIds = []; renderResourceArea(); }
+function bulkMoveSelected() {
+  resources.forEach(r => { if (state.checkedResIds.includes(r.id)) r.section = 'STORYBOARD'; });
+  showToast(`已将 ${state.checkedResIds.length} 项移至「分镜序列」`);
+  clearBulkSelection();
+}
+function bulkDeleteSelected() {
+  state.checkedResIds.forEach(id => softRemoveResource(id, true));
+  showToast(`已将 ${state.checkedResIds.length} 项移出资源库（画布节点已软解绑保留）`);
+  clearBulkSelection();
+}
+function softRemoveResource(resId, silent) {
+  const r = resources.find(x => x.id === resId);
+  resources = resources.filter(x => x.id !== resId);
+  wfNodes.forEach(n => { if (n.resId === resId) { n.resId = null; n.savedInLib = false; } });
+  renderResourceArea(); renderWorkflow(); renderAsidePanel();
+  if (!silent && r) showToast(`「${r.title}」已移出资源库，画布节点保留快照`);
+}
+function locateResource(resId) {
+  state.selectedResId = resId; renderResourceArea();
+  const el = document.getElementById('resrow_' + resId);
+  if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('is-flash'); }
+}
+
+function onResDragOver(e) { e.preventDefault(); document.getElementById('resourcePanel').classList.add('is-dragover'); }
+function onResDragLeave() { document.getElementById('resourcePanel').classList.remove('is-dragover'); }
+function onResDrop(e) { e.preventDefault(); onResDragLeave(); const f = e.dataTransfer?.files?.[0]; triggerMockUpload(f ? f.name : '本地导入参考图.png'); }
+function triggerMockUpload(customName) {
+  state.emptyDemo = false;
+  document.getElementById('btnEmptyToggle').textContent = '空白项目演示';
+  const id = 'res_up_' + Date.now().toString(36);
+  const title = customName || `本地参考素材_${resources.length + 1}.png`;
+  resources.push({ id, section: 'SUBJECT', title, kind: 'IMAGE', meta: '本地上传 · 可在画布取料', nodeId: null, art: 'art-shot3' });
+  renderResourceArea(); renderAsidePanel();
+  showToast(`已导入「${title}」到资源库（画布内可在「取料」拖入使用）`);
+}
+function downloadProjectZip() { showToast(`已打包导出 ${resources.length} 份正式资产 (雨夜回眸_assets.zip)`); }
+
+function openResourceContextMenu(e, resId) {
+  e.preventDefault(); e.stopPropagation();
+  const r = resources.find(x => x.id === resId);
+  if (!r) return;
+  const tools = ATOMIC_TOOLS[r.kind] || [];
+  const liveNode = r.nodeId && wfNodes.find(n => n.id === r.nodeId);
+  const x = Math.min(e.clientX + 4, window.innerWidth - 250);
+  const y = Math.min(e.clientY + 4, window.innerHeight - 330);
+
+  document.getElementById('ctxMenuRoot').innerHTML = `
+    <div class="ctx-menu" style="left:${x}px;top:${y}px">
+      <div class="ctx-head"><span>${r.title}</span> ${kindBadge(r.kind)}</div>
+      ${tools.map(t => `
+        <button class="ctx-item" onclick="invokeResourceTool('${resId}', '${t.id}')">
+          <span class="ctx-item-left"><span class="sec-dot" style="background:${t.color}"></span><span>${t.label}</span></span>
+          <span class="ctx-sub">⚡${t.cost}</span>
+        </button>`).join('')}
+      <div class="ctx-divider"></div>
+      ${liveNode ? `<button class="ctx-item" onclick="closeCtxMenu();setWorkspaceMode('workflow',{focusNodeId:'${liveNode.id}'})"><span class="ctx-item-left">定位画布节点</span><span class="ctx-sub">↗</span></button>` : ''}
+      ${r.recipe ? `<button class="ctx-item" onclick="rebuildRecipeOnCanvas('${resId}')"><span class="ctx-item-left">在画布重建配方快照</span><span class="ctx-sub">↺</span></button>` : ''}
+      <button class="ctx-item" onclick="closeCtxMenu();addRefToChat('${resId}')"><span class="ctx-item-left">@引用到对话区</span></button>
+      <button class="ctx-item is-danger" onclick="closeCtxMenu();softRemoveResource('${resId}')"><span class="ctx-item-left">移出资源库（保留画布）</span></button>
+    </div>`;
+}
+
+function invokeResourceTool(resId, toolId) {
+  closeCtxMenu(); closeModal();
+  const r = resources.find(x => x.id === resId);
+  const tool = (ATOMIC_TOOLS[r.kind] || []).find(t => t.id === toolId);
+  if (!tool) return;
+  if (tool.id === 'edit.timeline') { toggleTimelineDrawer(true); return; }
+  if (!tool.openWf) {
+    state.credits = Math.max(0, state.credits - tool.cost);
+    document.getElementById('creditValue').textContent = state.credits.toLocaleString();
+    showToast(`已就地执行「${tool.label}」（⚡${tool.cost}）`);
+    return;
+  }
+  let srcId = r.nodeId && wfNodes.find(n => n.id === r.nodeId) ? r.nodeId : null;
+  if (!srcId) {
+    bringAssetToCanvas(resId, { x: 240, y: 320 });
+    srcId = wfNodes[wfNodes.length - 1].id;
+  }
+  const newId = appendToolNode(srcId, tool);
+  setWorkspaceMode('workflow', { focusNodeId: newId });
+  showToast(`已在画布挂载「${tool.label}」并展开调参`);
+}
+
+function openResourcePreviewModal(resId) {
+  const r = resources.find(x => x.id === resId);
+  if (!r) return;
+  const tools = ATOMIC_TOOLS[r.kind] || [];
+  const liveNode = r.nodeId && wfNodes.find(n => n.id === r.nodeId);
+  const bodyHtml = r.art
+    ? `<div style="position:relative;height:240px;border-radius:14px;overflow:hidden" class="${r.art}">
+         <span class="vp-bottom-tag" style="bottom:12px;left:12px;padding:4px 11px;font-size:12px">${r.kind === 'VIDEO' ? '▶ 预览播放 · ' : ''}${r.meta}</span>
+       </div>`
+    : `<div style="background:var(--bg-surface);border-radius:14px;padding:16px;border:1px solid var(--bd-subtle);white-space:pre-wrap;line-height:1.7;font-size:13px">${r.docBody || '剪辑工程可直接拉起底部时间轴剪辑，或作为视频流输入送入画布串联后期工具。'}</div>`;
+
+  const recipeHtml = r.recipe ? `
+    <div class="recipe-box">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <strong style="font-size:12.5px">内嵌生成配方快照（Recipe Snapshot）</strong>
+        <div style="display:flex;gap:6px">
+          <button class="pill-btn is-soft" style="height:26px;font-size:11px" onclick="openSkillExtractTip('${r.title} 配方')">沉淀为 Skill</button>
+          <button class="dark-cta" style="height:26px;padding:0 11px;font-size:11px" onclick="rebuildRecipeOnCanvas('${r.id}')">在画布重建此配方 ↺</button>
+        </div>
+      </div>
+      <div class="recipe-chain">
+        ${r.recipe.inputs.map(id => {
+          const ir = resources.find(x => x.id === id);
+          return `<span class="recipe-step-chip">${ir ? fileTypeIconSvg(ir.kind) : ''}${ir ? ir.title.split('·')[0].trim() : id}</span>`;
+        }).join('<span>+</span>')}
+        <span>→</span>
+        <span class="recipe-step-chip" style="background:var(--cta-bg);color:var(--cta-fg)">${r.recipe.toolLabel}</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--ink-2)">模型：<strong>${r.recipe.model}</strong> · 规格：${r.recipe.ratio} / ${r.recipe.resolution} · Seed <span class="tabular">${r.recipe.seed}</span></div>
+      <div style="font-size:11.5px;color:var(--ink-2);background:var(--bg-well);padding:7px 9px;border-radius:9px">${r.recipe.prompt}</div>
+    </div>` : '';
+
+  document.getElementById('modalRoot').innerHTML = `
+    <div class="modal-backdrop" onclick="closeModal()">
+      <div class="modal-card" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <div style="display:flex;align-items:center;gap:8px">${kindBadge(r.kind)} <strong>${r.title}</strong></div>
+          <div style="display:flex;gap:6px">
+            <button class="pill-btn is-soft" style="height:28px" onclick="closeModal();addRefToChat('${r.id}')">@引用</button>
+            <button class="pill-btn is-soft" style="height:28px" onclick="showToast('已开始下载 ${r.title}')">下载</button>
+            ${liveNode ? `<button class="dark-cta" style="height:28px;font-size:11.5px" onclick="closeModal();setWorkspaceMode('workflow',{focusNodeId:'${liveNode.id}'})">定位画布 ↗</button>` : ''}
+            <button class="icon-mini" onclick="closeModal()">✕</button>
+          </div>
+        </div>
+        <div class="modal-body">${bodyHtml}${recipeHtml}</div>
+        <div class="modal-foot">
+          <div style="font-size:11.5px;color:var(--ink-3)">面向该资源的原子工具箱（列表内右键也可直达）</div>
+          <div style="display:flex;gap:7px;flex-wrap:wrap">
+            ${tools.map((t, i) => `
+              <button class="${i === 0 ? 'dark-cta' : 'pill-btn is-soft'}" style="height:31px;font-size:12px" onclick="invokeResourceTool('${r.id}','${t.id}')">
+                <span class="sec-dot" style="background:${t.color}"></span>
+                <span>${t.label}</span>
+                <span style="opacity:.7">⚡${t.cost}</span>
+              </button>`).join('')}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+function closeModal() { document.getElementById('modalRoot').innerHTML = ''; }
+function closeCtxMenu() { document.getElementById('ctxMenuRoot').innerHTML = ''; }
+document.addEventListener('click', closeCtxMenu);
+
+/* ============================================================================
+   5. 全项目单画布工作流（自由分组 + 折叠跨组连线收敛 + Krea 节点 + 零脏标记）
+   ============================================================================ */
+function renderWorkflow() {
+  const layer = document.getElementById('wfNodesLayer');
+  const hiddenNodeIds = new Set();
+  wfGroups.forEach(g => { if (state.collapsedGroups[g.id]) g.nodeIds.forEach(id => hiddenNodeIds.add(id)); });
+
+  layer.innerHTML = wfNodes.filter(n => !hiddenNodeIds.has(n.id)).map(n => {
+    const isSel = state.selectedNodeIds.includes(n.id);
+    const isExp = (n.type === 'tool' && state.expandedNodeId === n.id);
+    const cls = ['wf-node', n.type === 'tool' ? 'is-tool' : '', isExp ? 'is-expanded' : '', isSel ? 'is-selected' : '', n.status === 'error' ? 'is-error' : ''].filter(Boolean).join(' ');
+    return `
+      <div class="${cls}" id="wfnode_${n.id}" style="left:${n.x}px;top:${n.y}px"
+           onmousedown="onNodeMouseDown(event, '${n.id}')"
+           ondblclick="onNodeDblClick(event, '${n.id}')"
+           oncontextmenu="openNodeContextMenu(event, '${n.id}')">
+        ${n.type !== 'spec' && n.type !== 'source' ? `<div class="port-in" style="background:${n.inColor || n.color}" title="输入端口" onmouseup="onPortInMouseUp(event,'${n.id}')"></div>` : ''}
+        ${n.type !== 'spec' ? `<div class="port-out" style="background:${n.color}" title="输出端口（按住拖线）" onmousedown="onPortOutMouseDown(event,'${n.id}')"></div>` : ''}
+        ${n.type !== 'spec' ? `<button class="add-downstream-btn" title="串联下游原子工具" onclick="event.stopPropagation();openAddNodeMenu(event,'${n.id}')">+</button>` : ''}
+
+        <div class="wf-node-head">
+          <div class="wf-node-title-wrap">
+            <span class="node-color-dot" style="background:${n.badgeColor || n.color}"></span>
+            <span class="wf-node-name">${n.title}</span>
+          </div>
+          <div class="wf-node-right">
+            ${n.liked ? `<span style="color:var(--c-green);font-size:12px" title="已喜欢">♥</span>` : ''}
+            ${n.type === 'tool' ? `<span class="node-cu">⚡${n.params.cost}</span>` : ''}
+          </div>
+        </div>
+        ${renderNodeBody(n, isExp)}
+      </div>`;
+  }).join('');
+
+  applyCameraTransform();
+  requestAnimationFrame(() => {
+    renderWorkflowGroups();
+    renderWorkflowEdges();
+    renderMinimap();
+  });
+}
+
+function renderNodeBody(n, isExp) {
+  if (n.type === 'spec') {
+    return `
+      <div style="padding:0 11px 11px;display:flex;flex-direction:column;gap:8px">
+        <div style="font-size:11.5px;color:var(--c-brown);background:var(--c-brown-soft);padding:8px 10px;border-radius:10px;line-height:1.5">${n.excerpt}</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;font-weight:600">
+          <span>自动全局注入工具与 Agent</span>
+          <button class="pika-toggle ${state.globalSpecInject ? 'is-on' : ''}" onclick="event.stopPropagation();state.globalSpecInject=!state.globalSpecInject;renderWorkflow();showToast(state.globalSpecInject?'已开启全局规范注入':'已暂停全局规范注入')"></button>
+        </div>
+      </div>`;
+  }
+  if (n.type === 'source') {
+    if (n.kind === 'DOCUMENT') {
+      return `<div style="margin:0 10px 10px;padding:9px 10px;border-radius:11px;background:var(--bg-well);font-size:12px;color:var(--ink-2);line-height:1.55">${n.excerpt}</div>`;
+    }
+    return `
+      <div class="krea-viewport is-short ${n.art}" title="右键呼出节点菜单 · 拖入资源可换料">
+        ${n.kind === 'EDIT' ? `<span class="vp-bottom-tag">剪辑流</span>` : ''}
+      </div>`;
+  }
+
+  const inSources = wfEdges.filter(e => e.to === n.id).map(e => wfNodes.find(x => x.id === e.from)).filter(Boolean);
+  let vpContent = '';
+  if (n.status === 'running') {
+    vpContent = `
+      <div class="krea-running">
+        <div style="font-size:12px;font-weight:700">正在生成（${n.params.model}）...</div>
+        <div class="krea-prog-bar"><div class="krea-prog-fill" style="width:${n.progress || 48}%"></div></div>
+        <div style="display:flex;gap:6px">
+          <button class="pill-btn" style="height:26px;font-size:11px" onclick="event.stopPropagation();cancelNodeRun('${n.id}')">取消</button>
+          <button class="pill-btn is-soft" style="height:26px;font-size:11px;color:var(--c-red)" onclick="event.stopPropagation();triggerNodeError('${n.id}')">模拟报错</button>
+        </div>
+      </div>`;
+  } else if (n.status === 'error') {
+    vpContent = `
+      <div class="krea-error-box">
+        <strong style="font-size:12px">生成超时 / 模型繁忙</strong>
+        <span style="font-size:11px;opacity:.85">已自动退还预扣积分，可切换模型重试</span>
+        <button class="dark-cta" style="height:27px;font-size:11px" onclick="event.stopPropagation();switchModelAndRetry('${n.id}')">切 Kling 4.0 重试</button>
+      </div>`;
+  } else if (n.status === 'done' && n.art) {
+    vpContent = n.savedInLib ? `<span class="vp-bottom-tag">已入库</span>` : '';
+  } else {
+    vpContent = `
+      <div class="krea-placeholder">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+        <span>结果将呈现在此</span>
+      </div>`;
+  }
+
+  const viewportHtml = `<div class="krea-viewport ${n.status === 'done' && n.art ? n.art : ''}">${vpContent}</div>`;
+  if (!isExp) {
+    return `${viewportHtml}<div class="krea-compact-bar" onclick="event.stopPropagation();toggleExpandNode('${n.id}')"><span>${n.params.model} · ${n.params.resolution || '2K'}</span></div>`;
+  }
+
+  return `
+    ${viewportHtml}
+    <div class="krea-params">
+      ${inSources.length ? `
+        <div class="connected-inputs-row">
+          <div class="mini-in-stack">${inSources.slice(0, 3).map(s => `<span class="mini-in-dot ${s.art || ''}" style="${!s.art ? 'background:' + s.color : ''}"></span>`).join('')}</div>
+          <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${inSources.map(s => s.title.split('·')[0].trim()).join(' · ')}</span>
+        </div>` : ''}
+      ${n.toolId === 'video.i2v' ? `
+        <div class="pika-seg-bar">
+          ${['Omni', 'Frames', 'Long', 'Edit'].map(m => `<button class="pika-seg-btn ${n.params.subMode === m ? 'is-on' : ''}" onclick="event.stopPropagation();setNodeParam('${n.id}','subMode','${m}')">${m}</button>`).join('')}
+        </div>` : ''}
+      ${n.spatial ? `<button class="pill-btn is-soft" style="width:100%;justify-content:center;border-radius:11px;height:33px;font-weight:700" onclick="event.stopPropagation();openSpatialPaintModal('${n.id}')">✎ 打开局部涂抹 / 空间精修浮层</button>` : ''}
+      <div class="krea-prompt-box">
+        <textarea onclick="event.stopPropagation()" oninput="setNodeParam('${n.id}','prompt',this.value,true)">${n.params.prompt || ''}</textarea>
+        <div style="display:flex;justify-content:flex-end">
+          <button class="pill-btn" style="height:24px;padding:0 8px;font-size:11px" onclick="event.stopPropagation();aiEnhancePrompt('${n.id}')">AI 润色 ⚡1</button>
+        </div>
+      </div>
+      <div class="krea-pill-row">
+        <div class="krea-pill"><select onclick="event.stopPropagation()" onchange="setNodeParam('${n.id}','model',this.value)">${['Seedance 2.5','Kling 4.0 Pro','Flux 2 Pro','Flux Inpaint','Veo 3.1'].map(m=>`<option ${n.params.model===m?'selected':''}>${m}</option>`).join('')}</select><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></div>
+        <div class="krea-pill"><select onclick="event.stopPropagation()" onchange="setNodeParam('${n.id}','ratio',this.value)">${['16:9','9:16','1:1','Auto'].map(v=>`<option ${n.params.ratio===v?'selected':''}>${v}</option>`).join('')}</select><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></div>
+        <div class="krea-pill"><select onclick="event.stopPropagation()" onchange="setNodeParam('${n.id}','resolution',this.value)">${['720p','1080p','2K','4K'].map(v=>`<option ${n.params.resolution===v?'selected':''}>${v}</option>`).join('')}</select><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></div>
+      </div>
+      <div class="krea-settings-acc ${n.settingsOpen ? 'is-open' : ''}">
+        <button class="krea-settings-head" onclick="event.stopPropagation();toggleNodeSettings('${n.id}')"><span><strong>Settings</strong> Seed · Audio · Global Spec</span><span>${n.settingsOpen ? '▴' : '▾'}</span></button>
+        <div class="krea-settings-body">
+          ${n.toolId === 'video.i2v' ? `<div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px"><span>原生 Audio（对白与音效）</span><button class="pika-toggle ${n.params.audioOn ? 'is-on' : ''}" onclick="event.stopPropagation();setNodeParam('${n.id}','audioOn',${!n.params.audioOn})"></button></div>` : ''}
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px"><span>Seed 随机种子</span><span class="tabular" style="color:var(--ink-2)">${n.params.seed || 'Auto'}</span></div>
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px"><span>全局规范注入</span><span style="font-weight:700">${state.globalSpecInject ? '已自动继承' : '已关闭'}</span></div>
+        </div>
+      </div>
+      <div class="krea-foot">
+        <span style="font-size:11px;color:var(--ink-3)">${n.status === 'done' ? '重抽覆盖当前画幅' : '确认参数后运行'}</span>
+        <button class="dark-cta" style="height:30px;padding:0 14px;font-size:12px" ${n.status === 'running' ? 'disabled' : ''} onclick="event.stopPropagation();runWorkflowNode('${n.id}')">
+          ${n.status === 'done' ? '覆盖重抽' : '运行节点'} · ⚡${n.params.cost}
+        </button>
+      </div>
+    </div>`;
+}
+
+function toggleExpandNode(nodeId) { state.expandedNodeId = (state.expandedNodeId === nodeId) ? null : nodeId; state.selectedNodeIds = [nodeId]; renderWorkflow(); }
+function toggleNodeSettings(nodeId) { const n = wfNodes.find(x => x.id === nodeId); if (n) { n.settingsOpen = !n.settingsOpen; renderWorkflow(); } }
+function setNodeParam(nodeId, key, val, silent) { const n = wfNodes.find(x => x.id === nodeId); if (!n) return; n.params[key] = val; if (!silent) renderWorkflow(); }
+function aiEnhancePrompt(nodeId) {
+  const n = wfNodes.find(x => x.id === nodeId); if (!n) return;
+  n.params.prompt = (n.params.prompt || '') + '，电影胶片颗粒感，人物边缘微光勾勒';
+  state.credits = Math.max(0, state.credits - 1);
+  document.getElementById('creditValue').textContent = state.credits.toLocaleString();
+  renderWorkflow(); showToast('AI 润色完成（⚡1）');
+}
+
+/* 运行、取消、报错重试（无牛皮癣脏标记；静默翻转对话审批卡） */
+const runTimers = {};
+function runWorkflowNode(nodeId) {
+  const n = wfNodes.find(x => x.id === nodeId);
+  if (!n || n.status === 'running') return;
+  n.status = 'running'; n.progress = 24; renderWorkflow(); renderAsidePanel();
+
+  clearInterval(runTimers[nodeId]);
+  runTimers[nodeId] = setInterval(() => { n.progress = Math.min(92, (n.progress || 24) + 24); renderWorkflow(); }, 250);
+
+  setTimeout(() => {
+    if (n.status !== 'running') return;
+    clearInterval(runTimers[nodeId]);
+    n.status = 'done'; n.progress = 100;
+    n.art = n.art || (n.toolId === 'video.i2v' ? 'art-shot1' : 'art-shot3');
+    state.credits = Math.max(0, state.credits - (n.params.cost || 15));
+    document.getElementById('creditValue').textContent = state.credits.toLocaleString();
+    wfEdges.forEach(e => { if (e.to === nodeId) e.status = 'active'; });
+
+    messages.forEach(m => {
+      if (m.approval && m.approval.nodeId === nodeId && m.approval.status === 'pending') {
+        m.approval.status = 'done'; m.approval.model = n.params.model;
+      }
+    });
+    renderWorkflow(); renderChat(); renderAsidePanel();
+    showToast(`「${n.title}」完成（仅留画布，满意可点「收入资源库」）`);
+  }, 1000);
+}
+function cancelNodeRun(nodeId) { clearInterval(runTimers[nodeId]); const n = wfNodes.find(x => x.id === nodeId); if (n) { n.status = n.art ? 'done' : 'idle'; renderWorkflow(); renderAsidePanel(); showToast('已取消运行'); } }
+function triggerNodeError(nodeId) { clearInterval(runTimers[nodeId]); const n = wfNodes.find(x => x.id === nodeId); if (n) { n.status = 'error'; renderWorkflow(); renderAsidePanel(); } }
+function switchModelAndRetry(nodeId) { const n = wfNodes.find(x => x.id === nodeId); if (n) { n.params.model = 'Kling 4.0 Pro'; runWorkflowNode(nodeId); } }
+
+/* ====== 节点专属右键菜单（参考截图结构，把二级操作全部收进右键，极大净化节点一级界面） ====== */
+function openNodeContextMenu(e, nodeId) {
+  e.preventDefault(); e.stopPropagation();
+  const n = wfNodes.find(x => x.id === nodeId);
+  if (!n) return;
+  if (!state.selectedNodeIds.includes(nodeId)) state.selectedNodeIds = [nodeId];
+  const x = Math.min(e.clientX + 4, window.innerWidth - 240);
+  const y = Math.min(e.clientY + 4, window.innerHeight - 360);
+  const ico = (d, color = 'currentColor') => `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.9" style="flex-shrink:0">${d}</svg>`;
+
+  if (n.type === 'spec') {
+    document.getElementById('ctxMenuRoot').innerHTML = `
+      <div class="ctx-menu" style="left:${x}px;top:${y}px">
+        <button class="ctx-item" onclick="closeCtxMenu();state.globalSpecInject=!state.globalSpecInject;renderWorkflow()"><span class="ctx-item-left">${ico('<path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83"/>')}<span>${state.globalSpecInject ? '暂停全局自动注入' : '开启全局自动注入'}</span></span></button>
+        <button class="ctx-item" onclick="closeCtxMenu();mentionNodeInChat('${n.id}')"><span class="ctx-item-left">${ico('<path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/>')}<span>添加到对话</span></span></button>
+        ${n.resId ? `<button class="ctx-item" onclick="closeCtxMenu();setWorkspaceMode('resource',{focusResId:'${n.resId}'})"><span class="ctx-item-left">${ico('<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>')}<span>在资源管理中定位</span></span></button>` : ''}
+      </div>`;
+    return;
+  }
+
+  const isTool = n.type === 'tool';
+  const isExp = state.expandedNodeId === n.id;
+  document.getElementById('ctxMenuRoot').innerHTML = `
+    <div class="ctx-menu" style="left:${x}px;top:${y}px">
+      <button class="ctx-item" onclick="closeCtxMenu();mentionNodeInChat('${n.id}')">
+        <span class="ctx-item-left">${ico('<path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/>')}<span>添加到对话</span></span>
+      </button>
+      <button class="ctx-item" onclick="closeCtxMenu();startNewSessionFromNode('${n.id}')">
+        <span class="ctx-item-left">${ico('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>')}<span>由此开启新会话</span></span>
+      </button>
+      <div class="ctx-divider"></div>
+      ${isTool ? `
+        <button class="ctx-item" onclick="closeCtxMenu();toggleExpandNode('${n.id}')">
+          <span class="ctx-item-left">${ico('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>')}<span>${isExp ? '折叠参数面板' : '展开参数面板'}</span></span>
+        </button>
+        <button class="ctx-item" onclick="closeCtxMenu();runWorkflowNode('${n.id}')">
+          <span class="ctx-item-left">${ico('<polygon points="6 4 20 12 6 20 6 4"/>')}<span>${n.status === 'done' ? '覆盖重抽' : '运行此节点'}</span></span>
+          <span class="ctx-sub">⚡${n.params.cost}</span>
+        </button>
+        <div class="ctx-divider"></div>` : ''}
+      <button class="ctx-item is-danger" onclick="closeCtxMenu();deleteSingleNode('${n.id}')">
+        <span class="ctx-item-left">${ico('<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>', '#e5484d')}<span>删除</span></span>
+      </button>
+      <button class="ctx-item" onclick="closeCtxMenu();duplicateSingleNode('${n.id}')">
+        <span class="ctx-item-left">${ico('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>')}<span>创建副本</span></span>
+      </button>
+      <div class="ctx-divider"></div>
+      <button class="ctx-item" onclick="closeCtxMenu();showToast('已开始下载「${n.title}」')">
+        <span class="ctx-item-left">${ico('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>')}<span>下载</span></span>
+      </button>
+      <button class="ctx-item" onclick="closeCtxMenu();toggleLikeNode('${n.id}')">
+        <span class="ctx-item-left">${n.liked ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="#4bc068" stroke="#4bc068" stroke-width="1.9"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>` : ico('<path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>')}<span>${n.liked ? '已喜欢' : '喜欢'}</span></span>
+      </button>
+      <button class="ctx-item" onclick="closeCtxMenu();toggleMultiSelectNode('${n.id}')">
+        <span class="ctx-item-left">${ico('<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>')}<span>多选（可 Ctrl+G 成组）</span></span>
+      </button>
+      ${n.resId ? `<button class="ctx-item" onclick="closeCtxMenu();setWorkspaceMode('resource',{focusResId:'${n.resId}'})"><span class="ctx-item-left">${ico('<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>')}<span>在资源管理中定位</span></span><span class="ctx-sub">↗</span></button>` : ''}
+      <div class="ctx-divider"></div>
+      <button class="ctx-item" onclick="openMoveNodeGroupMenu(event, '${n.id}')">
+        <span class="ctx-item-left">${folderIconSvg(14)}<span>移动到自由分组</span></span>
+        <span class="ctx-sub">›</span>
+      </button>
+      <button class="ctx-item" onclick="openSaveToLibraryMenu(event, '${n.id}')">
+        <span class="ctx-item-left">${ico('<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>')}<span>${n.savedInLib ? '更新保存到资源库' : '保存到资源库'}</span></span>
+        <span class="ctx-sub">›</span>
+      </button>
+    </div>`;
+}
+
+function startNewSessionFromNode(nodeId) {
+  const n = wfNodes.find(x => x.id === nodeId); if (!n) return;
+  messages = [{ id: 'm_new_' + Date.now(), role: 'agent', text: `已基于画布节点「${n.title}」开启新会话。告诉我你想如何继续调整或拓展这个节点？` }];
+  if (n.resId) state.composerRefs = [n.resId];
+  setChatFloatState('open'); renderComposerRefs(); renderChat();
+  showToast(`已基于「${n.title}」开启新会话`);
+}
+function duplicateSingleNode(nodeId) {
+  const src = wfNodes.find(x => x.id === nodeId); if (!src) return;
+  pushUndoSnapshot();
+  const copy = JSON.parse(JSON.stringify(src));
+  copy.id = 'n_dup_' + Date.now().toString(36);
+  copy.x += 44; copy.y += 44; copy.resId = null; copy.savedInLib = false;
+  wfNodes.push(copy); state.selectedNodeIds = [copy.id];
+  renderWorkflow(); renderAsidePanel(); showToast(`已创建「${src.title}」副本`);
+}
+function deleteSingleNode(nodeId) {
+  pushUndoSnapshot();
+  wfNodes = wfNodes.filter(n => n.id !== nodeId);
+  wfEdges = wfEdges.filter(ed => ed.from !== nodeId && ed.to !== nodeId);
+  wfGroups.forEach(g => { g.nodeIds = g.nodeIds.filter(id => id !== nodeId); });
+  wfGroups = wfGroups.filter(g => g.nodeIds.length > 0);
+  state.selectedNodeIds = state.selectedNodeIds.filter(id => id !== nodeId);
+  renderWorkflow(); renderAsidePanel(); showToast('已删除画布节点（Ctrl+Z 可撤销）');
+}
+function toggleLikeNode(nodeId) {
+  const n = wfNodes.find(x => x.id === nodeId); if (!n) return;
+  n.liked = !n.liked; renderWorkflow();
+  showToast(n.liked ? `已标记喜欢「${n.title}」` : `已取消喜欢`);
+}
+function toggleMultiSelectNode(nodeId) {
+  if (!state.selectedNodeIds.includes(nodeId)) state.selectedNodeIds.push(nodeId);
+  renderWorkflow(); showToast('多选模式：按住 Shift 点击或框选更多节点，按 Ctrl+G 成组');
+}
+function openMoveNodeGroupMenu(e, nodeId) {
+  e.stopPropagation();
+  const rect = e.currentTarget.getBoundingClientRect();
+  const curGrp = wfGroups.find(g => g.nodeIds.includes(nodeId));
+  document.getElementById('ctxMenuRoot').innerHTML = `
+    <div class="ctx-menu" style="left:${Math.min(rect.right + 4, window.innerWidth - 230)}px;top:${Math.min(rect.top, window.innerHeight - 220)}px">
+      <div class="ctx-head"><span>移动到自由分组</span></div>
+      ${wfGroups.map(g => `
+        <button class="ctx-item" onclick="closeCtxMenu();moveNodeToGroup('${nodeId}','${g.id}')">
+          <span class="ctx-item-left">${folderIconSvg(13)}<span>${g.label}</span></span>
+          ${curGrp?.id === g.id ? '<span>✓</span>' : ''}
+        </button>`).join('')}
+      <div class="ctx-divider"></div>
+      <button class="ctx-item" onclick="closeCtxMenu();state.selectedNodeIds=['${nodeId}'];groupSelectedNodes()"><span class="ctx-item-left">+ 新建自由分组</span></button>
+      ${curGrp ? `<button class="ctx-item" onclick="closeCtxMenu();moveNodeToGroup('${nodeId}',null)"><span class="ctx-item-left">移出当前分组</span></button>` : ''}
+    </div>`;
+}
+function moveNodeToGroup(nodeId, targetGrpId) {
+  pushUndoSnapshot();
+  wfGroups.forEach(g => { g.nodeIds = g.nodeIds.filter(id => id !== nodeId); });
+  if (targetGrpId) {
+    const t = wfGroups.find(g => g.id === targetGrpId);
+    if (t) t.nodeIds.push(nodeId);
+  }
+  wfGroups = wfGroups.filter(g => g.nodeIds.length > 0);
+  renderWorkflow(); renderAsidePanel();
+  showToast(targetGrpId ? '已移入目标自由分组' : '已移出自由分组');
+}
+
+/* 显式入库（保存完整 Recipe Snapshot；若覆盖更新被多处引用的定稿，触发策略 A Agent 语义联动！） */
+function openSaveToLibraryMenu(e, nodeId) {
+  e.stopPropagation();
+  const n = wfNodes.find(x => x.id === nodeId);
+  const rect = e.currentTarget.getBoundingClientRect();
+  document.getElementById('ctxMenuRoot').innerHTML = `
+    <div class="ctx-menu" style="left:${Math.min(rect.left - 80, window.innerWidth - 245)}px;top:${rect.bottom + 6}px">
+      <div class="ctx-head"><span>收入项目资源库（附带配方快照）</span></div>
+      ${n.resId ? `<button class="ctx-item" onclick="closeCtxMenu();saveNodeToLibrary('${nodeId}','overwrite')"><span class="ctx-item-left">覆盖更新原资产定稿</span></button>` : ''}
+      <button class="ctx-item" onclick="closeCtxMenu();saveNodeToLibrary('${nodeId}','new','STORYBOARD')"><span class="ctx-item-left">${folderIconSvg(13)}<span>另存为新资源 → 分镜序列</span></span></button>
+      <button class="ctx-item" onclick="closeCtxMenu();saveNodeToLibrary('${nodeId}','new','SUBJECT')"><span class="ctx-item-left">${folderIconSvg(13)}<span>另存为新资源 → 主体设定</span></span></button>
+    </div>`;
+}
+
+function saveNodeToLibrary(nodeId, mode, targetSection) {
+  const n = wfNodes.find(x => x.id === nodeId); if (!n) return;
+  state.emptyDemo = false;
+  const inResIds = wfEdges.filter(e => e.to === n.id).map(e => wfNodes.find(x => x.id === e.from)?.resId).filter(Boolean);
+  const snapshot = n.type === 'tool' ? {
+    toolId: n.toolId, toolLabel: n.title, color: n.color, inColor: n.inColor, spatial: !!n.spatial,
+    model: n.params.model, ratio: n.params.ratio, resolution: n.params.resolution, seed: n.params.seed || 'Auto',
+    cost: n.params.cost, inputs: inResIds, prompt: n.params.prompt || '',
+  } : null;
+
+  if (mode === 'overwrite' && n.resId) {
+    const r = resources.find(x => x.id === n.resId);
+    if (r) { r.meta = `已更新定稿 · ${n.params?.model || 'v3'}`; if (n.art) r.art = n.art; if (snapshot) r.recipe = snapshot; }
+    n.savedInLib = true;
+    renderWorkflow(); renderResourceArea();
+    /* 策略 A：若该资产被 ≥2 个正式成品的 Recipe 引用，导演 Agent 在对话区轻递语义联动卡！ */
+    const dependents = resources.filter(x => x.recipe && x.recipe.inputs.includes(n.resId));
+    if (dependents.length >= 2) {
+      triggerAgentUpstreamSync(r.title, '主体外观与光影已更新');
+    } else {
+      showToast(`已覆盖更新「${r?.title || n.title}」定稿与配方快照`);
+    }
+  } else {
+    const newResId = 'res_sv_' + Date.now().toString(36);
+    resources.push({
+      id: newResId, section: targetSection || 'STORYBOARD',
+      title: n.title + (n.resId ? ' (新版)' : ''),
+      kind: getNodeKind(n), meta: `显式入库 · 含配方快照`,
+      nodeId: n.id, art: n.art || 'art-shot1', recipe: snapshot,
+    });
+    n.resId = newResId; n.savedInLib = true;
+    renderWorkflow(); renderResourceArea(); renderAsidePanel();
+    showToast(`已收入「${targetSection === 'SUBJECT' ? '主体设定' : '分镜序列'}」并保存配方快照`);
+  }
+}
+
+/* ====== 策略 A：面向 Agent 能力的语义级上游变更联动同步 ====== */
+function triggerAgentUpstreamSync(assetTitle, changeSummary) {
+  state.emptyDemo = false;
+  messages.push({
+    id: 'm_sync_' + Date.now(), role: 'agent',
+    text: `检测到核心资产「${assetTitle}」已更新定稿（${changeSummary}）。我扫描了全项目配方快照，发现 3 个关联成品，其中 2 个建议同步适配提示词并重跑，1 个远景可保留旧版省积分：`,
+    syncCard: {
+      done: false,
+      items: [
+        { resId: 'res_shot1_img', title: '镜头01 · 雨夜回眸首帧', note: '自动将提示词服装描述同步更新并重跑', cost: 12, checked: true },
+        { resId: 'res_shot2_img', title: '镜头02 · 撑伞转身',     note: '自动适配新服装描述并保留原雨夜街灯', cost: 20, checked: true },
+        { resId: 'res_shot4_arch',title: '镜头04 · 远景背影',     note: '人物占比极小，建议保留旧版省积分',   cost: 15, checked: false },
+      ],
+    },
+  });
+  if (state.mode === 'workflow') setChatFloatState('open');
+  renderChat();
+  showToast('导演机器人已分析受影响的下游镜头（无画布残留脏标记）');
+}
+
+function toggleSyncItem(msgId, idx) {
+  const m = messages.find(x => x.id === msgId);
+  if (!m || m.syncCard.done) return;
+  m.syncCard.items[idx].checked = !m.syncCard.items[idx].checked;
+  renderChat();
+}
+function runAgentSyncCard(msgId) {
+  const m = messages.find(x => x.id === msgId);
+  if (!m || m.syncCard.done) return;
+  const chosen = m.syncCard.items.filter(x => x.checked);
+  const totalCost = chosen.reduce((s, x) => s + x.cost, 0);
+  state.credits = Math.max(0, state.credits - totalCost);
+  document.getElementById('creditValue').textContent = state.credits.toLocaleString();
+  m.syncCard.done = true;
+  chosen.forEach(it => {
+    const r = resources.find(x => x.id === it.resId);
+    if (r) r.meta = '已随上游同步更新 · 定稿';
+  });
+  renderChat(); renderResourceArea();
+  showToast(`导演机器人已同步更新 ${chosen.length} 个关联镜头并自动适配提示词（⚡${totalCost}）`);
+}
+
+/* ====== 自由分组：框选 Ctrl+G 成组 / 整组拖拽 / 重命名 / 折叠(连线自动收敛) / 解散 ====== */
+function groupSelectedNodes() {
+  const valid = state.selectedNodeIds.filter(id => wfNodes.some(n => n.id === id));
+  if (!valid.length) { showToast('请先选中（或 Shift+框选）要成组的节点'); return; }
+  pushUndoSnapshot();
+  // 单层扁平铁律：先从旧组移出，再成新组
+  wfGroups.forEach(g => { g.nodeIds = g.nodeIds.filter(id => !valid.includes(id)); });
+  wfGroups = wfGroups.filter(g => g.nodeIds.length > 0);
+  const id = 'fg_' + Date.now().toString(36);
+  wfGroups.push({ id, label: `自定义工位 ${wfGroups.length + 1}`, nodeIds: [...valid] });
+  renderWorkflow(); renderAsidePanel();
+  showToast(`已将 ${valid.length} 个节点打成自由分组（可拖标题栏整组移动或折叠）`);
+}
+
+function renameFreeGroup(groupId) {
+  const g = wfGroups.find(x => x.id === groupId); if (!g) return;
+  const name = prompt('重命名自由分组（工位名称）：', g.label);
+  if (name && name.trim()) { pushUndoSnapshot(); g.label = name.trim(); renderWorkflowGroups(); renderAsidePanel(); }
+}
+function ungroupFreeGroup(groupId) {
+  pushUndoSnapshot();
+  wfGroups = wfGroups.filter(g => g.id !== groupId);
+  delete state.collapsedGroups[groupId];
+  renderWorkflow(); renderAsidePanel();
+  showToast('已解散自由分组（节点原地保留）');
+}
+function toggleGroupCollapse(groupId) {
+  state.collapsedGroups[groupId] = !state.collapsedGroups[groupId];
+  renderWorkflow();
+}
+
+function renderWorkflowGroups() {
+  const host = document.getElementById('wfGroupsLayer');
+  const padX = 22, padTop = 32, padB = 20;
+  host.innerHTML = wfGroups.map(g => {
+    if (state.collapsedGroups[g.id]) {
+      const first = wfNodes.find(n => n.id === g.nodeIds[0]);
+      const gx = first ? first.x : 180, gy = first ? first.y : 140;
+      return `
+        <div class="wf-group-collapsed" id="wfgrp_col_${g.id}" style="left:${gx}px;top:${gy}px" onclick="toggleGroupCollapse('${g.id}')">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0">
+            ${folderIconSvg(16)}
+            <div style="min-width:0">
+              <div style="font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${g.label}</div>
+              <div style="font-size:11px;color:var(--ink-3)">已折叠 ${g.nodeIds.length} 节点 · 跨组连线已收敛</div>
+            </div>
+          </div>
+          <span class="count-pill">展开</span>
+        </div>`;
+    }
+    const els = g.nodeIds.map(id => document.getElementById('wfnode_' + id)).filter(Boolean);
+    if (!els.length) return '';
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    els.forEach(el => {
+      minX = Math.min(minX, el.offsetLeft); minY = Math.min(minY, el.offsetTop);
+      maxX = Math.max(maxX, el.offsetLeft + el.offsetWidth); maxY = Math.max(maxY, el.offsetTop + el.offsetHeight);
+    });
+    const isHi = g.nodeIds.some(id => state.selectedNodeIds.includes(id));
+    return `
+      <div class="wf-group-frame ${isHi ? 'is-highlight' : ''}"
+           style="left:${minX - padX}px;top:${minY - padTop}px;width:${maxX - minX + padX * 2}px;height:${maxY - minY + padTop + padB}px">
+        <div class="wf-group-bar">
+          <span class="wf-group-pill" onmousedown="onGroupDragStart(event,'${g.id}')" ondblclick="event.stopPropagation();renameFreeGroup('${g.id}')" title="拖动整组平移 · 双击重命名">
+            ${folderIconSvg(13)}<span>${g.label}</span>
+          </span>
+          <div class="wf-group-actions">
+            <button class="grp-mini-btn" onclick="event.stopPropagation();openSkillExtractTip('${g.label}')">沉淀 Skill</button>
+            <button class="grp-mini-btn" onclick="event.stopPropagation();toggleGroupCollapse('${g.id}')">折叠</button>
+            <button class="grp-mini-btn" onclick="event.stopPropagation();ungroupFreeGroup('${g.id}')">解散</button>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+/* 连线渲染：组折叠时，跨组连线自动收敛到折叠胶囊左右边缘不断开！ */
+function getEdgeEndpoint(nodeId, side) {
+  const el = document.getElementById('wfnode_' + nodeId);
+  if (el) return { x: side === 'out' ? el.offsetLeft + el.offsetWidth : el.offsetLeft, y: el.offsetTop + 102, collapsedGroup: null };
+  const grp = wfGroups.find(g => state.collapsedGroups[g.id] && g.nodeIds.includes(nodeId));
+  if (grp) {
+    const colEl = document.getElementById('wfgrp_col_' + grp.id);
+    if (colEl) return { x: side === 'out' ? colEl.offsetLeft + colEl.offsetWidth : colEl.offsetLeft, y: colEl.offsetTop + colEl.offsetHeight / 2, collapsedGroup: grp.id };
+  }
+  return null;
+}
+
+function renderWorkflowEdges(draftLine) {
+  const svg = document.getElementById('wfEdgesSvg');
+  let html = wfEdges.map(e => {
+    const p1 = getEdgeEndpoint(e.from, 'out');
+    const p2 = getEdgeEndpoint(e.to, 'in');
+    if (!p1 || !p2) return '';
+    if (p1.collapsedGroup && p1.collapsedGroup === p2.collapsedGroup) return '';
+    const fn = wfNodes.find(x => x.id === e.from);
+    const dx = Math.max(52, Math.abs(p2.x - p1.x) * 0.42);
+    const d = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}`;
+    const cls = e.status === 'pending' ? 'wf-edge-path is-pending' : 'wf-edge-path';
+    const strokeAttr = e.status === 'active' && fn ? `style="stroke:${fn.color}"` : '';
+    return `<path class="${cls}" ${strokeAttr} d="${d}" ondblclick="deleteEdge('${e.id}')"><title>双击断开连线</title></path>`;
+  }).join('');
+  if (draftLine) html += `<path class="wf-edge-draft" d="${draftLine}"/>`;
+  svg.innerHTML = html;
+}
+function deleteEdge(edgeId) { pushUndoSnapshot(); wfEdges = wfEdges.filter(e => e.id !== edgeId); renderWorkflowEdges(); showToast('已断开连线（Ctrl+Z 可撤销）'); }
+
+/* 空间涂抹重绘浮层 */
+function openSpatialPaintModal(nodeId) {
+  const n = wfNodes.find(x => x.id === nodeId);
+  document.getElementById('modalRoot').innerHTML = `
+    <div class="modal-backdrop" onclick="closeModal()">
+      <div class="modal-card" onclick="event.stopPropagation()">
+        <div class="modal-head"><strong>空间涂抹重绘 · ${n.title}</strong><button class="icon-mini" onclick="closeModal()">✕</button></div>
+        <div class="modal-body">
+          <div style="font-size:12px;color:var(--ink-2)">按住鼠标左键涂抹局部重绘区域（Mask），确认后回填至工作流节点：</div>
+          <div class="paint-stage ${n.art || 'art-shot2'}"><canvas id="maskCanvas" width="600" height="280"></canvas></div>
+        </div>
+        <div class="modal-foot" style="flex-direction:row;justify-content:space-between;align-items:center">
+          <button class="pill-btn is-soft" onclick="document.getElementById('maskCanvas')?.getContext('2d').clearRect(0,0,600,280)">清空涂抹</button>
+          <div style="display:flex;gap:8px"><button class="pill-btn" onclick="closeModal()">取消</button><button class="dark-cta" onclick="closeModal();runWorkflowNode('${nodeId}')">确认 Mask 并运行</button></div>
+        </div>
+      </div>
+    </div>`;
+  const cv = document.getElementById('maskCanvas');
+  if (!cv) return;
+  const ctx = cv.getContext('2d'); let painting = false;
+  const pos = (e) => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * (600 / r.width), y: (e.clientY - r.top) * (280 / r.height) }; };
+  cv.onmousedown = (e) => { painting = true; const p = pos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); };
+  cv.onmousemove = (e) => { if (!painting) return; const p = pos(e); ctx.strokeStyle = 'rgba(58,130,246,0.72)'; ctx.lineWidth = 26; ctx.lineCap = 'round'; ctx.lineTo(p.x, p.y); ctx.stroke(); };
+  window.addEventListener('mouseup', () => { painting = false; });
+}
+
+/* 添加工具节点 + 自动排版 + 小地图 */
+function appendToolNode(sourceNodeId, tool, customPos) {
+  pushUndoSnapshot();
+  const src = sourceNodeId ? wfNodes.find(n => n.id === sourceNodeId) : null;
+  const id = 'n_t_' + Date.now().toString(36);
+  wfNodes.push({
+    id, type: 'tool', resId: null, title: tool.label, toolId: tool.id, kind: tool.kind,
+    color: tool.color, inColor: tool.inColor || tool.color, spatial: !!tool.spatial,
+    x: customPos ? customPos.x : (src ? src.x + 340 : 480),
+    y: customPos ? customPos.y : (src ? src.y + 12 : 260),
+    status: 'idle', art: '', savedInLib: false, settingsOpen: false,
+    params: {
+      subMode: 'Omni', model: tool.kind === 'VIDEO' ? 'Seedance 2.5' : 'Flux 2 Pro',
+      ratio: '16:9', resolution: tool.kind === 'VIDEO' ? '1080p' : '2K', duration: '5s',
+      audioOn: true, seed: 'Auto', prompt: `执行「${tool.label}」，保持画面与主体一致`, cost: tool.cost,
+    },
+  });
+  if (src) {
+    wfEdges.push({ id: 'e_' + id, from: src.id, to: id, status: 'pending' });
+    const srcGrp = wfGroups.find(g => g.nodeIds.includes(src.id));
+    if (srcGrp) srcGrp.nodeIds.push(id);
+  }
+  state.expandedNodeId = id; state.selectedNodeIds = [id];
+  renderWorkflow(); renderAsidePanel();
+  return id;
+}
+
+function openAddNodeMenu(e, sourceNodeId, customPos) {
+  e.stopPropagation();
+  const x = Math.min((e.clientX || 320), window.innerWidth - 250);
+  const y = Math.min((e.clientY || window.innerHeight - 320), window.innerHeight - 310);
+  const list = [...ATOMIC_TOOLS.IMAGE.slice(0, 4), ...ATOMIC_TOOLS.VIDEO.slice(0, 3)];
+  const posArg = customPos ? JSON.stringify(customPos) : 'null';
+  document.getElementById('ctxMenuRoot').innerHTML = `
+    <div class="ctx-menu" style="left:${x}px;top:${Math.max(60, y - 160)}px">
+      <div class="ctx-head"><span>${sourceNodeId ? '串联下游原子工具' : '添加原子工具节点'}</span></div>
+      ${list.map(t => `
+        <button class="ctx-item" onclick="closeCtxMenu();const id=appendToolNode(${sourceNodeId ? `'${sourceNodeId}'` : 'null'}, ${JSON.stringify(t).replace(/"/g, '&quot;')}, ${posArg});focusWorkflowNode(id)">
+          <span class="ctx-item-left"><span class="sec-dot" style="background:${t.color}"></span><span>${t.label}</span></span>
+          <span class="ctx-sub">⚡${t.cost}</span>
+        </button>`).join('')}
+      ${!sourceNodeId && state.selectedNodeIds.length ? `<div class="ctx-divider"></div><button class="ctx-item" onclick="closeCtxMenu();groupSelectedNodes()"><span class="ctx-item-left">${folderIconSvg(13)}<span>将选中节点打成自由分组</span></span><span class="ctx-sub">Ctrl+G</span></button>` : ''}
+    </div>`;
+}
+function openCanvasContextMenu(e) {
+  if (e.target.closest('.wf-node, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-minimap')) return;
+  e.preventDefault();
+  const rect = document.getElementById('workflowLayer').getBoundingClientRect();
+  openAddNodeMenu(e, null, { x: Math.round((e.clientX - rect.left - state.cam.x) / state.cam.scale), y: Math.round((e.clientY - rect.top - state.cam.y) / state.cam.scale) });
+}
+
+function autoLayoutWorkflow() {
+  pushUndoSnapshot();
+  const sources = wfNodes.filter(n => n.type !== 'tool');
+  const tools = wfNodes.filter(n => n.type === 'tool');
+  sources.forEach((n, i) => { n.x = 54; n.y = 66 + i * 165; });
+  tools.forEach((n, i) => { n.x = 386 + (i % 2) * 330; n.y = 120 + Math.floor(i / 2) * 350; });
+  fitWorkflowCanvas(); renderWorkflow(); showToast('已自动整理画布布局');
+}
+
+function renderMinimap() {
+  const svg = document.getElementById('minimapSvg'); if (!svg) return;
+  const sc = 0.095;
+  svg.innerHTML = wfNodes.map(n => `<rect x="${Math.max(4, n.x * sc + 10)}" y="${Math.max(14, n.y * sc + 10)}" width="${(n.id === state.expandedNodeId ? 332 : 248) * sc}" height="14" rx="3" fill="${state.selectedNodeIds.includes(n.id) ? '#181818' : n.color}" opacity="0.85"/>`).join('');
+}
+function onMinimapClick(e) {
+  const r = e.currentTarget.getBoundingClientRect();
+  const wx = (e.clientX - r.left - 10) / 0.095, wy = (e.clientY - r.top - 10) / 0.095;
+  const vw = document.getElementById('stageViewport').clientWidth, vh = document.getElementById('stageViewport').clientHeight;
+  state.cam.x = Math.round(vw * 0.5 - wx * state.cam.scale);
+  state.cam.y = Math.round(vh * 0.5 - wy * state.cam.scale);
+  applyCameraTransform();
+}
+
+function applyCameraTransform() {
+  document.getElementById('wfWorld').style.transform = `translate(${state.cam.x}px, ${state.cam.y}px) scale(${state.cam.scale})`;
+  document.getElementById('zoomLabel').textContent = Math.round(state.cam.scale * 100) + '%';
+}
+function zoomCanvas(d) { state.cam.scale = Math.min(1.4, Math.max(0.5, +(state.cam.scale + d).toFixed(2))); applyCameraTransform(); }
+function fitWorkflowCanvas() { state.cam = { x: 82, y: 62, scale: 0.88 }; applyCameraTransform(); }
+function focusWorkflowNode(nodeId) {
+  const n = wfNodes.find(x => x.id === nodeId); if (!n) return;
+  wfGroups.forEach(g => { if (g.nodeIds.includes(nodeId) && state.collapsedGroups[g.id]) state.collapsedGroups[g.id] = false; });
+  state.selectedNodeIds = [nodeId];
+  const vw = document.getElementById('stageViewport').clientWidth, vh = document.getElementById('stageViewport').clientHeight;
+  state.cam.scale = 0.92;
+  state.cam.x = Math.round((vw + (state.asideOpen ? 160 : 0)) * 0.5 - (n.x + 150) * state.cam.scale);
+  state.cam.y = Math.round(vh * 0.45 - (n.y + 140) * state.cam.scale);
+  renderWorkflow(); renderAsidePanel();
+  const el = document.getElementById('wfnode_' + nodeId);
+  if (el) { el.classList.remove('is-pulse'); void el.offsetWidth; el.classList.add('is-pulse'); }
+}
+
+/* 节点拖拽 + 自由分组整组拖拽 + 端口拉线 + Shift 框选 */
+let dragInfo = null;
+function onGroupDragStart(e, groupId) {
+  e.stopPropagation();
+  const g = wfGroups.find(x => x.id === groupId); if (!g) return;
+  state.selectedNodeIds = [...g.nodeIds];
+  const origins = g.nodeIds.map(id => wfNodes.find(x => x.id === id)).filter(Boolean).map(n => ({ node: n, ox: n.x, oy: n.y }));
+  dragInfo = { kind: 'nodes', origins, sx: e.clientX, sy: e.clientY, moved: false };
+}
+function onNodeMouseDown(e, nodeId) {
+  if (e.target.closest('button, textarea, select, input, .port-in, .port-out')) return;
+  e.stopPropagation();
+  if (!state.selectedNodeIds.includes(nodeId)) {
+    state.selectedNodeIds = (e.shiftKey || e.ctrlKey || e.metaKey) ? [...state.selectedNodeIds, nodeId] : [nodeId];
+  }
+  document.querySelectorAll('.wf-node').forEach(el => el.classList.toggle('is-selected', state.selectedNodeIds.includes(el.id.replace('wfnode_', ''))));
+  renderWorkflowGroups(); renderMinimap();
+  const origins = state.selectedNodeIds.map(id => wfNodes.find(x => x.id === id)).filter(Boolean).map(n => ({ node: n, ox: n.x, oy: n.y }));
+  dragInfo = { kind: 'nodes', origins, sx: e.clientX, sy: e.clientY, moved: false };
+}
+function onNodeDblClick(e, nodeId) {
+  if (e.target.closest('button, textarea, select, input')) return;
+  const n = wfNodes.find(x => x.id === nodeId);
+  if (n?.type === 'tool') toggleExpandNode(nodeId);
+}
+function onPortOutMouseDown(e, fromId) {
+  e.stopPropagation();
+  const el = document.getElementById('wfnode_' + fromId);
+  dragInfo = { kind: 'wire', fromId, x1: el.offsetLeft + el.offsetWidth, y1: el.offsetTop + 102 };
+}
+function onPortInMouseUp(e, toId) {
+  if (!dragInfo || dragInfo.kind !== 'wire' || dragInfo.fromId === toId) return;
+  e.stopPropagation();
+  if (!wfEdges.some(ed => ed.from === dragInfo.fromId && ed.to === toId)) {
+    pushUndoSnapshot();
+    wfEdges.push({ id: 'e_' + Date.now().toString(36), from: dragInfo.fromId, to: toId, status: 'pending' });
+    showToast('已连接节点数据流（双击连线可断开）');
+  }
+  dragInfo = null; renderWorkflow();
+}
+
+const wfLayer = document.getElementById('workflowLayer');
+wfLayer.addEventListener('mousedown', (e) => {
+  if (e.target.closest('.wf-node, .wf-group-bar, .wf-group-collapsed, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-minimap')) return;
+  if (e.shiftKey) {
+    dragInfo = { kind: 'marquee', sx: e.clientX, sy: e.clientY };
+    const box = document.getElementById('marqueeBox');
+    box.style.display = 'block'; box.style.left = e.clientX + 'px'; box.style.top = e.clientY + 'px'; box.style.width = '0'; box.style.height = '0';
+  } else {
+    dragInfo = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: state.cam.x, oy: state.cam.y };
+    document.getElementById('wfWorld').classList.add('is-panning');
+  }
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (!dragInfo) return;
+  if (dragInfo.kind === 'pan') {
+    state.cam.x = dragInfo.ox + (e.clientX - dragInfo.sx);
+    state.cam.y = dragInfo.oy + (e.clientY - dragInfo.sy);
+    applyCameraTransform();
+  } else if (dragInfo.kind === 'nodes') {
+    if (!dragInfo.moved) { pushUndoSnapshot(); dragInfo.moved = true; }
+    const dx = (e.clientX - dragInfo.sx) / state.cam.scale, dy = (e.clientY - dragInfo.sy) / state.cam.scale;
+    dragInfo.origins.forEach(item => {
+      item.node.x = Math.round(item.ox + dx); item.node.y = Math.round(item.oy + dy);
+      const el = document.getElementById('wfnode_' + item.node.id);
+      if (el) { el.style.left = item.node.x + 'px'; el.style.top = item.node.y + 'px'; }
+    });
+    renderWorkflowGroups(); renderWorkflowEdges(); renderMinimap();
+  } else if (dragInfo.kind === 'wire') {
+    const r = wfLayer.getBoundingClientRect();
+    const x2 = (e.clientX - r.left - state.cam.x) / state.cam.scale, y2 = (e.clientY - r.top - state.cam.y) / state.cam.scale;
+    const dx = Math.max(40, Math.abs(x2 - dragInfo.x1) * 0.42);
+    renderWorkflowEdges(`M ${dragInfo.x1} ${dragInfo.y1} C ${dragInfo.x1 + dx} ${dragInfo.y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`);
+  } else if (dragInfo.kind === 'marquee') {
+    const box = document.getElementById('marqueeBox');
+    box.style.left = Math.min(e.clientX, dragInfo.sx) + 'px';
+    box.style.top = Math.min(e.clientY, dragInfo.sy) + 'px';
+    box.style.width = Math.abs(e.clientX - dragInfo.sx) + 'px';
+    box.style.height = Math.abs(e.clientY - dragInfo.sy) + 'px';
+  }
+});
+
+window.addEventListener('mouseup', () => {
+  if (!dragInfo) return;
+  if (dragInfo.kind === 'wire') renderWorkflowEdges();
+  if (dragInfo.kind === 'marquee') {
+    const box = document.getElementById('marqueeBox');
+    const br = box.getBoundingClientRect(); box.style.display = 'none';
+    const picked = [];
+    wfNodes.forEach(n => {
+      const el = document.getElementById('wfnode_' + n.id); if (!el) return;
+      const nr = el.getBoundingClientRect();
+      if (nr.left < br.right && nr.right > br.left && nr.top < br.bottom && nr.bottom > br.top) picked.push(n.id);
+    });
+    if (picked.length) { state.selectedNodeIds = picked; renderWorkflow(); showToast(`已框选 ${picked.length} 个节点（按 Ctrl+G 可成自由分组）`); }
+  }
+  document.getElementById('wfWorld').classList.remove('is-panning');
+  dragInfo = null;
+});
+wfLayer.addEventListener('wheel', (e) => { if (state.mode !== 'workflow') return; e.preventDefault(); zoomCanvas(e.deltaY > 0 ? -0.06 : 0.06); }, { passive: false });
+
+/* ============================================================================
+   6. 简洁对话区（审批卡 + 批量验收卡 + Agent 语义上游联动卡）
+   ============================================================================ */
+function renderRefRichText(text) {
+  return text.replace(/\{\{(\w+)\}\}/g, (_, resId) => {
+    const r = resources.find(x => x.id === resId);
+    return r ? `<span class="ref-link" onclick="jumpToRef('${resId}')">@${r.title}</span>` : resId;
+  });
+}
+function jumpToRef(resId) {
+  const r = resources.find(x => x.id === resId); if (!r) return;
+  if (state.mode === 'workflow' && r.nodeId && wfNodes.find(n => n.id === r.nodeId)) focusWorkflowNode(r.nodeId);
+  else { setWorkspaceMode('resource', { focusResId: resId }); }
+}
+function addRefToChat(resId) {
+  if (!state.composerRefs.includes(resId)) state.composerRefs.push(resId);
+  if (state.mode === 'workflow' && state.workflowChat === 'fab') setChatFloatState('open');
+  renderComposerRefs(); document.getElementById('chatInput').focus();
+}
+function mentionNodeInChat(nodeId) {
+  const n = wfNodes.find(x => x.id === nodeId);
+  if (n?.resId) addRefToChat(n.resId);
+  else { setChatFloatState('open'); document.getElementById('chatInput').value += `@${n.title} `; document.getElementById('chatInput').focus(); }
+}
+function renderComposerRefs() {
+  document.getElementById('composerRefs').innerHTML = state.composerRefs.map(id => {
+    const r = resources.find(x => x.id === id);
+    return `<span class="composer-ref-chip">@${r.title} <button onclick="state.composerRefs=state.composerRefs.filter(x=>x!=='${id}');renderComposerRefs()">×</button></span>`;
+  }).join('');
+}
+
+function renderChat() {
+  const list = document.getElementById('chatMessages');
+  const visibleMsgs = state.emptyDemo ? [] : messages;
+  if (!visibleMsgs.length) {
+    list.innerHTML = `<div class="chat-time-stamp" style="margin-top:42px">今天 · 新项目</div>
+      <div class="msg is-agent"><div class="msg-bubble">你好！我是导演机器人。直接告诉我你想拍什么短片，或拖入参考图；我会帮你安排工位，上游定稿改了也能帮你语义级联动更新下游镜头。</div></div>`;
+    updatePendingBadge(); return;
+  }
+  list.innerHTML = `<div class="chat-time-stamp">今天 上午 09:00</div>` + visibleMsgs.map(m => `
+    <div class="msg ${m.role === 'user' ? 'is-user' : 'is-agent'}">
+      <div class="msg-bubble">${renderRefRichText(m.text)}</div>
+      ${m.approval ? renderApprovalCard(m.approval) : ''}
+      ${m.batchReview ? renderBatchReviewCard(m.id, m.batchReview) : ''}
+      ${m.syncCard ? renderSyncCard(m.id, m.syncCard) : ''}
+    </div>`).join('');
+  list.scrollTop = list.scrollHeight;
+  updatePendingBadge();
+}
+
+function renderApprovalCard(ap) {
+  const done = ap.status === 'done';
+  return `
+    <div class="chat-card">
+      <div class="chat-card-head">
+        <span class="chat-card-title"><span class="sec-dot" style="background:var(--c-mint)"></span>${ap.title}</span>
+        <span class="status-chip ${done ? 'is-done' : ''}">${done ? '已完成' : '待确认'}</span>
+      </div>
+      <div class="ap-grid">
+        <div class="ap-kv"><div class="ap-k">模型</div><div class="ap-v">${ap.model}</div></div>
+        <div class="ap-kv"><div class="ap-k">规格</div><div class="ap-v">${ap.spec}</div></div>
+        <div class="ap-kv"><div class="ap-k">Audio</div><div class="ap-v">${ap.audio}</div></div>
+        <div class="ap-kv"><div class="ap-k">预计消耗</div><div class="ap-v tabular">⚡ ${ap.cost}</div></div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="dark-cta" style="flex:1" onclick="setWorkspaceMode('workflow',{focusNodeId:'${ap.nodeId}'})">${done ? '在画布查看 / 覆盖重抽 ↗' : '打开工作流画布微调 ↗'}</button>
+        ${done ? '' : `<button class="pill-btn" style="flex:1;justify-content:center" onclick="runWorkflowNode('${ap.nodeId}')">直接确认执行</button>`}
+      </div>
+    </div>`;
+}
+
+function renderSyncCard(msgId, sc) {
+  const chosen = sc.items.filter(x => x.checked);
+  const sum = chosen.reduce((s, x) => s + x.cost, 0);
+  return `
+    <div class="chat-card">
+      <div class="chat-card-head">
+        <span class="chat-card-title">上游定稿变更 · 语义联动评估</span>
+        <span class="status-chip ${sc.done ? 'is-done' : ''}">${sc.done ? '已同步' : `建议更新 ${chosen.length}/${sc.items.length}`}</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        ${sc.items.map((it, i) => `
+          <div class="sync-item ${it.checked ? 'is-on' : ''}" onclick="toggleSyncItem('${msgId}',${i})">
+            <span class="sync-chk">${it.checked ? '✓' : ''}</span>
+            <div style="flex:1;min-width:0">
+              <div style="font-size:12px;font-weight:700;display:flex;justify-content:space-between"><span>${it.title}</span><span class="tabular" style="color:var(--ink-2)">⚡${it.cost}</span></div>
+              <div style="font-size:11px;color:var(--ink-2);margin-top:1px">${it.note}</div>
+            </div>
+          </div>`).join('')}
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="dark-cta" style="flex:1" ${sc.done || !chosen.length ? 'disabled' : ''} onclick="runAgentSyncCard('${msgId}')">
+          ${sc.done ? '已完成语义同步' : `同步更新勾选的 ${chosen.length} 项 (⚡${sum})`}
+        </button>
+        ${sc.done ? '' : `<button class="pill-btn is-soft" onclick="messages.find(x=>x.id==='${msgId}').syncCard.done=true;renderChat()">忽略</button>`}
+      </div>
+    </div>`;
+}
+
+function renderBatchReviewCard(msgId, br) {
+  const pickedCount = br.items.filter(x => x.picked).length;
+  return `
+    <div class="chat-card">
+      <div class="chat-card-head">
+        <span class="chat-card-title">批量分镜成果验收（4 镜）</span>
+        <span class="status-chip ${br.saved ? 'is-done' : ''}">${br.saved ? '已入库' : `已勾选 ${pickedCount}/4`}</span>
+      </div>
+      <div class="batch-grid">
+        ${br.items.map((it, i) => `
+          <div class="batch-item ${it.picked ? 'is-picked' : ''}" onclick="toggleBatchPick('${msgId}',${i})">
+            <div class="batch-thumb ${it.art}"><span class="batch-pick-dot">${it.picked ? '✓' : ''}</span></div>
+            <div class="batch-foot"><span>${it.title}</span><span style="color:var(--ink-3);font-weight:500" onclick="event.stopPropagation();setWorkspaceMode('workflow')">微调</span></div>
+          </div>`).join('')}
+      </div>
+      <button class="dark-cta" ${br.saved || !pickedCount ? 'disabled' : ''} onclick="commitBatchReview('${msgId}')">
+        ${br.saved ? '已批量收入资源库' : `一键将 ${pickedCount} 项收入资源库`}
+      </button>
+    </div>`;
+}
+
+function simulateBatchReview() {
+  state.emptyDemo = false;
+  messages.push({
+    id: 'm_br_' + Date.now(), role: 'agent',
+    text: '已批量生成 4 个分镜候选画面。勾选满意项即可连同配方快照一键收入资源库：',
+    batchReview: {
+      saved: false,
+      items: [
+        { title: '镜头03 · 霓虹特写', art: 'art-shot3', picked: true },
+        { title: '镜头04 · 雨滴近景', art: 'art-shot1', picked: true },
+        { title: '镜头05 · 背影远景', art: 'art-street', picked: true },
+        { title: '镜头06 · 废片示例', art: 'art-shot2', picked: false },
+      ],
+    },
+  });
+  if (state.mode === 'workflow') setChatFloatState('open');
+  renderChat();
+}
+function toggleBatchPick(msgId, idx) { const m = messages.find(x => x.id === msgId); if (!m || m.batchReview.saved) return; m.batchReview.items[idx].picked = !m.batchReview.items[idx].picked; renderChat(); }
+function commitBatchReview(msgId) {
+  const m = messages.find(x => x.id === msgId); if (!m || m.batchReview.saved) return;
+  const chosen = m.batchReview.items.filter(x => x.picked);
+  chosen.forEach(it => {
+    resources.push({
+      id: 'res_b_' + Math.random().toString(36).slice(2, 7), section: 'STORYBOARD', title: it.title, kind: 'IMAGE',
+      meta: '批量验收已入库 · 含配方快照', nodeId: null, art: it.art,
+      recipe: { toolId: 'image.generate', toolLabel: '批量分镜生成', color: '#3a82f6', inColor: '#3a82f6', model: 'Flux 2 Pro', ratio: '16:9', resolution: '2K', seed: '55102', cost: 12, inputs: ['res_linfeng', 'res_street'], prompt: `${it.title}，延续雨夜电影风格` },
+    });
+  });
+  m.batchReview.saved = true; renderChat(); renderResourceArea(); renderAsidePanel();
+  showToast(`已将勾选的 ${chosen.length} 张分镜及配方快照收入资源库`);
+}
+
+function updatePendingBadge() {
+  const cnt = messages.filter(m => (m.approval && m.approval.status === 'pending') || (m.batchReview && !m.batchReview.saved) || (m.syncCard && !m.syncCard.done)).length;
+  const el = document.getElementById('chatPendingBadge');
+  el.textContent = cnt; el.style.display = cnt ? 'inline-block' : 'none';
+}
+
+function sendUserMessage() {
+  const input = document.getElementById('chatInput');
+  const raw = input.value.trim();
+  if (!raw && !state.composerRefs.length) return;
+  state.emptyDemo = false;
+  const prefix = state.composerRefs.map(id => `{{${id}}}`).join(' ');
+  messages.push({ id: 'm_' + Date.now(), role: 'user', text: [prefix, raw].filter(Boolean).join(' ') });
+  input.value = ''; state.composerRefs = []; renderComposerRefs(); renderChat(); renderResourceArea();
+
+  setTimeout(() => {
+    if (raw.includes('同步') || raw.includes('更新')) {
+      triggerAgentUpstreamSync('林风 · 主角定妆照', '按你的指令扫描全项目依赖');
+      return;
+    }
+    const newId = appendToolNode('n_shot2', ATOMIC_TOOLS.IMAGE[3]);
+    messages.push({
+      id: 'm_a_' + Date.now(), role: 'agent',
+      text: '收到！我已在画布里为你挂载了 4x 超分精修节点，你可以直接确认执行，或点进画布微调参数：',
+      approval: { id: 'ap_' + Date.now(), nodeId: newId, title: '4x 超分精修 · 镜头02', status: 'pending', model: 'Flux 2 Pro', spec: '16:9 · 4K', audio: '无', cost: 15 },
+    });
+    renderChat();
+  }, 360);
+}
+
+/* ============================================================================
+   7. 剪辑台、导出、空白演示 & 快捷键
+   ============================================================================ */
+function toggleTimelineDrawer(force) {
+  state.timelineOpen = (typeof force === 'boolean') ? force : !state.timelineOpen;
+  document.getElementById('timelineDrawer').classList.toggle('is-open', state.timelineOpen);
+}
+function openExportModal() {
+  document.getElementById('modalRoot').innerHTML = `
+    <div class="modal-backdrop" onclick="closeModal()">
+      <div class="modal-card" style="width:440px" onclick="event.stopPropagation()">
+        <div class="modal-head"><strong>导出成片 · 第1集</strong><button class="icon-mini" onclick="closeModal()">✕</button></div>
+        <div class="modal-body" style="background:var(--bg-surface)">
+          <div class="ap-kv"><div class="ap-k">封装格式</div><div class="ap-v">MP4 (H.264) / Apple ProRes 422</div></div>
+          <div class="ap-kv"><div class="ap-k">分辨率与帧率</div><div class="ap-v">3840 × 2160 (4K) · 24 fps · 含原生音轨</div></div>
+        </div>
+        <div class="modal-foot" style="flex-direction:row;justify-content:flex-end">
+          <button class="pill-btn" onclick="closeModal()">取消</button>
+          <button class="dark-cta" onclick="closeModal();showToast('开始渲染 4K 成片（完成后自动下载）')">开始导出成片</button>
+        </div>
+      </div>
+    </div>`;
+}
+function openSkillExtractTip(label) { showToast(`已选中「${label || '当前工位'}」→ Skill 沉淀入口（下阶段展开三态标参与双态折叠）`); }
+function toggleEmptyProjectDemo() {
+  state.emptyDemo = !state.emptyDemo;
+  document.getElementById('btnEmptyToggle').textContent = state.emptyDemo ? '恢复示例项目' : '空白项目演示';
+  renderResourceArea(); renderChat();
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, textarea, select')) return;
+  if (e.key === 'Tab') { e.preventDefault(); setWorkspaceMode(state.mode === 'resource' ? 'workflow' : 'resource'); }
+  if (e.key === 'Escape') { closeCtxMenu(); closeModal(); }
+  if (state.mode === 'workflow') {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') { e.preventDefault(); groupSelectedNodes(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoCanvas(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redoCanvas(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && state.selectedNodeIds.length) {
+      state.clipboard = wfNodes.filter(n => state.selectedNodeIds.includes(n.id) && n.type !== 'spec');
+      showToast(`已复制 ${state.clipboard.length} 个节点`);
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && state.clipboard?.length) {
+      pushUndoSnapshot();
+      const newIds = [];
+      state.clipboard.forEach(src => {
+        const copy = JSON.parse(JSON.stringify(src));
+        copy.id = 'n_cp_' + Math.random().toString(36).slice(2, 7);
+        copy.x += 40; copy.y += 40; copy.resId = null; copy.savedInLib = false;
+        wfNodes.push(copy); newIds.push(copy.id);
+      });
+      state.selectedNodeIds = newIds; renderWorkflow(); renderAsidePanel(); showToast('已粘贴节点副本');
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedNodeIds.length) {
+      pushUndoSnapshot();
+      const del = new Set(state.selectedNodeIds.filter(id => id !== 'n_agents'));
+      wfNodes = wfNodes.filter(n => !del.has(n.id));
+      wfEdges = wfEdges.filter(ed => !del.has(ed.from) && !del.has(ed.to));
+      wfGroups.forEach(g => { g.nodeIds = g.nodeIds.filter(id => !del.has(id)); });
+      wfGroups = wfGroups.filter(g => g.nodeIds.length > 0);
+      state.selectedNodeIds = []; renderWorkflow(); renderAsidePanel();
+      showToast('已删除选中画布节点（若空组已自动清理，Ctrl+Z 可撤销）');
+    }
+  }
+});
+
+renderResourceArea();
+renderAsidePanel();
+renderWorkflow();
+renderChat();
+</script>
+</body>
+</html>
