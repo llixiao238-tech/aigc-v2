@@ -38,15 +38,15 @@ export const CREATOR_STEPS: OnboardingStep[] = [
   {
     key: 'split_shots',
     title: 'AI 拆分镜',
-    desc: '把剧本正文拆成一条条分镜。列表顶部按钮和画布右键文本节点，是同一个功能。',
-    route: /^\/workshop\/\d+\/episodes\/\d+\/?$/,
+    desc: '把剧本正文拆成一条条分镜，并在工作台画布中继续编排。',
+    route: /^\/workshop\/\d+\/?$/,
     selector: '[data-tour="split-shots"]',
   },
   {
     key: 'first_video',
     title: '生成第一个视频',
-    desc: '选中一条分镜，挑好参考图与时长，就能生成视频；整条链路到此闭环。',
-    route: /^\/workshop\/\d+\/episodes\/\d+\/?$/,
+    desc: '在工作台画布或对话助手中选好参考图与时长，就能生成视频；整条链路到此闭环。',
+    route: /^\/workshop\/\d+\/?$/,
     selector: '[data-tour="generate-video"]',
   },
 ]

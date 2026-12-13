@@ -1,5 +1,6 @@
 package com.aigc.platform.workshop;
 
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ContentDisposition;
@@ -33,7 +34,13 @@ import java.util.Map;
 public class WorkspaceNodeController {
 
     private final WorkspaceNodeService workspaceNodeService;
+    private final WorkspaceWorkflowService workspaceWorkflowService;
     private final ProjectAccessGuard guard;
+
+    private Long currentUserId(HttpServletRequest req) {
+        Object attr = req.getAttribute("userId");
+        return attr instanceof Number n ? n.longValue() : 1L;
+    }
 
     @GetMapping("/nodes")
     public List<WorkspaceNode> listNodes(@PathVariable Long projectId) {
@@ -117,6 +124,40 @@ public class WorkspaceNodeController {
         return ResponseEntity.ok().headers(headers).body(zip);
     }
 
+    @GetMapping("/workflow")
+    public Map<String, Object> getWorkflowGraph(@PathVariable Long projectId) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowService.getGraph(projectId);
+    }
+
+    @PutMapping("/workflow")
+    public Map<String, Object> saveWorkflowGraph(@PathVariable Long projectId,
+                                                 @RequestBody SaveWorkflowGraphRequest req) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowService.saveGraph(projectId, req.getGraphJson());
+    }
+
+    @PostMapping("/workflow/run-node")
+    public Map<String, Object> runCanvasToolNode(@PathVariable Long projectId,
+                                                 @RequestBody RunCanvasToolRequest req,
+                                                 HttpServletRequest httpReq) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowService.runCanvasToolNode(projectId, currentUserId(httpReq), req);
+    }
+
+    @PostMapping("/nodes/{nodeId}/save-to-library")
+    public Asset saveNodeToLibrary(@PathVariable Long projectId, @PathVariable Long nodeId) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowService.saveNodeToPersonalLibrary(projectId, nodeId);
+    }
+
+    @PostMapping("/import-library")
+    public List<WorkspaceNode> importFromLibrary(@PathVariable Long projectId,
+                                                 @RequestBody ImportLibraryRequest req) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowService.importFromPersonalLibrary(projectId, req.getParentId(), req.getAssetIds());
+    }
+
     // --- DTOs ---
 
     @Data
@@ -172,5 +213,34 @@ public class WorkspaceNodeController {
         private Double canvasY;
         private Double canvasW;
         private Double canvasH;
+    }
+
+    @Data
+    public static class SaveWorkflowGraphRequest {
+        private String graphJson;
+    }
+
+    @Data
+    public static class RunCanvasToolRequest {
+        private String wfNodeId;
+        private String toolId;
+        private String mediaType;
+        private String prompt;
+        private String model;
+        private String aspectRatio;
+        private String resolution;
+        private Integer durationSec;
+        private String mode;
+        private List<String> referenceFileRefs;
+        /** 与 referenceFileRefs 等长的 @图N 标记；无标记的参考传空串 */
+        private List<String> referenceLabels;
+        /** 用户通过 / 挂载的技能 externalId，后端运行前预载技能正文 */
+        private List<String> skillIds;
+    }
+
+    @Data
+    public static class ImportLibraryRequest {
+        private Long parentId;
+        private List<Long> assetIds;
     }
 }

@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { CHAT_MIN_WIDTH } from './workspaceStore'
+import InlineRichComposer, {
+  type InlineComposerPayload,
+  type InlineRichComposerHandle,
+  type PinnedSkillRef,
+} from './InlineRichComposer'
 import {
   AlertCircle,
   ArrowDown,
@@ -34,6 +40,7 @@ import {
   Plus,
   Search,
   Slash,
+  SlidersHorizontal,
   Square,
   Upload,
   Video,
@@ -44,6 +51,7 @@ import { api } from '../../api/client'
 import { MagneticField, SilkShaderCanvas } from '../../components/craft'
 import type { SilkPalette } from '../../components/craft/SilkShaderCanvas'
 import { useWorkspaceStore } from './workspaceStore'
+import { useWorkflowStore } from './workflowStore'
 import { getPrimaryTake, isContainerType } from './types'
 import {
   type AgentMessageDTO,
@@ -198,6 +206,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
     clearChatRefs,
     openPreview,
     loadWorkspace,
+    uploadMediaFiles,
   } = useWorkspaceStore()
 
   const [sessions, setSessions] = useState<AgentSessionDTO[]>([])
@@ -252,8 +261,18 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
   const thinkLockedSecRef = useRef<number>(0)
   const [runError, setRunError] = useState<string | null>(null)
 
-  // 输入区与双弹窗状态
-  const [input, setInput] = useState('')
+  // 输入区与双弹窗状态（行内富文本编辑器 + 原型单行胶囊↔多行卡片）
+  const composerRef = useRef<InlineRichComposerHandle>(null)
+  const [composerHasContent, setComposerHasContent] = useState(false)
+  const [recommendedSkills, setRecommendedSkills] = useState<QuickSkillItem[]>([])
+  const [inlineSkillQuery, setInlineSkillQuery] = useState<string | null>(null)
+  const [inlineSkillResults, setInlineSkillResults] = useState<QuickSkillItem[]>([])
+  const [inlineSkillLoading, setInlineSkillLoading] = useState(false)
+  const [userLibModal, setUserLibModal] = useState<{
+    items: Array<{ id: number; name: string; category: string; fileRef?: string }>
+    loading: boolean
+    picked: number[]
+  } | null>(null)
   // 待用户交互的卡片（审批 / 提问 / 验收）出现时直接隐藏输入区，把注意力让给当前决策；
   // 卡片上的「补充说明」可以临时把输入区叫回来，处理完后自动恢复显示
   const [composerForceShown, setComposerForceShown] = useState(false)
@@ -282,7 +301,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
   const [cardBusy, setCardBusy] = useState(false)
   const [permMode, setPermMode] = useState<AgentPermissionMode>('ASK_BEFORE_GEN')
   const [autoAdvance, setAutoAdvance] = useState(false)
-  const [pinnedSkills, setPinnedSkills] = useState<Array<{ externalId: string; name: string }>>([])
+  const [pinnedSkills, setPinnedSkills] = useState<PinnedSkillRef[]>([])
 
   const [atOpen, setAtOpen] = useState(false)
   const [atQuery, setAtQuery] = useState('')
@@ -309,6 +328,36 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
   const [skillRefreshTick, setSkillRefreshTick] = useState(0)
   const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({})
   const [permMenuOpen, setPermMenuOpen] = useState(false)
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false)
+  const [planDropdownOpen, setPlanDropdownOpen] = useState(false)
+  const [settingsSubTab, setSettingsSubTab] = useState<'models' | 'auto'>('models')
+  const {
+    topMode,
+    upstreamSyncRequest,
+    setCollapsedPanel,
+    setWorkflowChat,
+    setPendingChatCount,
+    clearUpstreamSync,
+    importLibraryAssets,
+    showToast,
+  } = useWorkflowStore()
+  const [syncCheckedMap, setSyncCheckedMap] = useState<Record<number, boolean>>({})
+
+  useEffect(() => {
+    setPendingChatCount(pendingInteractiveCount + (upstreamSyncRequest ? 1 : 0))
+  }, [pendingInteractiveCount, upstreamSyncRequest, setPendingChatCount])
+
+  useEffect(() => {
+    if (!planSteps.length && planDropdownOpen) setPlanDropdownOpen(false)
+  }, [planSteps.length, planDropdownOpen])
+
+  useEffect(() => {
+    if (upstreamSyncRequest) {
+      const m: Record<number, boolean> = {}
+      upstreamSyncRequest.items.forEach((it) => { m[it.nodeId] = it.checked })
+      setSyncCheckedMap(m)
+    }
+  }, [upstreamSyncRequest?.id])
   const [atCatsScroll, setAtCatsScroll] = useState<{ left: boolean; right: boolean }>({ left: false, right: false })
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const [isDraggingSplit, setIsDraggingSplit] = useState(false)
@@ -523,30 +572,8 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       // 同步后端真实会话元数据（防止标题/类型漂移）
       setSessions((prev) => prev.map((s) => (s.id === detail.session.id ? detail.session : s)))
 
-      // 还原已挂载技能（向后端解析真实中文名，不显示代号）
-      const pinnedIds = safeJsonParse<string[]>(detail.session.pinnedSkillsJson) || []
-      if (pinnedIds.length > 0) {
-        setPinnedSkills((prev) =>
-          pinnedIds.map((id) => prev.find((p) => p.externalId === id) ?? { externalId: id, name: id }),
-        )
-        void api<Array<{ externalId: string; name: string }>>(
-          `/api/workshop/projects/${pid}/agent/skills/resolve?ids=${encodeURIComponent(pinnedIds.join(','))}`,
-        )
-          .then((resolved) => {
-            if (detailReqSeqRef.current !== seq) return
-            if (!Array.isArray(resolved) || resolved.length === 0) return
-            const nameMap = new Map(resolved.map((r) => [r.externalId, r.name]))
-            setPinnedSkills((prev) =>
-              prev.map((p) => ({
-                externalId: p.externalId,
-                name: nameMap.get(p.externalId) || p.name,
-              })),
-            )
-          })
-          .catch(() => {})
-      } else {
-        setPinnedSkills([])
-      }
+      // 切换会话时保持输入框干净，不把历史轮次技能强行塞进空输入框
+      setPinnedSkills([])
       loadedSessIdRef.current = sid
       pendingScrollRestoreSessRef.current = sid
     } catch (e: any) {
@@ -861,6 +888,57 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
     }, 500)
     return () => window.clearInterval(timer)
   }, [activeRun?.status, streamThinking, streamText, streamTools.length])
+
+  // 预拉取推荐技能，供「+」菜单与行内 / 触发即刻展示
+  useEffect(() => {
+    if (!projectId) return
+    let cancelled = false
+    api<QuickSkillItem[] | { items: QuickSkillItem[] }>(
+      `/api/workshop/projects/${projectId}/agent/skills/quick-search?q=&page=0&size=12`,
+    )
+      .then((res) => {
+        if (cancelled) return
+        const items = Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : []
+        setRecommendedSkills(items)
+        setInlineSkillResults((prev) => (prev.length === 0 ? items : prev))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, skillRefreshTick])
+
+  // 行内 / 关键词就地检索（防抖查询）
+  useEffect(() => {
+    if (inlineSkillQuery === null || !projectId) return
+    const q = inlineSkillQuery.trim()
+    if (!q && recommendedSkills.length > 0) {
+      setInlineSkillResults(recommendedSkills)
+      setInlineSkillLoading(false)
+      return
+    }
+    let cancelled = false
+    setInlineSkillLoading(true)
+    const timer = window.setTimeout(async () => {
+      try {
+        const qs = new URLSearchParams({ q, page: '0', size: '12' })
+        const res = await api<QuickSkillItem[] | { items: QuickSkillItem[] }>(
+          `/api/workshop/projects/${projectId}/agent/skills/quick-search?${qs.toString()}`,
+        )
+        if (cancelled) return
+        const items = Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : []
+        setInlineSkillResults(items)
+      } catch {
+        if (!cancelled) setInlineSkillResults([])
+      } finally {
+        if (!cancelled) setInlineSkillLoading(false)
+      }
+    }, 120)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [inlineSkillQuery, projectId, recommendedSkills])
 
   // 拉取技能分类汇总（用于 / 技能面板的分类筛选条）
   useEffect(() => {
@@ -1240,17 +1318,10 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
     }
   }
 
-  const handlePickAtNode = (nodeId: number) => {
-    const n = nodes.find((x) => x.id === nodeId)
-    if (!n) return
+  const buildChatRefFromNode = useCallback((n: (typeof nodes)[number]) => {
     const primary = getPrimaryTake(n)
     const key = `node-${n.id}${primary ? `-${primary.id}` : ''}`
-    if (chatRefs.some((r) => r.nodeId === n.id)) {
-      const existing = chatRefs.find((r) => r.nodeId === n.id)
-      if (existing) removeChatRef(existing.key)
-      return
-    }
-    addChatRef({
+    return {
       key,
       nodeId: n.id,
       takeId: primary?.id,
@@ -1259,18 +1330,93 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       fileRef: primary?.fileRef,
       url: primary?.url,
       snippet: n.nodeType === 'DOCUMENT' ? String(n.content?.markdown || '').slice(0, 160) : n.description || undefined,
-    })
-    if (input.endsWith('@')) setInput((v) => v.slice(0, -1))
+    }
+  }, [])
+
+  const handlePickAtNode = (nodeId: number) => {
+    const n = nodes.find((x) => x.id === nodeId)
+    if (!n) return
+    if (chatRefs.some((r) => r.nodeId === n.id)) {
+      const existing = chatRefs.find((r) => r.nodeId === n.id)
+      if (existing) removeChatRef(existing.key)
+      return
+    }
+    addChatRef(buildChatRefFromNode(n))
   }
+
+  const handleAddRefFromInline = useCallback(
+    (n: (typeof nodes)[number]) => {
+      const item = buildChatRefFromNode(n)
+      addChatRef(item)
+      return item
+    },
+    [addChatRef, buildChatRefFromNode],
+  )
+
+  const handleAddSkillFromInline = useCallback((skill: QuickSkillItem): PinnedSkillRef => {
+    const refItem: PinnedSkillRef = {
+      externalId: skill.externalId,
+      name: skill.name,
+      coverUrl: skill.coverUrl,
+    }
+    setPinnedSkills((prev) => (prev.some((s) => s.externalId === skill.externalId) ? prev : [...prev, refItem]))
+    return refItem
+  }, [])
+
+  const handleSyncComposerTokens = useCallback(
+    (presentRefKeys: string[], presentSkillIds: string[]) => {
+      const refSet = new Set(presentRefKeys)
+      const currentRefs = useWorkspaceStore.getState().chatRefs
+      for (const r of currentRefs) {
+        if (!refSet.has(r.key)) {
+          removeChatRef(r.key)
+        }
+      }
+      const skillSet = new Set(presentSkillIds)
+      setPinnedSkills((prev) => {
+        const next = prev.filter((s) => skillSet.has(s.externalId))
+        return next.length === prev.length ? prev : next
+      })
+    },
+    [removeChatRef],
+  )
+
+  const handleComposerUploadFiles = useCallback(
+    async (files: File[]) => {
+      if (!files.length) return
+      const created = await uploadMediaFiles(files, { parentId: null })
+      if (created.length) {
+        for (const n of created) {
+          addChatRef(buildChatRefFromNode(n))
+        }
+        showToast(`已导入并引用 ${created.length} 个素材到输入框`)
+        composerRef.current?.focus()
+      }
+    },
+    [addChatRef, buildChatRefFromNode, showToast, uploadMediaFiles],
+  )
+
+  const handleOpenUserLibrary = useCallback(async () => {
+    setUserLibModal({ items: [], loading: true, picked: [] })
+    try {
+      const assets = await api<Array<{ id: number; name: string; category: string; fileRef?: string }>>('/api/library/assets')
+      setUserLibModal({ items: Array.isArray(assets) ? assets : [], loading: false, picked: [] })
+    } catch {
+      setUserLibModal({ items: [], loading: false, picked: [] })
+      showToast('加载个人资产库失败')
+    }
+  }, [showToast])
 
   const handlePinSkill = (skill: QuickSkillItem) => {
     if (pinnedSkills.some((s) => s.externalId === skill.externalId)) {
       handleUnpinSkill(skill.externalId)
       return
     }
-    const next = [...pinnedSkills, { externalId: skill.externalId, name: skill.name }]
+    const next: PinnedSkillRef[] = [
+      ...pinnedSkills,
+      { externalId: skill.externalId, name: skill.name, coverUrl: skill.coverUrl },
+    ]
     setPinnedSkills(next)
-    if (input.endsWith('/')) setInput((v) => v.slice(0, -1))
     void syncSessionPrefs({ pinnedSkills: next.map((s) => s.externalId) })
   }
 
@@ -1379,15 +1525,24 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
     void syncSessionPrefs({ permissionMode: mode, autoAdvance: nextAuto })
   }
 
-  const handleSend = async (overrideText?: string, explicitRefNodeId?: number) => {
-    const text = (overrideText ?? input).trim()
+  const handleSend = async (
+    overrideText?: string,
+    explicitRefNodeId?: number,
+    inlinePayload?: InlineComposerPayload,
+  ) => {
+    const payload = overrideText === undefined ? (inlinePayload ?? composerRef.current?.getPayload()) : undefined
+    const text = (overrideText ?? payload?.text ?? '').trim()
     if (!text || sending || isRunning || !projectId || !activeSessId) return
     setSendPulseSeq((n) => n + 1)
     setSending(true)
     setRunError(null)
-    if (overrideText === undefined) setInput('')
+    if (overrideText === undefined) composerRef.current?.clear()
     try {
-      const refsPayload = chatRefs.map((r) => ({ nodeId: r.nodeId, title: r.title, kind: r.kind, fileRef: r.fileRef }))
+      const activeRefs =
+        payload && payload.refKeys.length > 0
+          ? chatRefs.filter((r) => payload.refKeys.includes(r.key))
+          : chatRefs
+      const refsPayload = activeRefs.map((r) => ({ nodeId: r.nodeId, title: r.title, kind: r.kind, fileRef: r.fileRef }))
       // 方案 A：普通对话不再隐式附带预览区资源；仅当预览内编辑工具显式派发指令时附带目标节点引用
       if (explicitRefNodeId && !refsPayload.some((r) => r.nodeId === explicitRefNodeId)) {
         const refNode = nodes.find((n) => n.id === explicitRefNodeId)
@@ -1401,6 +1556,10 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
           })
         }
       }
+      const activeSkillIds =
+        payload && payload.skillIds.length > 0
+          ? payload.skillIds
+          : pinnedSkills.map((s) => s.externalId)
       const res = await api<{ runId: number; status: AgentRunDTO['status'] }>(
         `/api/workshop/projects/${projectId}/agent/sessions/${activeSessId}/turns`,
         {
@@ -1408,7 +1567,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
           body: JSON.stringify({
             text,
             refs: refsPayload,
-            pinnedSkillIds: pinnedSkills.map((s) => s.externalId),
+            pinnedSkillIds: activeSkillIds,
             permissionMode: permMode,
             autoAdvance,
           }),
@@ -1416,10 +1575,11 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       )
       setActiveRun({ id: res.runId, sessionId: activeSessId, projectId, status: res.status, stepCount: 0 })
       clearChatRefs()
+      setPinnedSkills([])
       scrollToBottom()
     } catch (err: any) {
       setRunError(err?.message || '发送失败，请检查模型配置')
-      setInput(text)
+      if (overrideText === undefined) composerRef.current?.setText(text)
     } finally {
       setSending(false)
     }
@@ -1612,272 +1772,176 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
     ephemeralPreview && isVisualPreviewNode(nodes.find((n) => n.id === ephemeralPreview.nodeId), ephemeralPreview.takeId),
   )
 
+  const activeSession = sessions.find((s) => s.id === activeSessId) ?? sessions[0] ?? null
+  const hasPlanTasks = planSteps.length > 0
+  const planDoneCount = planSteps.filter((s) => s.status === 'done').length
+
   const chatAside = (
-    <aside
-      className={`fws-island fws-chat ${floating ? 'is-floating' : ''} ${isDraggingSplit ? 'is-dragging-split' : ''}`}
-      style={{ width: '100%', height: '100%' }}
-    >
-        {/* 持久化多会话 Tab 顶栏 */}
-        <div className="fws-chat-head">
+    <aside className="fws-chat-panel fws-chat" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', position: 'relative' }}>
+      {/* 新版极简对话顶栏：左会话切换 + 中创作助手胶囊（仅有任务才可展开 Plan）+ 右收拢/缩小 */}
+      <div className="ws-chat-head">
+        {/* 左侧：会话切换与新建 */}
+        <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, maxWidth: '34%' }}>
           <button
             type="button"
-            className={`fws-chat-mascot-btn ${!previewFolded ? 'is-open' : ''}`}
-            onClick={() => setPreviewFolded((v) => !v)}
-            title={previewFolded ? '点击展开预览区' : '点击收起预览区'}
-            aria-expanded={!previewFolded}
-          >
-            <DirectorClapperMascot
-              lifecycle={mascotLifecycle}
-              isTyping={inputFocused || input.trim().length > 0}
-              typeBeatSeq={typeBeatSeq}
-              triggerPulseSeq={triggerPulseSeq}
-              inspectPulseSeq={inspectPulseSeq}
-              sendPulseSeq={sendPulseSeq}
-              confirmPulseSeq={confirmPulseSeq}
-              rejectPulseSeq={rejectPulseSeq}
-              compareMode={compareMode}
-              panelRatio={effectiveChatRatio}
-              hasPreview={hasVisualPreview && !previewFolded}
-              size={28}
-            />
-          </button>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4, overflowX: 'auto', flex: 1 }}>
-            {sessions.map((s) => (
-              <div
-                key={s.id}
-                className={`fws-timeline-tab ${s.id === activeSessId ? 'is-active' : ''}`}
-                onClick={() => switchActiveSession(s.id)}
-              >
-                <MessageSquare size={12} style={{ color: s.id === activeSessId ? 'var(--ws-accent)' : 'var(--ws-text-3)', flexShrink: 0 }} />
-                <span style={{ maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.title}</span>
-                {sessions.length > 1 && (
-                  <span
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setConfirmDeleteSess(s)
-                    }}
-                    style={{ opacity: 0.6, display: 'inline-flex' }}
-                    title="删除该会话"
-                  >
-                    <X size={11} />
-                  </span>
-                )}
-              </div>
-            ))}
-            <button className="fws-btn is-sm is-square" onClick={() => void handleNewSession()} title="新建持久化会话">
-              <Plus size={13.5} />
-            </button>
-          </div>
-          <button
-            className="fws-btn is-sm is-square"
+            className="pill-btn is-soft"
+            style={{ height: 29, padding: '0 9px', maxWidth: '100%' }}
             onClick={() => {
-              if (floating) {
-                setCanvasChatRatio(canvasChatRatio >= 0.6 ? 0.3 : 0.65)
-              } else {
-                setChatRatio(chatRatio >= 0.6 ? 0.5 : 0.65)
-              }
+              setPlanDropdownOpen(false)
+              setSessionMenuOpen((v) => !v)
             }}
-            title={effectiveChatRatio >= 0.6 ? (floating ? '恢复紧凑对话宽度 (30%)' : '恢复 1:1 均分比例') : '加宽对话与预览区 (65%)'}
+            title="切换或新建会话"
           >
-            {effectiveChatRatio >= 0.6 ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            <MessageSquare size={12.5} style={{ flexShrink: 0, color: 'var(--ink-2)' }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }}>
+              {activeSession?.title || '新会话'}
+            </span>
+            <ChevronDown size={12} style={{ flexShrink: 0, color: 'var(--ink-3)' }} />
           </button>
-          <button className="fws-btn is-sm is-square" onClick={() => toggleChat(false)} title="收起对话">
-            <X size={14} />
-          </button>
+
+          {sessionMenuOpen && (
+            <>
+              <div style={{ position: 'fixed', inset: 0, zIndex: 145 }} onClick={() => setSessionMenuOpen(false)} />
+              <div className="ctx-menu" style={{ position: 'absolute', left: 0, top: 'calc(100% + 6px)', zIndex: 150, minWidth: 224 }}>
+                <div className="ctx-head">
+                  <span>会话列表</span>
+                  <span>{sessions.length}</span>
+                </div>
+                <div style={{ maxHeight: 240, overflowY: 'auto' }}>
+                  {sessions.map((s) => (
+                    <div
+                      key={s.id}
+                      className={`ctx-item ${s.id === activeSessId ? 'is-open' : ''}`}
+                      onClick={() => {
+                        switchActiveSession(s.id)
+                        setSessionMenuOpen(false)
+                      }}
+                    >
+                      <span className="ctx-item-left" style={{ flex: 1, minWidth: 0 }}>
+                        <MessageSquare size={13} style={{ flexShrink: 0, color: s.id === activeSessId ? 'var(--c-mint)' : 'var(--ink-3)' }} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.title}</span>
+                      </span>
+                      {sessions.length > 1 && (
+                        <button
+                          type="button"
+                          className="icon-mini"
+                          style={{ width: 20, height: 20 }}
+                          title="删除会话"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setSessionMenuOpen(false)
+                            setConfirmDeleteSess(s)
+                          }}
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="ctx-divider" />
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    setSessionMenuOpen(false)
+                    void handleNewSession()
+                  }}
+                >
+                  <span className="ctx-item-left"><Plus size={13.5} /><span>新建会话</span></span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
 
-        {/* 融合 Agent 顶舱：跨会话独立预览区 + Director Agent + 任务计划 */}
-        {(() => {
-          const slotANode = ephemeralPreview ? nodes.find((n) => n.id === ephemeralPreview.nodeId) : null
-          const isVisualPreviewNode = (n?: typeof slotANode, takeId?: string) => {
-            if (!n) return false
-            const tk = takeId ? n.takes.find((t) => t.id === takeId) : getPrimaryTake(n)
-            if (tk?.kind === 'IMAGE' || tk?.kind === 'VIDEO') return true
-            return (
-              n.nodeType === 'ASSET' &&
-              (n.mediaKind === 'IMAGE' || n.mediaKind === 'VIDEO' || n.mediaKind === 'MIXED')
-            )
-          }
-          const hasPreview = Boolean(ephemeralPreview && isVisualPreviewNode(slotANode, ephemeralPreview?.takeId))
-          const slotBNode = compareSlotB ? nodes.find((n) => n.id === compareSlotB.nodeId) : null
-          const activeSlot = compareMode
-            ? activeSlotIdx === 1
-              ? (compareSlotB ?? ephemeralPreview)
-              : ephemeralPreview
-            : ephemeralPreview
-          const activeSlotNode = activeSlot ? nodes.find((n) => n.id === activeSlot.nodeId) : null
+        {/* 居中：创作助手胶囊（薄荷青小球动态吉祥物；仅有 Plan 任务时才可点击展开） */}
+        <div
+          className={`ws-chat-agent-pill ${hasPlanTasks ? 'is-clickable' : ''}`}
+          role={hasPlanTasks ? 'button' : undefined}
+          tabIndex={hasPlanTasks ? 0 : undefined}
+          onClick={() => {
+            if (!hasPlanTasks) return
+            setSessionMenuOpen(false)
+            setPlanDropdownOpen((v) => !v)
+          }}
+          title={hasPlanTasks ? '点击展开/收起当前任务计划' : '创作助手'}
+        >
+          <DirectorClapperMascot
+            lifecycle={mascotLifecycle}
+            isTyping={inputFocused || composerHasContent}
+            typeBeatSeq={typeBeatSeq}
+            triggerPulseSeq={triggerPulseSeq}
+            inspectPulseSeq={inspectPulseSeq}
+            sendPulseSeq={sendPulseSeq}
+            confirmPulseSeq={confirmPulseSeq}
+            rejectPulseSeq={rejectPulseSeq}
+            compareMode={compareMode}
+            panelRatio={effectiveChatRatio}
+            hasPreview={false}
+            size={24}
+          />
+          <span>创作助手</span>
+          {hasPlanTasks && (
+            <>
+              <span className="ws-plan-badge">{planDoneCount}/{planSteps.length}</span>
+              <ChevronDown
+                size={12}
+                style={{
+                  color: 'var(--ink-3)',
+                  transform: planDropdownOpen ? 'rotate(180deg)' : 'none',
+                  transition: 'transform 180ms',
+                }}
+              />
+            </>
+          )}
+        </div>
 
-          const selectCompareSlot = (idx: 0 | 1) => {
-            setActiveSlotIdx(idx)
-          }
-
-          const toggleCompareMode = () => {
-            setCompareMode((v) => {
-              const next = !v
-              if (next) {
-                setPreviewFolded(false)
-                if (!compareSlotB) setActiveSlotIdx(1)
-              } else {
-                setActiveSlotIdx(0)
-              }
-              return next
-            })
-          }
-
-          return (
-            <div ref={capsuleRef} className={`fws-chat-preview-anchor ${!previewFolded ? 'is-open' : ''}`}>
-
-
-              {/* 融合弹性预览区（跨会话自由预览，无资源时也支持展开空态引导） */}
-              <div className={`fws-capsule-reveal ${!previewFolded ? 'is-open' : ''}`}>
-              {/* 预览浮层背景：沿用 IP 形象条的流光层（翡翠丝绸纹理或用户自定义背景图） */}
-              <div className="fws-capsule-bg-layer" aria-hidden="true">
-                {agentBg.type === 'image' ? (
-                  <>
-                    <img src={agentBg.dataUrl} alt="" className="fws-capsule-bg-img" />
-                    <div className="fws-capsule-bg-scrim" />
-                  </>
-                ) : (
-                  <SilkShaderCanvas
-                    palette={agentBg.palette}
-                    speed={isRunning ? 0.85 : 0.4}
-                    grain={0.035}
-                    style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0.92 }}
-                  />
-                )}
-              </div>
-                {hasPreview && (
-                  <div className="fws-capsule-actions is-overlay" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      className={`fws-capsule-icon-btn ${compareMode ? 'is-active' : ''}`}
-                      onClick={toggleCompareMode}
-                      title={compareMode ? '退出对比模式' : '开启双资源对比'}
-                    >
-                      <Columns2 size={13} />
-                    </button>
-                  </div>
-                )}
-                <div className="fws-capsule-reveal-inner">
-                  {hasPreview && ephemeralPreview ? (
-                    <div className={`fws-capsule-preview ${!compareMode ? 'is-single-bleed' : ''}`}>
-                  {compareMode ? (
-                    <>
-                      {compareSideBySide ? (
-                        <div className="fws-capsule-compare-grid">
-                          <PreviewCardInChat
-                            card={{ cardType: 'preview_node', nodeId: ephemeralPreview.nodeId, takeId: ephemeralPreview.takeId }}
-                            slotLabel="A"
-                            isSlotActive={activeSlotIdx === 0}
-                            onSelectSlot={() => selectCompareSlot(0)}
-                            onSlotMetrics={setSlotAMetrics}
-                            onDispatchEditPrompt={(p) => void handleSend(p, ephemeralPreview.nodeId)}
-                          />
-                          {compareSlotB ? (
-                            <PreviewCardInChat
-                              card={{ cardType: 'preview_node', nodeId: compareSlotB.nodeId, takeId: compareSlotB.takeId }}
-                              slotLabel="B"
-                              isSlotActive={activeSlotIdx === 1}
-                              onSelectSlot={() => selectCompareSlot(1)}
-                              onDispatchEditPrompt={(p) => void handleSend(p, compareSlotB.nodeId)}
-                            />
-                          ) : (
-                            <div className="fws-capsule-compare-empty-host">
-                              <div
-                                className={`fws-capsule-compare-empty ${activeSlotIdx === 1 ? 'is-slot-active' : ''}`}
-                                style={
-                                  slotAMetrics?.width && slotAMetrics?.aspectRatio
-                                    ? { width: slotAMetrics.width, aspectRatio: slotAMetrics.aspectRatio, minHeight: 0 }
-                                    : slotAMetrics?.height
-                                      ? { width: '100%', height: slotAMetrics.height, minHeight: 0 }
-                                      : undefined
-                                }
-                                onClick={() => setActiveSlotIdx(1)}
-                              >
-                                <span className="fws-slot-tag">B</span>
-                                <Plus size={16} style={{ color: 'rgba(238, 241, 245, 0.72)' }} />
-                                <span>点击左侧资源加入对比</span>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        /* 窄屏自动降级为 A / B 手动切换，保留双槽内容 */
-                        <div className="fws-capsule-compare-stacked">
-                          <div className="fws-capsule-compare-tabs">
-                            <button
-                              className={`fws-capsule-compare-tab ${activeSlotIdx === 0 ? 'is-active' : ''}`}
-                              onClick={() => selectCompareSlot(0)}
-                            >
-                              <span className="fws-slot-tag">A</span>
-                              <span>{slotANode?.title || '槽位 A'}</span>
-                            </button>
-                            <button
-                              className={`fws-capsule-compare-tab ${activeSlotIdx === 1 ? 'is-active' : ''}`}
-                              onClick={() => selectCompareSlot(1)}
-                            >
-                              <span className="fws-slot-tag">B</span>
-                              <span>{slotBNode?.title || '点击左侧添加对比'}</span>
-                            </button>
-                          </div>
-
-                          {activeSlotIdx === 1 ? (
-                            compareSlotB ? (
-                              <PreviewCardInChat
-                                card={{ cardType: 'preview_node', nodeId: compareSlotB.nodeId, takeId: compareSlotB.takeId }}
-                                slotLabel="B"
-                                isSlotActive
-                                onDispatchEditPrompt={(p) => void handleSend(p, compareSlotB.nodeId)}
-                              />
-                            ) : (
-                              <div className="fws-capsule-compare-empty-host">
-                                <div
-                                  className="fws-capsule-compare-empty is-slot-active"
-                                  style={
-                                    slotAMetrics?.width && slotAMetrics?.aspectRatio
-                                      ? { width: slotAMetrics.width, aspectRatio: slotAMetrics.aspectRatio, minHeight: 0 }
-                                      : slotAMetrics?.height
-                                        ? { width: '100%', height: slotAMetrics.height, minHeight: 0 }
-                                        : { width: '100%', minHeight: 160 }
-                                  }
-                                >
-                                  <Plus size={16} style={{ color: 'rgba(238, 241, 245, 0.72)' }} />
-                                  <span>点击左侧任意资源填入对比槽 B</span>
-                                </div>
-                              </div>
-                            )
-                          ) : (
-                            <PreviewCardInChat
-                              card={{ cardType: 'preview_node', nodeId: ephemeralPreview.nodeId, takeId: ephemeralPreview.takeId }}
-                              slotLabel="A"
-                              isSlotActive
-                              onSlotMetrics={setSlotAMetrics}
-                              onDispatchEditPrompt={(p) => void handleSend(p, ephemeralPreview.nodeId)}
-                            />
-                          )}
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <PreviewCardInChat
-                      card={{ cardType: 'preview_node', nodeId: ephemeralPreview.nodeId, takeId: ephemeralPreview.takeId }}
-                      onDispatchEditPrompt={(p) => void handleSend(p, ephemeralPreview.nodeId)}
-                    />
-                  )}
-                    </div>
-                  ) : (
-                    <div className="fws-capsule-preview-empty">
-                      <ImageIcon size={20} style={{ color: 'rgba(238, 241, 245, 0.45)' }} />
-                      <span>点击左侧工作台中的图片或视频，即可在此预览与精修</span>
-                    </div>
-                  )}
-                </div>
-              </div>
+        {/* 仅有任务且展开时显示 Plan 下拉浮层 */}
+        {hasPlanTasks && planDropdownOpen && (
+          <>
+            <div style={{ position: 'fixed', inset: 0, zIndex: 60 }} onClick={() => setPlanDropdownOpen(false)} />
+            <div className="ws-plan-dropdown">
+              <PlanChecklistBar
+                steps={planSteps}
+                onSelectStep={(step, idx) => {
+                  handleJumpToPlanStep(step, idx)
+                  setPlanDropdownOpen(false)
+                }}
+              />
             </div>
-          )
-        })()}
+          </>
+        )}
 
-        {/* 对话内容流（展开预览时点击任意位置自动收起，拖选文本不误触发） */}
+        {/* 右侧：画布模式下「缩小」为右下角胶囊；对话模式下「收拢对话区」 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {topMode === 'canvas' ? (
+            <button
+              type="button"
+              className="pill-btn is-soft"
+              style={{ height: 28, padding: '0 10px' }}
+              onClick={() => setWorkflowChat('fab')}
+            >
+              缩小
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="icon-plain"
+              onClick={() => setCollapsedPanel('chat')}
+              title="收拢对话区"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M15 3v18" />
+                <path d="m8 9 3 3-3 3" />
+              </svg>
+            </button>
+          )}
+        </div>
+      </div>
+
+        {/* 对话内容流 */}
         <div className="fws-chat-messages-shell">
           <div
             ref={messagesScrollRef}
@@ -1899,19 +1963,25 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
             {visibleMessages.map((m) => {
               const isJumpTarget = jumpHighlightMsgId === m.id
               if (m.role === 'USER') {
-                const refs = safeJsonParse<Array<{ title: string }>>(m.refsJson) || []
+                const refs = safeJsonParse<Array<{ nodeId?: number; title: string }>>(m.refsJson) || []
+                const contentStr = m.contentText || ''
+                const extraRefs = refs.filter((r) => !contentStr.includes(`@${r.title}`))
                 return (
                   <div
                     key={m.id}
                     data-msg-id={m.id}
                     className={`fws-chat-msg-user ${isJumpTarget ? 'is-jump-highlight' : ''}`}
                   >
-                    {refs.length > 0 && (
-                      <div className="fws-mono" style={{ fontSize: 10.5, color: 'var(--ws-accent)', marginBottom: 4 }}>
-                        {refs.map((r) => `@${r.title}`).join('  ')}
+                    {extraRefs.length > 0 && (
+                      <div className="fws-user-msg-refs">
+                        {extraRefs.map((r, i) => (
+                          <span key={`${r.title}-${i}`} className="fws-user-ref-inline">
+                            @{r.title}
+                          </span>
+                        ))}
                       </div>
                     )}
-                    <div>{m.contentText}</div>
+                    <div className="fws-user-msg-body">{contentStr}</div>
                   </div>
                 )
               }
@@ -1974,6 +2044,89 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
               <div className="fws-agent-error-banner">
                 <AlertCircle size={13.5} style={{ flexShrink: 0 }} />
                 <span>{runError}</span>
+              </div>
+            )}
+
+            {/* 策略 A：上游素材覆盖更新后的语义级影响评估卡 */}
+            {upstreamSyncRequest && (
+              <div className="fws-agent-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <strong style={{ fontSize: 13 }}>上游素材变更 · 语义联动评估</strong>
+                  <span className="count-pill" style={{ background: 'var(--c-mint-soft)', color: '#27877b' }}>
+                    {upstreamSyncRequest.sourceTitle}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.55 }}>
+                  检测到「{upstreamSyncRequest.sourceTitle}」已覆盖更新，以下关联素材的节点快照引用了该资产。勾选需要同步调整的项交给创作助手评估：
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {upstreamSyncRequest.items.map((item) => {
+                    const checked = syncCheckedMap[item.nodeId] ?? item.checked
+                    return (
+                      <button
+                        type="button"
+                        key={item.nodeId}
+                        onClick={() => setSyncCheckedMap((m) => ({ ...m, [item.nodeId]: !checked }))}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 9,
+                          padding: '9px 11px',
+                          borderRadius: 11,
+                          border: 'none',
+                          background: 'var(--bg-well)',
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 16,
+                            height: 16,
+                            borderRadius: 5,
+                            marginTop: 2,
+                            flexShrink: 0,
+                            display: 'grid',
+                            placeItems: 'center',
+                            background: checked ? 'var(--cta-bg)' : 'var(--bg-surface)',
+                            border: checked ? '1.5px solid var(--cta-bg)' : '1.5px solid var(--bd-strong)',
+                            color: '#fff',
+                            fontSize: 10,
+                          }}
+                        >
+                          {checked ? '✓' : ''}
+                        </span>
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-1)', display: 'flex', justifyContent: 'space-between' }}>
+                            <span>{item.title}</span>
+                            <span className="tabular" style={{ color: 'var(--ink-3)', fontSize: 11 }}>⚡{item.cost}</span>
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--ink-2)', marginTop: 2 }}>{item.note}</div>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <button type="button" className="pill-btn is-soft" style={{ height: 29 }} onClick={clearUpstreamSync}>
+                    忽略
+                  </button>
+                  <button
+                    type="button"
+                    className="dark-cta"
+                    style={{ height: 29, fontSize: 12 }}
+                    onClick={() => {
+                      const picked = upstreamSyncRequest.items.filter((it) => syncCheckedMap[it.nodeId] ?? it.checked)
+                      const names = picked.map((it) => `「${it.title}」`).join('、')
+                      clearUpstreamSync()
+                      if (picked.length) {
+                        void handleSend(`上游素材「${upstreamSyncRequest.sourceTitle}」已更新，请评估并同步适配提示词重跑以下关联素材：${names}`)
+                      }
+                    }}
+                  >
+                    交给创作助手同步评估
+                  </button>
+                </div>
               </div>
             )}
 
@@ -2623,7 +2776,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
             </div>
           )}
 
-          {/* 多选模型配置浮层（自适应对话区宽度，参考图样式） */}
+          {/* 统一「模型配置 + 自动化档位」二级浮层（挂在发送按钮左侧设置按钮上） */}
           {modelMenuOpen && (
             <>
               <div
@@ -2632,385 +2785,358 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
               />
               <div className="fws-model-popover">
                 <div className="fws-model-head">
-                  <span className="fws-model-head-title">
-                    <span>模型配置</span>
-                    <span className="fws-model-head-info" tabIndex={0} aria-label="模型选择说明">
-                      <Info size={13} />
-                      <span className="fws-model-info-tip">
-                        勾选允许 Agent 调用的模型（支持多选），执行任务时将从已选模型中按需自动调度；Agent 栏为文本模型。
-                      </span>
-                    </span>
-                  </span>
-                  <a
-                    href="/settings"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="fws-model-add-btn"
-                  >
-                    <Plus size={12.5} />
-                    <span>添加模型</span>
-                  </a>
-                </div>
-
-                <div className="fws-model-tabs">
-                  {(
-                    [
-                      ['text', 'Agent', allowedModels.text.length],
-                      ['video', '视频', allowedModels.video.length],
-                      ['image', '图片', allowedModels.image.length],
-                      ...(modelsByModality.audio.length > 0
-                        ? ([['audio', '音频', allowedModels.audio.length]] as const)
-                        : ([['threed', '3D', allowedModels.threed.length]] as const)),
-                    ] as Array<['text' | 'video' | 'image' | 'threed' | 'audio', string, number]>
-                  ).map(([tabKey, label, count]) => (
+                  <div className="subview-switch" style={{ background: 'var(--bg-well)' }}>
                     <button
-                      key={tabKey}
                       type="button"
-                      className={`fws-model-tab ${modelTab === tabKey ? 'is-active' : ''}`}
-                      onClick={() => setModelTab(tabKey)}
+                      className={`subview-btn ${settingsSubTab === 'models' ? 'is-on' : ''}`}
+                      onClick={() => setSettingsSubTab('models')}
                     >
-                      <span>{label}</span>
-                      {count > 0 && <span className="fws-model-tab-cnt">{count}</span>}
+                      模型配置
                     </button>
-                  ))}
-                </div>
-
-                <div className="fws-model-list">
-                  {(modelsByModality[modelTab] || []).map((m) => {
-                    const selected = (allowedModels[modelTab] || []).includes(m.id)
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        className={`fws-model-row ${selected ? 'is-selected' : ''}`}
-                        onClick={() => handleToggleAllowedModel(modelTab, m.id)}
-                      >
-                        <div className="fws-model-icon">
-                          {modelTab === 'text' ? (
-                            <Bot size={16} />
-                          ) : modelTab === 'video' ? (
-                            <Video size={16} />
-                          ) : modelTab === 'image' ? (
-                            <ImageIcon size={16} />
-                          ) : modelTab === 'audio' ? (
-                            <Music size={16} />
-                          ) : (
-                            <Box size={16} />
-                          )}
-                        </div>
-                        <div className="fws-model-info">
-                          <div className="fws-model-name-row">
-                            <span className="fws-model-name">{m.name}</span>
-                            {m.provider && <span className="fws-model-badge">{m.provider}</span>}
-                          </div>
-                          {m.spec && <div className="fws-model-spec">{m.spec}</div>}
-                        </div>
-                        <span className={`fws-model-check ${selected ? 'is-checked' : ''}`}>
-                          {selected && <Check size={15} strokeWidth={2.2} />}
-                        </span>
-                      </button>
-                    )
-                  })}
-                  {(modelsByModality[modelTab] || []).length === 0 && (
-                    <div className="fws-picker-empty">当前分类暂无可用模型，可点击右上角添加</div>
+                    <button
+                      type="button"
+                      className={`subview-btn ${settingsSubTab === 'auto' ? 'is-on' : ''}`}
+                      onClick={() => setSettingsSubTab('auto')}
+                    >
+                      自动化档位
+                    </button>
+                  </div>
+                  {settingsSubTab === 'models' && (
+                    <a
+                      href="/settings"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="fws-model-add-btn"
+                    >
+                      <Plus size={12.5} />
+                      <span>添加模型</span>
+                    </a>
                   )}
                 </div>
 
-                <div className="fws-model-foot">
-                  <label className="fws-model-default-toggle">
-                    <input
-                      type="checkbox"
-                      checked={saveModelsAsDefault}
-                      onChange={(e) => {
-                        const checked = e.target.checked
-                        setSaveModelsAsDefault(checked)
-                        if (checked) {
-                          try {
-                            localStorage.setItem('fws_agent_allowed_models_default_v1', JSON.stringify(allowedModels))
-                          } catch {
-                            // ignore
-                          }
-                        }
-                      }}
-                    />
-                    <span>同时设为新对话默认</span>
-                  </label>
-                  <a
-                    href="/settings"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="fws-model-billing-link"
-                  >
-                    <span>模型设置</span>
-                    <ArrowUpRight size={12} />
-                  </a>
-                </div>
+                {settingsSubTab === 'auto' ? (
+                  <div style={{ padding: '6px 4px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <button
+                      type="button"
+                      className={`fws-perm-option ${permMode === 'AUTO' ? 'is-selected' : ''}`}
+                      onClick={() => { handleSelectPermissionMode('AUTO'); setModelMenuOpen(false) }}
+                    >
+                      <Zap size={15} className="fws-perm-opt-icon" />
+                      <div className="fws-perm-opt-body">
+                        <div className="fws-perm-opt-title">全自动（直接执行）</div>
+                        <div className="fws-perm-opt-desc">生成、删除免确认，产物可直接存入规划目录</div>
+                      </div>
+                      {permMode === 'AUTO' && <Check size={14} className="fws-perm-opt-check" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`fws-perm-option ${permMode === 'ASK_HIGH_COST' ? 'is-selected' : ''}`}
+                      onClick={() => { handleSelectPermissionMode('ASK_HIGH_COST'); setModelMenuOpen(false) }}
+                    >
+                      <Hand size={15} className="fws-perm-opt-icon" />
+                      <div className="fws-perm-opt-body">
+                        <div className="fws-perm-opt-title">积分扣除提醒</div>
+                        <div className="fws-perm-opt-desc">高额消耗或批量删除前确认，产物先落画布</div>
+                      </div>
+                      {permMode === 'ASK_HIGH_COST' && <Check size={14} className="fws-perm-opt-check" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`fws-perm-option ${permMode === 'ASK_BEFORE_GEN' ? 'is-selected' : ''}`}
+                      onClick={() => { handleSelectPermissionMode('ASK_BEFORE_GEN'); setModelMenuOpen(false) }}
+                    >
+                      <Lock size={15} className="fws-perm-opt-icon" />
+                      <div className="fws-perm-opt-body">
+                        <div className="fws-perm-opt-title">关键操作提醒</div>
+                        <div className="fws-perm-opt-desc">每次生成或删除前确认，验收后再保存为素材</div>
+                      </div>
+                      {permMode === 'ASK_BEFORE_GEN' && <Check size={14} className="fws-perm-opt-check" />}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="fws-model-tabs">
+                      {(
+                        [
+                          ['text', 'Agent', allowedModels.text.length],
+                          ['video', '视频', allowedModels.video.length],
+                          ['image', '图片', allowedModels.image.length],
+                          ...(modelsByModality.audio.length > 0
+                            ? ([['audio', '音频', allowedModels.audio.length]] as const)
+                            : ([['threed', '3D', allowedModels.threed.length]] as const)),
+                        ] as Array<['text' | 'video' | 'image' | 'threed' | 'audio', string, number]>
+                      ).map(([tabKey, label, count]) => (
+                        <button
+                          key={tabKey}
+                          type="button"
+                          className={`fws-model-tab ${modelTab === tabKey ? 'is-active' : ''}`}
+                          onClick={() => setModelTab(tabKey)}
+                        >
+                          <span>{label}</span>
+                          {count > 0 && <span className="fws-model-tab-cnt">{count}</span>}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="fws-model-list">
+                      {(modelsByModality[modelTab] || []).map((m) => {
+                        const selected = (allowedModels[modelTab] || []).includes(m.id)
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className={`fws-model-row ${selected ? 'is-selected' : ''}`}
+                            onClick={() => handleToggleAllowedModel(modelTab, m.id)}
+                          >
+                            <div className="fws-model-icon">
+                              {modelTab === 'text' ? (
+                                <Bot size={16} />
+                              ) : modelTab === 'video' ? (
+                                <Video size={16} />
+                              ) : modelTab === 'image' ? (
+                                <ImageIcon size={16} />
+                              ) : modelTab === 'audio' ? (
+                                <Music size={16} />
+                              ) : (
+                                <Box size={16} />
+                              )}
+                            </div>
+                            <div className="fws-model-info">
+                              <div className="fws-model-name-row">
+                                <span className="fws-model-name">{m.name}</span>
+                                {m.provider && <span className="fws-model-badge">{m.provider}</span>}
+                              </div>
+                              {m.spec && <div className="fws-model-spec">{m.spec}</div>}
+                            </div>
+                            <span className={`fws-model-check ${selected ? 'is-checked' : ''}`}>
+                              {selected && <Check size={15} strokeWidth={2.2} />}
+                            </span>
+                          </button>
+                        )
+                      })}
+                      {(modelsByModality[modelTab] || []).length === 0 && (
+                        <div className="fws-picker-empty">当前分类暂无可用模型，可点击右上角添加</div>
+                      )}
+                    </div>
+
+                    <div className="fws-model-foot">
+                      <label className="fws-model-default-toggle">
+                        <input
+                          type="checkbox"
+                          checked={saveModelsAsDefault}
+                          onChange={(e) => {
+                            const checked = e.target.checked
+                            setSaveModelsAsDefault(checked)
+                            if (checked) {
+                              try {
+                                localStorage.setItem('fws_agent_allowed_models_default_v1', JSON.stringify(allowedModels))
+                              } catch {
+                                // ignore
+                              }
+                            }
+                          }}
+                        />
+                        <span>同时设为新对话默认</span>
+                      </label>
+                      <a
+                        href="/settings"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="fws-model-billing-link"
+                      >
+                        <span>模型设置</span>
+                        <ArrowUpRight size={12} />
+                      </a>
+                    </div>
+                  </>
+                )}
               </div>
             </>
           )}
 
         <div className={`fws-composer-fold ${composerVisible ? '' : 'is-hidden'}`} aria-hidden={!composerVisible}>
           <div className="fws-composer-fold-inner">
-          <div className="fws-chat-composer-card">
-            {/* 已挂载技能 & @引用胶囊区 */}
-            {(pinnedSkills.length > 0 || chatRefs.length > 0) && (
-              <div className="fws-ref-chips">
-                {pinnedSkills.map((sk) => (
-                  <span key={sk.externalId} className="fws-ref-chip is-skill" title={`已挂载技能：${sk.name}`}>
-                    <span className="fws-ref-chip-icon">
-                      <Slash size={10} strokeWidth={2.4} />
-                    </span>
-                    <span className="fws-ref-chip-label">{sk.name}</span>
-                    <button
-                      type="button"
-                      className="fws-ref-chip-close"
-                      onClick={() => handleUnpinSkill(sk.externalId)}
-                      title="移除挂载技能"
-                    >
-                      <X size={10.5} />
-                    </button>
-                  </span>
-                ))}
-                {chatRefs.map((r) => (
-                  <span key={r.key} className="fws-ref-chip" title={r.title}>
-                    <span className="fws-ref-chip-icon">
-                      <AtSign size={10} />
-                    </span>
-                    <span className="fws-ref-chip-label">{r.title}</span>
-                    <button
-                      type="button"
-                      className="fws-ref-chip-close"
-                      onClick={() => removeChatRef(r.key)}
-                      title="移除引用"
-                    >
-                      <X size={10.5} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            <textarea
-              rows={3}
-              value={input}
-              onFocus={() => setInputFocused(true)}
-              onBlur={() => setInputFocused(false)}
-              onChange={(e) => {
-                const v = e.target.value
-                setInput(v)
-                if (v.length > 0 && v.length % 3 === 1) {
-                  setTypeBeatSeq((n) => n + 1)
-                }
-                if (v.endsWith('@')) {
-                  setSkillOpen(false)
-                  setPermMenuOpen(false)
-                  setAtOpen(true)
-                  setTriggerPulseSeq((n) => n + 1)
-                } else if (v === '/' || v.endsWith(' /')) {
-                  setAtOpen(false)
-                  setPermMenuOpen(false)
-                  setSkillOpen(true)
-                  setTriggerPulseSeq((n) => n + 1)
+            <InlineRichComposer
+              ref={composerRef}
+              nodes={nodes}
+              chatRefs={chatRefs}
+              pinnedSkills={pinnedSkills}
+              recommendedSkills={recommendedSkills}
+              skillSearchItems={inlineSkillResults}
+              skillSearchLoading={inlineSkillLoading}
+              onSkillSearchQueryChange={(q) => setInlineSkillQuery(q)}
+              sending={sending}
+              isRunning={isRunning}
+              disabled={!activeSessId}
+              modelMenuOpen={modelMenuOpen}
+              permLabel={PERM_LABELS[permMode] || '关键操作提醒'}
+              onToggleModelMenu={() => {
+                setAtOpen(false)
+                setSkillOpen(false)
+                setPermMenuOpen(false)
+                setModelMenuOpen((v) => !v)
+              }}
+              onOpenFullAtPicker={() => {
+                setSkillOpen(false)
+                setPermMenuOpen(false)
+                setModelMenuOpen(false)
+                setAtOpen(true)
+                setTriggerPulseSeq((n) => n + 1)
+              }}
+              onOpenFullSkillPicker={() => {
+                setAtOpen(false)
+                setPermMenuOpen(false)
+                setModelMenuOpen(false)
+                setSkillOpen(true)
+                setTriggerPulseSeq((n) => n + 1)
+              }}
+              onOpenUserLibrary={() => void handleOpenUserLibrary()}
+              onUploadLocalFiles={handleComposerUploadFiles}
+              onDropWorkspaceNode={(nid) => {
+                const target = nodes.find((n) => n.id === nid)
+                if (target) {
+                  addChatRef(buildChatRefFromNode(target))
+                  composerRef.current?.focus()
                 }
               }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  void handleSend()
-                }
-                if (e.key === 'Escape') {
-                  setAtOpen(false)
-                  setSkillOpen(false)
-                  setPermMenuOpen(false)
-                  setModelMenuOpen(false)
-                }
-              }}
-              placeholder="输入创意或剧本，输入 / 挂载技能，@ 引用项目内容..."
+              onSyncTokens={handleSyncComposerTokens}
+              onAddRefFromInline={handleAddRefFromInline}
+              onAddSkillFromInline={handleAddSkillFromInline}
+              onSend={(payload) => void handleSend(undefined, undefined, payload)}
+              onCancelRun={() => void handleCancelRun()}
+              onFocusChange={setInputFocused}
+              onTypeBeat={() => setTypeBeatSeq((n) => n + 1)}
+              onTriggerPulse={() => setTriggerPulseSeq((n) => n + 1)}
+              onHasContentChange={setComposerHasContent}
             />
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                <button
-                  className={`fws-pill ${atOpen ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setSkillOpen(false)
-                    setPermMenuOpen(false)
-                    setModelMenuOpen(false)
-                    setAtOpen((v) => {
-                      if (!v) setTriggerPulseSeq((n) => n + 1)
-                      return !v
-                    })
-                  }}
-                  title="引用项目资产/文档"
-                >
-                  <AtSign size={11} /> 引用
-                </button>
-                <button
-                  className={`fws-pill ${skillOpen ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setAtOpen(false)
-                    setPermMenuOpen(false)
-                    setModelMenuOpen(false)
-                    setSkillOpen((v) => {
-                      if (!v) setTriggerPulseSeq((n) => n + 1)
-                      return !v
-                    })
-                  }}
-                  title="从 412 创作技能库挂载专属流程"
-                >
-                  <Slash size={11} /> 技能
-                </button>
-
-                {/* 合并后的统一「权限模式」选择 */}
-                <div className="fws-perm-wrap">
-                  <button
-                    type="button"
-                    className={`fws-pill fws-perm-trigger ${permMenuOpen ? 'is-active' : ''}`}
-                    onClick={() => {
-                      setAtOpen(false)
-                      setSkillOpen(false)
-                      setModelMenuOpen(false)
-                      setPermMenuOpen((v) => !v)
-                    }}
-                    title="设置 Agent 生成与删除的确认权限模式"
-                  >
-                    {permMode === 'AUTO' ? (
-                      <Zap size={11} />
-                    ) : permMode === 'ASK_HIGH_COST' ? (
-                      <Hand size={11} />
-                    ) : (
-                      <Lock size={11} />
-                    )}
-                    <span>{PERM_LABELS[permMode] || '生成前询问'}</span>
-                    <ChevronDown size={11} style={{ opacity: 0.72 }} />
-                  </button>
-
-                  {permMenuOpen && (
-                    <>
-                      <div
-                        style={{ position: 'fixed', inset: 0, zIndex: 155 }}
-                        onClick={() => setPermMenuOpen(false)}
-                      />
-                      <div className="fws-perm-popover">
-                        <div className="fws-perm-popover-head">
-                          <span>权限模式</span>
-                        </div>
-
-                        <button
-                          type="button"
-                          className={`fws-perm-option ${permMode === 'AUTO' ? 'is-selected' : ''}`}
-                          onClick={() => handleSelectPermissionMode('AUTO')}
-                        >
-                          <Zap size={15} className="fws-perm-opt-icon" />
-                          <div className="fws-perm-opt-body">
-                            <div className="fws-perm-opt-title">直接执行</div>
-                            <div className="fws-perm-opt-desc">生成和批量删除无需确认</div>
-                          </div>
-                          {permMode === 'AUTO' && <Check size={14} className="fws-perm-opt-check" />}
-                        </button>
-
-                        <button
-                          type="button"
-                          className={`fws-perm-option ${permMode === 'ASK_HIGH_COST' ? 'is-selected' : ''}`}
-                          onClick={() => handleSelectPermissionMode('ASK_HIGH_COST')}
-                        >
-                          <Hand size={15} className="fws-perm-opt-icon" />
-                          <div className="fws-perm-opt-body">
-                            <div className="fws-perm-opt-title">必要时询问</div>
-                            <div className="fws-perm-opt-desc">高额消耗或批量删除前确认</div>
-                          </div>
-                          {permMode === 'ASK_HIGH_COST' && <Check size={14} className="fws-perm-opt-check" />}
-                        </button>
-
-                        <button
-                          type="button"
-                          className={`fws-perm-option ${permMode === 'ASK_BEFORE_GEN' ? 'is-selected' : ''}`}
-                          onClick={() => handleSelectPermissionMode('ASK_BEFORE_GEN')}
-                        >
-                          <Lock size={15} className="fws-perm-opt-icon" />
-                          <div className="fws-perm-opt-body">
-                            <div className="fws-perm-opt-title">生成前询问</div>
-                            <div className="fws-perm-opt-desc">每次生成或批量删除前确认</div>
-                          </div>
-                          {permMode === 'ASK_BEFORE_GEN' && <Check size={14} className="fws-perm-opt-check" />}
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {/* 右侧操作区：平台形象模型配置键 + 发送/停止键 */}
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className={`fws-model-mascot-btn ${modelMenuOpen ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setAtOpen(false)
-                    setSkillOpen(false)
-                    setPermMenuOpen(false)
-                    setModelMenuOpen((v) => !v)
-                  }}
-                  title="模型配置（多选允许 Agent 调用的模型）"
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    {/* 顶部斜纹打板条 */}
-                    <g transform="rotate(-10 5 8)">
-                      <rect x="3.5" y="4.2" width="17" height="4.2" rx="1.6" fill="currentColor" fillOpacity="0.92" />
-                      <path d="M7.2 4.2L5.6 8.4M11.6 4.2L10 8.4M16 4.2L14.4 8.4" stroke="var(--ws-surface-1)" strokeWidth="1.35" strokeLinecap="round" />
-                    </g>
-                    {/* 圆角场记机身 */}
-                    <rect x="3.5" y="9" width="17" height="11.2" rx="3.4" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.5" />
-                    {/* 灵动胶囊双眸 */}
-                    <rect x="8.1" y="12.7" width="2.3" height="3.8" rx="1.15" fill="var(--ws-accent)" />
-                    <rect x="13.6" y="12.7" width="2.3" height="3.8" rx="1.15" fill="var(--ws-accent)" />
-                  </svg>
-                </button>
-
-                {/* 发送 / 停止磁吸圆形键 */}
-                <MagneticField strength={0.26} innerStrength={0.14}>
-                  {isRunning ? (
-                    <button
-                      className="fws-circle-send is-stop"
-                      style={{ width: 28, height: 28 }}
-                      onClick={() => void handleCancelRun()}
-                      title="停止当前执行"
-                    >
-                      <Square size={11} fill="currentColor" />
-                    </button>
-                  ) : (
-                    <button
-                      className="fws-circle-send"
-                      style={{ width: 28, height: 28 }}
-                      disabled={sending || !input.trim() || !activeSessId}
-                      onClick={() => void handleSend()}
-                      title="发送 (Enter)"
-                    >
-                      {sending ? <Loader2 size={14} className="fws-spin" /> : <ArrowUp size={15} strokeWidth={2.4} />}
-                    </button>
-                  )}
-                </MagneticField>
-              </div>
-            </div>
-          </div>
           </div>
         </div>
+
+        {/* 用户资源库选择浮层（从「+」菜单触发，选完直接作为行内 @ 素材插入输入框） */}
+        {userLibModal &&
+          createPortal(
+            <div className="ws-v4-root">
+              <div className="modal-backdrop" style={{ zIndex: 280 }} onClick={() => setUserLibModal(null)}>
+                <div className="modal-card" style={{ width: 560 }} onClick={(e) => e.stopPropagation()}>
+                  <div className="modal-head">
+                    <strong>用户资源库</strong>
+                    <button type="button" className="icon-mini" onClick={() => setUserLibModal(null)}>
+                      <X size={14} />
+                    </button>
+                  </div>
+                  <div
+                    className="modal-body"
+                    style={{ background: 'var(--bg-surface)', display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}
+                  >
+                    {userLibModal.loading ? (
+                      <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 28, color: 'var(--ink-3)' }}>
+                        正在加载资产库...
+                      </div>
+                    ) : !userLibModal.items.length ? (
+                      <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 28, color: 'var(--ink-3)' }}>
+                        个人资产库暂无可用素材
+                      </div>
+                    ) : (
+                      userLibModal.items.map((item) => {
+                        const picked = userLibModal.picked.includes(item.id)
+                        const isVid = item.category === 'VIDEO' || item.category === 'WORK'
+                        const url = item.fileRef ? `/api/files/${item.fileRef}` : ''
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`lib-item ${picked ? 'is-on' : ''}`}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 9,
+                              padding: 8,
+                              borderRadius: 10,
+                              border: picked ? '1.5px solid var(--c-mint)' : '1px solid var(--bd-subtle)',
+                              background: picked ? 'var(--c-mint-soft)' : 'var(--bg-surface)',
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                            }}
+                            onClick={() =>
+                              setUserLibModal((cur) =>
+                                cur
+                                  ? {
+                                      ...cur,
+                                      picked: cur.picked.includes(item.id)
+                                        ? cur.picked.filter((id) => id !== item.id)
+                                        : [...cur.picked, item.id],
+                                    }
+                                  : null,
+                              )
+                            }
+                          >
+                            <span
+                              style={{
+                                width: 42,
+                                height: 32,
+                                borderRadius: 6,
+                                overflow: 'hidden',
+                                background: 'var(--bg-well)',
+                                flexShrink: 0,
+                                display: 'grid',
+                                placeItems: 'center',
+                                color: 'var(--ink-3)',
+                              }}
+                            >
+                              {url && !isVid ? (
+                                <img src={url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                              ) : isVid ? (
+                                <Video size={15} />
+                              ) : (
+                                <ImageIcon size={15} />
+                              )}
+                            </span>
+                            <span style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {item.name}
+                              </div>
+                              <div style={{ fontSize: 10.5, color: 'var(--ink-3)' }}>{item.category}</div>
+                            </span>
+                          </button>
+                        )
+                      })
+                    )}
+                  </div>
+                  <div className="modal-foot">
+                    <button type="button" className="pill-btn" onClick={() => setUserLibModal(null)}>
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="dark-cta"
+                      disabled={!userLibModal.picked.length}
+                      onClick={async () => {
+                        const picked = userLibModal.picked
+                        setUserLibModal(null)
+                        const imported = await importLibraryAssets(picked, null)
+                        if (imported && imported.length) {
+                          for (const n of imported) {
+                            addChatRef(buildChatRefFromNode(n))
+                          }
+                          showToast(`已引用 ${imported.length} 项资源库素材`)
+                          composerRef.current?.focus()
+                        }
+                      }}
+                    >
+                      引用 {userLibModal.picked.length} 项到对话
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )}
         </div>
       </aside>
   )
 
-  // 始终使用统一外层壳渲染 resizer + chatAside，切换 floating（画布浮层 <-> 常规停靠）时绝不销毁重挂内部预览媒体与 WebGL
-  return (
-    <div
-      className={`${floating ? 'fws-canvas-chat-overlay' : 'fws-chat-dock-shell'} ${isDraggingSplit ? 'is-dragging-split' : ''}`}
-      style={shellWidthStyle}
-    >
-      <div
-        className={floating ? 'fws-canvas-chat-resizer' : 'fws-resizer-v'}
-        onMouseDown={handleResize}
-        title={floating ? '拖拽调整对话浮层宽度（支持 3:7 ~ 7:3）' : '拖拽调整左右比例（支持 3:7 ~ 7:3）'}
-      />
-      {chatAside}
-    </div>
-  )
+  // 由外层 ProjectWorkspacePage 的 .chat-morph-shell 统一承接停靠/变形/悬浮，保持零卸载
+  return chatAside
 }

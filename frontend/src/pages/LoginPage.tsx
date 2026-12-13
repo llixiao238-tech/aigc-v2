@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Film, Loader2, Lock, User, AlertCircle } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../stores/auth'
 
 export default function LoginPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const { login } = useAuth()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -40,7 +41,12 @@ export default function LoginPage() {
         username: data.username || username.trim(),
         passwordResetRequired: !!data.passwordResetRequired,
       })
-      navigate('/workshop', { replace: true })
+      const redirectParam = new URLSearchParams(location.search).get('redirect')
+      const safeTarget =
+        redirectParam && redirectParam.startsWith('/') && !redirectParam.startsWith('//')
+          ? redirectParam
+          : '/home'
+      navigate(safeTarget, { replace: true })
     } catch (err: any) {
       setError(err?.message || '登录失败，请重试')
     } finally {

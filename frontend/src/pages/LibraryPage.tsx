@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Upload,
@@ -22,6 +23,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { AppleModal, EmptyState, ErrorBanner, Field } from '../components/ui/apple-ui'
 import { feedback } from '../components/ui/feedback'
 import SkillsPanel from './account/SkillsPanel'
+import SkillsPage from './SkillsPage'
 
 /* ============================ Types ============================ */
 
@@ -115,8 +117,39 @@ function parseTags(asset: Asset): string[] {
 
 /* ============================ Page ============================ */
 
-export default function LibraryPage() {
-  const [activeTab, setActiveTab] = useState<'assets' | 'works' | 'skills'>('assets')
+type LibraryTab = 'assets' | 'works' | 'skills' | 'presets'
+
+export default function LibraryPage({ initialTab }: { initialTab?: LibraryTab }) {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+
+  const derivedTab: LibraryTab = useMemo(() => {
+    if (location.pathname.startsWith('/skills')) return 'skills'
+    const qp = searchParams.get('tab')
+    if (qp === 'works' || qp === 'skills' || qp === 'presets' || qp === 'assets') {
+      return qp
+    }
+    return initialTab ?? 'assets'
+  }, [initialTab, location.pathname, searchParams])
+
+  const [activeTab, setActiveTab] = useState<LibraryTab>(derivedTab)
+
+  useEffect(() => {
+    setActiveTab(derivedTab)
+  }, [derivedTab])
+
+  const selectTab = (next: LibraryTab) => {
+    setActiveTab(next)
+    if (next === 'skills') {
+      navigate('/library?tab=skills', { replace: true })
+    } else if (next === 'assets') {
+      navigate('/library', { replace: true })
+    } else {
+      navigate(`/library?tab=${next}`, { replace: true })
+    }
+  }
+
   const queryClient = useQueryClient()
   const [uploadOpen, setUploadOpen] = useState(false)
   const [uploadFileData, setUploadFileData] = useState<File | null>(null)
@@ -228,10 +261,13 @@ export default function LibraryPage() {
             marginBottom: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 14, flexWrap: 'wrap' }}>
             <h1 style={{ margin: 0, fontSize: 28, fontWeight: 700, letterSpacing: '-0.03em' }}>
-              资产库
+              资产
             </h1>
+            <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+              素材资产、作品成品、创作技能与风格预设
+            </span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -252,33 +288,55 @@ export default function LibraryPage() {
 
         {/* ===== Tabs (Segmented Control) ===== */}
         <div
+          role="tablist"
+          aria-label="资产与技能分类"
           style={{
             display: 'flex',
             gap: 2,
             padding: 3,
-            background: 'rgba(0,0,0,0.055)',
+            background: 'var(--bg-hover)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 9999,
             width: 'fit-content',
-            marginBottom: 16,
+            marginBottom: 18,
+            flexWrap: 'wrap',
           }}
         >
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'assets'}
             className={`lib-tab${activeTab === 'assets' ? ' is-active' : ''}`}
-            onClick={() => setActiveTab('assets')}
+            onClick={() => selectTab('assets')}
           >
             素材资产
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'works'}
             className={`lib-tab${activeTab === 'works' ? ' is-active' : ''}`}
-            onClick={() => setActiveTab('works')}
+            onClick={() => selectTab('works')}
           >
             作品成品
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'skills'}
             className={`lib-tab${activeTab === 'skills' ? ' is-active' : ''}`}
-            onClick={() => setActiveTab('skills')}
+            onClick={() => selectTab('skills')}
           >
-            技能库
+            创作技能
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'presets'}
+            className={`lib-tab${activeTab === 'presets' ? ' is-active' : ''}`}
+            onClick={() => selectTab('presets')}
+          >
+            风格预设
           </button>
         </div>
 
@@ -290,7 +348,15 @@ export default function LibraryPage() {
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           >
-            {activeTab === 'assets' ? <AssetsTab /> : activeTab === 'works' ? <WorksTab /> : <SkillsPanel />}
+            {activeTab === 'assets' ? (
+              <AssetsTab />
+            ) : activeTab === 'works' ? (
+              <WorksTab />
+            ) : activeTab === 'skills' ? (
+              <SkillsPage embedded />
+            ) : (
+              <SkillsPanel />
+            )}
           </motion.div>
         </AnimatePresence>
 

@@ -1,4 +1,11 @@
-import type { GenFailKind } from '../components/canvas/canvasTypes'
+export type GenFailKind =
+  | 'TOKEN_INSUFFICIENT'
+  | 'BAD_REFERENCE'
+  | 'CONTENT_REJECTED'
+  | 'INVALID_PARAM'
+  | 'MODEL_UNAVAILABLE'
+  | 'PLATFORM_UNAVAILABLE'
+  | 'UNKNOWN'
 
 /**
  * 生成失败类型的中文名。

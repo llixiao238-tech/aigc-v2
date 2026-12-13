@@ -497,10 +497,10 @@ export default function DirectorClapperMascot({
           </clipPath>
         </defs>
 
-        {/* 整体身体组（负责轻弹/歪头/呼吸/摇头动效） */}
+        {/* 整体身体组（薄荷青小球 · 负责轻弹/歪头/呼吸/摇头动效） */}
         <g className="fws-clapper-rig">
           {/* 底部柔和接触影 */}
-          <ellipse cx="20" cy="36.6" rx="10.5" ry="1.8" fill="rgba(0, 0, 0, 0.32)" className="fws-clapper-shadow" />
+          <ellipse cx="20" cy="36.8" rx="9.5" ry="1.7" fill="rgba(26, 26, 24, 0.14)" className="fws-clapper-shadow" />
 
           {/* 点击 / 确认拍板 / 完成时顶部飘出的 2 颗极简轻星光 */}
           {(reaction === 'poke_clap' ||
@@ -508,87 +508,53 @@ export default function DirectorClapperMascot({
             reaction === 'confirm_ack' ||
             reaction === 'done_cheer') && (
             <g className="fws-clapper-sparks">
-              <circle cx="33.5" cy="6.2" r="1.45" fill="#6ee7b7" />
-              <circle cx="29" cy="3.6" r="1" fill="#fde68a" />
+              <circle cx="33.5" cy="6.2" r="1.6" fill="#4bb8a9" />
+              <circle cx="29" cy="3.8" r="1.1" fill="#f59e0b" />
             </g>
           )}
 
           {/* 深度沉睡时右上方缓缓飘出的极简 z Z 呼吸浮字 */}
           {isDeepSleep && (
             <g className="fws-clapper-zzz" aria-hidden="true">
-              <text x="31.5" y="10.2" className="fws-clapper-z fws-clapper-z1">
+              <text x="31" y="10.2" className="fws-clapper-z fws-clapper-z1" style={{ fill: '#666662' }}>
                 z
               </text>
-              <text x="35.2" y="5.6" className="fws-clapper-z fws-clapper-z2">
+              <text x="34.8" y="5.6" className="fws-clapper-z fws-clapper-z2" style={{ fill: '#666662' }}>
                 Z
               </text>
             </g>
           )}
 
-          {/* 1) 头顶可开合场记打板横杠（左下铰链为轴旋转） */}
-          <g className="fws-clapper-stick">
-            <rect
-              x="6.5"
-              y="9"
-              width="27"
-              height="5.4"
-              rx="2.4"
-              fill="url(#fwsClapperStickGrad)"
-              stroke="rgba(255, 255, 255, 0.3)"
-              strokeWidth="1"
-            />
-            {/* 极简三条斜纹（经典场记识别符） */}
-            <g clipPath="url(#fwsClapperStickClip)">
-              <polygon points="11,9 14.4,9 12.2,14.4 8.8,14.4" fill="rgba(238, 248, 244, 0.85)" />
-              <polygon points="18.6,9 22,9 19.8,14.4 16.4,14.4" fill="rgba(110, 231, 183, 0.88)" />
-              <polygon points="26.2,9 29.6,9 27.4,14.4 24,14.4" fill="rgba(238, 248, 244, 0.85)" />
-            </g>
-          </g>
-
-          {/* 2) 机身圆润小方盒（带细边高光，适配任意深浅自定义背景） */}
-          <rect
-            x="6.5"
-            y="15"
-            width="27"
-            height="19.5"
-            rx="6.2"
-            fill="url(#fwsClapperBodyGrad)"
+          {/* 1) 薄荷青哑光圆球机身（匹配原型标志性视觉） */}
+          <circle
+            cx="20"
+            cy="20"
+            r="15.5"
+            fill={isErrorEyes ? '#e5484d' : '#4bb8a9'}
             stroke={
-              isErrorEyes
-                ? 'rgba(248, 113, 113, 0.56)'
-                : isWaiting
-                  ? 'rgba(251, 191, 36, 0.56)'
-                  : 'rgba(255, 255, 255, 0.28)'
+              isWaiting
+                ? '#f59e0b'
+                : isWorking || isThinking
+                  ? 'rgba(75, 184, 169, 0.35)'
+                  : 'rgba(26, 26, 24, 0.06)'
             }
-            strokeWidth="1.15"
+            strokeWidth={isWaiting ? '1.6' : '0.8'}
           />
 
-          {/* 机身顶沿极细微光反射线 */}
-          <line
-            x1="11.5"
-            y1="16.3"
-            x2="28.5"
-            y2="16.3"
-            stroke="rgba(255, 255, 255, 0.14)"
-            strokeWidth="0.9"
-            strokeLinecap="round"
-          />
-
-          {/* 左侧迷你铰链金属钉 */}
-          <circle cx="9.2" cy="17.5" r="1.05" fill="rgba(238, 248, 244, 0.55)" />
-
-          {/* 开拍/执行态或待验收态右上角极简指示灯 */}
+          {/* 执行态 / 待确认态右上角轻提示呼吸点 */}
           {(isWorking || isWaiting || isThinking) && (
             <circle
-              cx="30.2"
-              cy="18.2"
-              r="1.45"
-              fill={isWaiting ? '#fbbf24' : '#34d399'}
+              cx="32"
+              cy="9.2"
+              r="2.4"
+              fill={isWaiting ? '#f59e0b' : '#181818'}
+              stroke="#ffffff"
+              strokeWidth="1.2"
               className="fws-clapper-rec-dot"
             />
           )}
 
-          {/* 3) 灵动双眸层（随光标阻尼位移 + 对比扫视 + 多种表情） */}
+          {/* 2) 标志性微斜白眸层（-14deg 斜倾 · 随光标阻尼位移 + 全部灵动表情） */}
           <g
             className="fws-clapper-eyes-wrap"
             style={{
@@ -599,106 +565,60 @@ export default function DirectorClapperMascot({
             }}
           >
             {isHappyEyes ? (
-              /* 开心弯月笑眼 ^ ^ */
               <>
-                <path
-                  d="M12.8 25.4 C13.6 22.8, 16.6 22.8, 17.4 25.4"
-                  stroke={eyeColor}
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M22.6 25.4 C23.4 22.8, 26.4 22.8, 27.2 25.4"
-                  stroke={eyeColor}
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                />
+                <path d="M13.6 19.6 C14.4 16.8, 17.6 16.8, 18.4 19.6" stroke="#ffffff" strokeWidth="2.3" strokeLinecap="round" />
+                <path d="M21.4 18.4 C22.2 15.6, 25.4 15.6, 26.2 18.4" stroke="#ffffff" strokeWidth="2.3" strokeLinecap="round" />
               </>
             ) : isWinkEyes ? (
-              /* 调皮单眼 Wink */
               <>
-                <rect x="13.5" y="21.9" width="3.5" height="5.3" rx="1.75" fill={eyeColor} />
-                <path
-                  d="M22.5 25.2 C23.5 23.0, 26.3 23.0, 27.3 25.2"
-                  stroke="#a7f3d0"
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                />
+                <rect x="15.1" y="13.8" width="3.3" height="8.2" rx="1.65" fill="#ffffff" transform="rotate(-14 16.8 17.9)" />
+                <path d="M21.4 18.2 C22.4 15.8, 25.4 15.8, 26.4 18.2" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" />
               </>
             ) : isErrorEyes ? (
-              /* 遇阻微撇小表情 > < */
               <>
-                <path
-                  d="M13.2 23.2 L16.8 24.8 L13.2 26.4"
-                  stroke={eyeColor}
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M26.8 23.2 L23.2 24.8 L26.8 26.4"
-                  stroke={eyeColor}
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
+                <path d="M14.2 16.8 L18.2 18.5 L14.2 20.2" stroke="#ffffff" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M26.2 15.8 L22.2 17.5 L26.2 19.2" stroke="#ffffff" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
               </>
             ) : isDeepSleep ? (
-              /* 深度沉睡：安详弯弯熟睡弧 u u */
               <>
-                <path
-                  d="M12.9 24.4 C13.7 26.6, 16.5 26.6, 17.3 24.4"
-                  stroke="rgba(238, 248, 244, 0.72)"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M22.7 24.4 C23.5 26.6, 26.3 26.6, 27.1 24.4"
-                  stroke="rgba(238, 248, 244, 0.72)"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                />
+                <path d="M13.8 18.6 C14.6 20.9, 17.4 20.9, 18.2 18.6" stroke="rgba(255,255,255,0.84)" strokeWidth="2" strokeLinecap="round" />
+                <path d="M21.6 17.4 C22.4 19.7, 25.2 19.7, 26 17.4" stroke="rgba(255,255,255,0.84)" strokeWidth="2" strokeLinecap="round" />
               </>
             ) : isDrowsy ? (
-              /* 轻度犯困：安静闭合小横线 - - */
               <>
-                <line x1="13.1" y1="25.2" x2="17.2" y2="25.2" stroke="rgba(238, 248, 244, 0.76)" strokeWidth="1.8" strokeLinecap="round" />
-                <line x1="22.8" y1="25.2" x2="26.9" y2="25.2" stroke="rgba(238, 248, 244, 0.76)" strokeWidth="1.8" strokeLinecap="round" />
+                <line x1="14.2" y1="19.2" x2="18.2" y2="18.4" stroke="rgba(255,255,255,0.86)" strokeWidth="2.1" strokeLinecap="round" />
+                <line x1="21.8" y1="17.8" x2="25.8" y2="17" stroke="rgba(255,255,255,0.86)" strokeWidth="2.1" strokeLinecap="round" />
               </>
             ) : blinking ? (
-              /* 自然眨眼瞬间 */
               <>
-                <rect x="13.1" y="24.4" width="4.1" height="1.2" rx="0.6" fill={eyeColor} />
-                <rect x="22.8" y="24.4" width="4.1" height="1.2" rx="0.6" fill={eyeColor} />
+                <rect x="14.4" y="18.2" width="4.4" height="1.5" rx="0.75" fill="#ffffff" transform="rotate(-14 16.6 19)" />
+                <rect x="21.8" y="16.8" width="4.4" height="1.5" rx="0.75" fill="#ffffff" transform="rotate(-14 24 17.5)" />
               </>
             ) : isThinking ? (
-              /* 思索态：微扁胶囊眼 */
               <>
-                <rect x="13.4" y="22.9" width="3.8" height="3.6" rx="1.8" fill={eyeColor} />
-                <rect x="22.8" y="22.9" width="3.8" height="3.6" rx="1.8" fill={eyeColor} />
+                <rect x="15" y="15.8" width="3.5" height="5.2" rx="1.75" fill="#ffffff" transform="rotate(-14 16.7 18.4)" />
+                <rect x="22.3" y="14.4" width="3.5" height="5.2" rx="1.75" fill="#ffffff" transform="rotate(-14 24 17)" />
               </>
             ) : (
-              /* 常态 / 亮眼 / 专注胶囊眼 */
               <>
                 <rect
-                  x={isPerkEyes ? 13.2 : 13.5}
-                  y={isPerkEyes ? 21.4 : 22}
-                  width={isPerkEyes ? 3.9 : 3.5}
-                  height={isPerkEyes ? 5.9 : 5.1}
-                  rx={isPerkEyes ? 1.95 : 1.75}
-                  fill={eyeColor}
+                  x={isPerkEyes ? 14.9 : 15.2}
+                  y={isPerkEyes ? 12.6 : 13.4}
+                  width={isPerkEyes ? 3.7 : 3.4}
+                  height={isPerkEyes ? 9.4 : 8.4}
+                  rx={isPerkEyes ? 1.85 : 1.7}
+                  fill="#ffffff"
+                  transform="rotate(-14 16.8 17.6)"
                 />
                 <rect
-                  x={isPerkEyes ? 22.9 : 23}
-                  y={isPerkEyes ? 21.4 : 22}
-                  width={isPerkEyes ? 3.9 : 3.5}
-                  height={isPerkEyes ? 5.9 : 5.1}
-                  rx={isPerkEyes ? 1.95 : 1.75}
-                  fill={eyeColor}
+                  x={isPerkEyes ? 22.3 : 22.5}
+                  y={isPerkEyes ? 11.4 : 12.2}
+                  width={isPerkEyes ? 3.7 : 3.4}
+                  height={isPerkEyes ? 9.4 : 8.4}
+                  rx={isPerkEyes ? 1.85 : 1.7}
+                  fill="#ffffff"
+                  transform="rotate(-14 24.2 16.4)"
                 />
-                {/* 极细暖白高光点，让眼睛更鲜活有神 */}
-                <circle cx="14.5" cy="23.2" r="0.65" fill="rgba(16, 185, 129, 0.42)" />
-                <circle cx="24" cy="23.2" r="0.65" fill="rgba(16, 185, 129, 0.42)" />
               </>
             )}
           </g>

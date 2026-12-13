@@ -111,6 +111,11 @@ public class WorkspaceNodeService {
         List<WorkspaceNode> toConvert = new ArrayList<>();
         for (WorkspaceNode n : existing) {
             if (n.getNodeType() != WorkspaceNode.NodeType.ASSET) continue;
+            // 新版 1 对 1 独立素材（带 singleAsset 或 recipeSnapshot）绝不拆分为容器
+            if (n.getContentJson() != null
+                    && (n.getContentJson().contains("\"singleAsset\"") || n.getContentJson().contains("\"recipeSnapshot\""))) {
+                continue;
+            }
             List<Map<String, Object>> takes = parseList(n.getTakesJson());
             boolean hasDesc = n.getDescription() != null && !n.getDescription().isBlank();
             boolean isSlotScope = n.getScopeCategory() == WorkspaceNode.ScopeCategory.SUBJECT
@@ -198,6 +203,39 @@ public class WorkspaceNodeService {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new BusinessException("NOT_FOUND", "项目不存在: " + projectId));
 
+        List<Script> scripts = scriptRepository.findByProjectId(projectId);
+        List<Setting> settings = settingRepository.findByProjectId(projectId);
+        List<Episode> episodes = episodeRepository.findByProjectIdOrderBySortOrderAsc(projectId);
+        List<Asset> projectAssets = assetRepository.findByScopeAndProjectId(Asset.Scope.PROJECT, projectId);
+        boolean hasLegacyText = (project.getSynopsis() != null && !project.getSynopsis().isBlank())
+                || (project.getBaseText() != null && !project.getBaseText().isBlank());
+
+        String agentsMd = "# " + project.getName() + " · 项目创作规范 (AGENTS.md)\n\n"
+                + "- **剧目类型**：" + (project.getShowType() != null ? project.getShowType().name() : "ANIMATION") + "\n"
+                + "- **画幅比例**：" + (project.getAspectRatio() != null ? project.getAspectRatio().name() : "16:9") + "\n"
+                + (project.getStyleKey() != null ? "- **视觉风格**：" + project.getStyleKey() + "\n" : "")
+                + "\n## 通用制作约定\n"
+                + "1. 所有角色出场保持外观、服饰、光线色调统一，优先引用已保存的参考素材。\n"
+                + "2. 自由按需组织目录与工作流；画布试错与素材区 1 对 1 隔离，满意再存为素材。\n"
+                + "3. 可在此文档补充本项目专属的视觉规范、镜头语言与禁忌项，供全项目工具与创作助手自动共享。\n";
+
+        // 全新空白项目：不预设固定分类文件夹，仅在最顶层创建唯一一份 AGENTS.md
+        if (scripts.isEmpty() && settings.isEmpty() && episodes.isEmpty() && projectAssets.isEmpty() && !hasLegacyText) {
+            saveNode(WorkspaceNode.builder()
+                    .projectId(projectId)
+                    .parentId(null)
+                    .nodeType(WorkspaceNode.NodeType.DOCUMENT)
+                    .scopeCategory(WorkspaceNode.ScopeCategory.DOC)
+                    .mediaKind(WorkspaceNode.MediaKind.NONE)
+                    .title("AGENTS.md")
+                    .description("项目级全局创作规范（自动注入工具与创作助手，不可删除）")
+                    .sortOrder(0)
+                    .canvasX(54.0).canvasY(66.0).canvasW(260.0).canvasH(150.0)
+                    .contentJson(toJson(Map.of("docKind", "AGENTS_MD", "markdown", agentsMd)))
+                    .build());
+            return;
+        }
+
         int rootOrder = 0;
 
         // ===== 1. 文档与规范 (DOC) =====
@@ -213,15 +251,6 @@ public class WorkspaceNodeService {
                 .build());
 
         int docOrder = 0;
-        String agentsMd = "# " + project.getName() + " · 项目创作规范 (AGENTS.md)\n\n"
-                + "- **剧目类型**：" + (project.getShowType() != null ? project.getShowType().name() : "ANIMATION") + "\n"
-                + "- **画幅比例**：" + (project.getAspectRatio() != null ? project.getAspectRatio().name() : "16:9") + "\n"
-                + (project.getStyleKey() != null ? "- **视觉风格**：" + project.getStyleKey() + "\n" : "")
-                + "\n## 通用制作约定\n"
-                + "1. 所有角色出场保持外观、服饰、光线色调统一，优先引用「主体设定」中的锁定参考图。\n"
-                + "2. 分镜序列按 `01 / 02 / ...` 顺序编排，每个镜头可保存多版候选图/视频，标星「喜欢」即为剪辑定稿。\n"
-                + "3. 可在此文档补充本项目专属的镜头语言、台词风格与禁忌项，供全项目各对话共享。\n";
-
         saveNode(WorkspaceNode.builder()
                 .projectId(projectId)
                 .parentId(docGroup.getId())
@@ -235,8 +264,7 @@ public class WorkspaceNodeService {
                 .contentJson(toJson(Map.of("docKind", "AGENTS_MD", "markdown", agentsMd)))
                 .build());
 
-        if ((project.getSynopsis() != null && !project.getSynopsis().isBlank())
-                || (project.getBaseText() != null && !project.getBaseText().isBlank())) {
+        if (hasLegacyText) {
             String outlineMd = "# 剧情总纲\n\n"
                     + (project.getSynopsis() != null ? project.getSynopsis() + "\n\n" : "")
                     + (project.getBaseText() != null ? "## 基础文稿\n\n" + project.getBaseText() : "");
@@ -254,7 +282,6 @@ public class WorkspaceNodeService {
                     .build());
         }
 
-        List<Script> scripts = scriptRepository.findByProjectId(projectId);
         for (Script s : scripts) {
             String title = (s.getEpisodeNo() != null ? "第" + s.getEpisodeNo() + "集剧本" : "项目剧本")
                     + (s.getTitle() != null && !s.getTitle().isBlank() ? " · " + s.getTitle() : "");
@@ -279,7 +306,6 @@ public class WorkspaceNodeService {
         }
 
         // ===== 2. 主体设定 (SUBJECT) =====
-        List<Setting> settings = settingRepository.findByProjectId(projectId);
         WorkspaceNode subjectGroup = saveNode(WorkspaceNode.builder()
                 .projectId(projectId)
                 .nodeType(WorkspaceNode.NodeType.GROUP)
@@ -388,7 +414,6 @@ public class WorkspaceNodeService {
         }
 
         // ===== 3. 分镜序列 (STORYBOARD) —— 承担分镜工作表职能 =====
-        List<Episode> episodes = episodeRepository.findByProjectIdOrderBySortOrderAsc(projectId);
         List<Map<String, Object>> initialEditVideoClips = new ArrayList<>();
         double timelineCursor = 0.0;
         double seqY = 720.0;
@@ -572,7 +597,6 @@ public class WorkspaceNodeService {
                 .contentJson(toJson(scene3dContent))
                 .build());
 
-        List<Asset> projectAssets = assetRepository.findByScopeAndProjectId(Asset.Scope.PROJECT, projectId);
         for (Asset asset : projectAssets) {
             WorkspaceNode.MediaKind mk = switch (asset.getCategory()) {
                 case VIDEO, WORK -> WorkspaceNode.MediaKind.VIDEO;
@@ -855,10 +879,21 @@ public class WorkspaceNodeService {
                     List<WorkspaceNode> all = nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId);
                     Set<Long> toDelete = new LinkedHashSet<>();
                     collectSubtree(nodeId, all, toDelete);
+                    for (WorkspaceNode candidate : all) {
+                        if (toDelete.contains(candidate.getId()) && isProtectedAgentsDoc(candidate)) {
+                            throw new BusinessException("PROTECTED", "AGENTS.md 为项目全局规范，不可删除（可编辑内容或关闭自动注入）");
+                        }
+                    }
                     nodeRepository.deleteAllByIdInBatch(toDelete);
                     return null;
                 })
         );
+    }
+
+    private boolean isProtectedAgentsDoc(WorkspaceNode node) {
+        if (node == null || node.getNodeType() != WorkspaceNode.NodeType.DOCUMENT) return false;
+        if ("AGENTS.md".equalsIgnoreCase(node.getTitle())) return true;
+        return node.getContentJson() != null && node.getContentJson().contains("\"AGENTS_MD\"");
     }
 
     public WorkspaceNode duplicateNode(Long projectId, Long nodeId) {

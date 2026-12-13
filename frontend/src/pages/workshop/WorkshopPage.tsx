@@ -232,7 +232,7 @@ export default function WorkshopPage() {
     onError: (err: any) => feedback.error(err?.message || '彻底删除失败'),
   })
 
-  // 进入项目 Home：项目 = 一部剧，先看剧集/剧本/主体，再进单集创作
+  // 进入项目工作台
   const enterProject = (id: string) => {
     navigate(`/workshop/${id}`)
   }
@@ -860,7 +860,6 @@ export default function WorkshopPage() {
                     <ProjectCard
                       project={p}
                       onClick={() => handleCardClick(p)}
-                      onOpenNewWorkspace={() => navigate(`/workshop/${p.id}/workspace`)}
                       batchMode={false}
                       selected={false}
                       onRename={(target) => {
@@ -1412,7 +1411,6 @@ export default function WorkshopPage() {
 function ProjectCard({
   project,
   onClick,
-  onOpenNewWorkspace,
   batchMode,
   selected,
   onRename,
@@ -1421,7 +1419,6 @@ function ProjectCard({
 }: {
   project: Project
   onClick: () => void
-  onOpenNewWorkspace?: () => void
   batchMode: boolean
   selected: boolean
   onRename: (p: Project) => void
@@ -1674,27 +1671,6 @@ function ProjectCard({
           >
             {project.name}
           </div>
-          {!batchMode && onOpenNewWorkspace && (
-            <button
-              className="btn btn-primary"
-              style={{
-                height: 26,
-                padding: '0 10px',
-                borderRadius: 999,
-                fontSize: 11.5,
-                fontWeight: 600,
-                flexShrink: 0,
-                marginLeft: 8,
-              }}
-              onClick={(e) => {
-                e.stopPropagation()
-                onOpenNewWorkspace()
-              }}
-              title="进入 Flova 风格新版统一项目工作台"
-            >
-              新版工作台
-            </button>
-          )}
         </div>
 
         <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: -6, marginBottom: 12 }}>

@@ -5,6 +5,7 @@ import com.aigc.platform.shared.task.GenerationJob;
 import com.aigc.platform.shared.task.JobHandler;
 import com.aigc.platform.shared.task.JobType;
 import com.aigc.platform.workshop.WorkspaceNodeService;
+import com.aigc.platform.workshop.WorkspaceWorkflowService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +27,7 @@ public class WorkspaceGenerateImageJobHandler implements JobHandler {
 
     private final AdapterRegistry adapterRegistry;
     private final WorkspaceNodeService workspaceNodeService;
+    private final WorkspaceWorkflowService workspaceWorkflowService;
     private final ApplicationEventPublisher eventPublisher;
     private final ObjectMapper objectMapper;
 
@@ -46,10 +48,12 @@ public class WorkspaceGenerateImageJobHandler implements JobHandler {
         Long agentRunId = null;
         Long sessionId = null;
         String takeId = null;
+        String wfNodeId = null;
         try {
             JsonNode input = objectMapper.readTree(job.getInput());
             projectId = input.path("projectId").asLong(0);
             nodeId = input.path("workspaceNodeId").asLong(0);
+            wfNodeId = input.hasNonNull("wfNodeId") ? input.get("wfNodeId").asText(null) : null;
             agentRunId = input.hasNonNull("agentRunId") ? input.get("agentRunId").asLong() : null;
             sessionId = input.hasNonNull("sessionId") ? input.get("sessionId").asLong() : null;
             takeId = input.path("takeId").asText("take-" + job.getId());
@@ -61,15 +65,20 @@ public class WorkspaceGenerateImageJobHandler implements JobHandler {
             int count = Math.max(1, Math.min(4, input.path("count").asInt(1)));
 
             List<AssetRef> references = new ArrayList<>();
-            if (input.has("referenceFileRefs") && input.get("referenceFileRefs").isArray()) {
-                for (JsonNode ref : input.get("referenceFileRefs")) {
-                    String f = ref.asText("");
-                    if (!f.isBlank()) {
-                        references.add(AssetRef.builder()
-                                .fileRef(f)
-                                .contentType(guessContentType(f))
-                                .build());
-                    }
+            List<String> referenceLabels = new ArrayList<>();
+            JsonNode refNodes = input.get("referenceFileRefs");
+            JsonNode labelNodes = input.get("referenceLabels");
+            if (refNodes != null && refNodes.isArray()) {
+                for (int i = 0; i < refNodes.size(); i++) {
+                    String f = refNodes.get(i).asText("");
+                    if (f.isBlank()) continue;
+                    references.add(AssetRef.builder()
+                            .fileRef(f)
+                            .contentType(guessContentType(f))
+                            .build());
+                    String label = (labelNodes != null && labelNodes.isArray() && i < labelNodes.size())
+                            ? labelNodes.get(i).asText("") : "";
+                    referenceLabels.add(label == null ? "" : label);
                 }
             }
 
@@ -77,6 +86,7 @@ public class WorkspaceGenerateImageJobHandler implements JobHandler {
             if (model != null) params.put("model", model);
             params.put("aspectRatio", aspectRatio);
             params.put("resolution", resolution);
+            params.put("referenceLabels", referenceLabels);
 
             ModelAdapter adapter = adapterRegistry.getAdapterForModel(Modality.IMAGE, model);
             List<String> generatedRefs = new ArrayList<>();
@@ -117,25 +127,35 @@ public class WorkspaceGenerateImageJobHandler implements JobHandler {
             }
 
             job.setTokenCost(totalCost);
-            workspaceNodeService.completeTake(nodeId, takeId, "READY", primaryRef, null, totalCost, extraTakes);
-            eventPublisher.publishEvent(new WorkspaceJobCompletedEvent(
-                    job.getId(), projectId, nodeId, agentRunId, sessionId, takeId, "IMAGE", true, primaryRef, null));
+            if (nodeId != null && nodeId > 0) {
+                workspaceNodeService.completeTake(nodeId, takeId, "READY", primaryRef, null, totalCost, extraTakes);
+                eventPublisher.publishEvent(new WorkspaceJobCompletedEvent(
+                        job.getId(), projectId, nodeId, agentRunId, sessionId, takeId, "IMAGE", true, primaryRef, null));
+            }
+            if (wfNodeId != null && !wfNodeId.isBlank()) {
+                workspaceWorkflowService.onCanvasJobFinished(projectId, wfNodeId, true, primaryRef, totalCost, null);
+            }
 
-            return objectMapper.writeValueAsString(Map.of(
-                    "workspaceNodeId", nodeId,
-                    "takeId", takeId,
-                    "fileRef", primaryRef,
-                    "fileRefs", generatedRefs
-            ));
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("workspaceNodeId", nodeId);
+            if (wfNodeId != null) result.put("wfNodeId", wfNodeId);
+            result.put("takeId", takeId);
+            result.put("fileRef", primaryRef);
+            result.put("url", "/api/files/" + primaryRef);
+            result.put("fileRefs", generatedRefs);
+            return objectMapper.writeValueAsString(result);
         } catch (Exception e) {
-            log.error("WorkspaceGenerateImageJobHandler failed (job={}, node={}): {}", job.getId(), nodeId, e.getMessage());
+            log.error("WorkspaceGenerateImageJobHandler failed (job={}, node={}, wfNode={}): {}", job.getId(), nodeId, wfNodeId, e.getMessage());
             if (nodeId != null && nodeId > 0 && takeId != null) {
                 try {
                     workspaceNodeService.completeTake(nodeId, takeId, "FAILED", null, e.getMessage(), 0, List.of());
                 } catch (Exception ignored) {}
+                eventPublisher.publishEvent(new WorkspaceJobCompletedEvent(
+                        job.getId(), projectId, nodeId, agentRunId, sessionId, takeId, "IMAGE", false, null, e.getMessage()));
             }
-            eventPublisher.publishEvent(new WorkspaceJobCompletedEvent(
-                    job.getId(), projectId, nodeId, agentRunId, sessionId, takeId, "IMAGE", false, null, e.getMessage()));
+            if (wfNodeId != null && !wfNodeId.isBlank()) {
+                workspaceWorkflowService.onCanvasJobFinished(projectId, wfNodeId, false, null, 0, e.getMessage());
+            }
             throw new RuntimeException(e.getMessage(), e);
         }
     }

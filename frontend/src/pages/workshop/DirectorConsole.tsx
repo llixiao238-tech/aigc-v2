@@ -39,6 +39,7 @@ import {
   Palette,
 } from 'lucide-react'
 import { api, uploadFile } from '../../api/client'
+import { getFixedViewport, toFixedCoord } from '../workspace/menuPosition'
 import DirectorAgentPanel, { type PoseJoints as PreviewJoints, type DirectorAgentChatPayload, type DirectorAgentChatResult } from './DirectorAgentPanel'
 import './director-console.css'
 
@@ -1235,7 +1236,7 @@ function Timeline(props: {
   const openTlMenu = (e: React.MouseEvent, items: TlMenuItem[]) => {
     e.preventDefault()
     e.stopPropagation()
-    setBlkMenu({ x: e.clientX, y: e.clientY, items })
+    setBlkMenu({ x: toFixedCoord(e.clientX), y: toFixedCoord(e.clientY), items })
   }
 
   const [now, setNow] = useState(0)
@@ -1643,8 +1644,8 @@ function Timeline(props: {
           <div
             className="dc-ctx"
             style={{
-              left: Math.min(blkMenu.x, window.innerWidth - 240),
-              top: Math.min(blkMenu.y, window.innerHeight - 160),
+              left: Math.min(blkMenu.x, getFixedViewport().width - 240),
+              top: Math.min(blkMenu.y, getFixedViewport().height - 160),
             }}
           >
             {blkMenu.items.map((it, i) => it.sep ? (
@@ -2764,8 +2765,8 @@ function DirectorConsoleInner() {
   const openCtxMenu = (e: { clientX: number; clientY: number; preventDefault: () => void }, elementId?: string) => {
     e.preventDefault()
     setCtxMenu({
-      x: e.clientX,
-      y: e.clientY,
+      x: toFixedCoord(e.clientX),
+      y: toFixedCoord(e.clientY),
       kind: elementId ? 'element' : 'empty',
       elementId,
     })
@@ -2973,11 +2974,11 @@ function DirectorConsoleInner() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <button
             className="btn btn-ghost"
-            onClick={() => navigate(`/workshop/${projectId}/episodes/${eid}`)}
+            onClick={() => navigate(`/workshop/${projectId}`)}
             style={{ gap: 6, fontSize: 13 }}
           >
             <ArrowLeft size={16} />
-            返回分镜工作台
+            返回工作台
           </button>
           <div style={{ width: 1, height: 20, background: 'var(--border-default)' }} />
           <span style={{ fontSize: 14, fontWeight: 600 }}>3D导演台</span>
@@ -4045,8 +4046,8 @@ function DirectorConsoleInner() {
           <div
             className="dc-ctx"
             style={{
-              left: Math.min(ctxMenu.x, window.innerWidth - 200),
-              top: Math.min(ctxMenu.y, window.innerHeight - 280),
+              left: Math.min(ctxMenu.x, getFixedViewport().width - 200),
+              top: Math.min(ctxMenu.y, getFixedViewport().height - 280),
             }}
           >
             {ctxMenu.kind === 'empty' ? (

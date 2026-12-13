@@ -361,6 +361,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         activeEditId: get().activeEditId ?? firstEdit?.id ?? null,
         ...(silent ? {} : { undoStack: [], redoStack: [], collapsedIds: collapsedAll }),
       })
+      void import('./workflowStore').then(({ useWorkflowStore }) => {
+        const wf = useWorkflowStore.getState()
+        if (!silent || wf.projectId !== projectId) {
+          void wf.loadWorkflowGraph(projectId, nodes)
+        } else {
+          wf.syncAgentsSpecFromMaterials(nodes)
+        }
+        void wf.refreshCredits()
+      })
     } catch (err: any) {
       if (!silent) {
         set({ loading: false, error: err?.message || '加载工作台失败' })
@@ -470,22 +479,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return
     }
     const targetTake = takeId ? node.takes.find((t) => t.id === takeId) : getPrimaryTake(node)
-    const takeKind = targetTake?.kind
-    const isVisualAsset =
-      takeKind === 'IMAGE' ||
-      takeKind === 'VIDEO' ||
-      (node.nodeType === 'ASSET' &&
-        (node.mediaKind === 'IMAGE' || node.mediaKind === 'VIDEO' || node.mediaKind === 'MIXED'))
-    // 对话区预览舱仅承载图片与视频资源（文档 / 3D / 音频等不在对话区预览）
-    if (!isVisualAsset) return
-
     const resolvedTake = targetTake?.id ?? null
     set((s) => ({
       previewNodeId: nodeId,
       previewTakeId: resolvedTake,
       previewTriggerSeq: s.previewTriggerSeq + 1,
-      chatOpen: true,
     }))
+    void import('./workflowStore').then(({ useWorkflowStore }) => {
+      useWorkflowStore.getState().openPreviewModal(nodeId)
+    })
   },
 
   closePreview: () => set({ previewNodeId: null, previewTakeId: null }),

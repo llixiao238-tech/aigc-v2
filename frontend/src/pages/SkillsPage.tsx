@@ -337,7 +337,7 @@ function SkillDrawer({ skillId, onClose }: { skillId: number | null; onClose: ()
 
 const PAGE_SIZE = 24
 
-export default function SkillsPage() {
+export default function SkillsPage({ embedded = false }: { embedded?: boolean }) {
   const [keyword, setKeyword] = useState('')
   const [debounced, setDebounced] = useState('')
   const [category, setCategory] = useState('')
@@ -371,15 +371,25 @@ export default function SkillsPage() {
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   return (
-    <div style={{ height: '100%', overflow: 'auto', padding: '28px 32px 48px' }}>
-      <div style={{ maxWidth: 1280, margin: '0 auto' }}>
-        <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16 }}>
+    <div style={embedded ? undefined : { height: '100%', overflow: 'auto', padding: '28px 32px 48px' }}>
+      <div style={embedded ? undefined : { maxWidth: 1280, margin: '0 auto' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: embedded ? 'center' : 'flex-end',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 16,
+          }}
+        >
           <div>
-            <h1 style={{ margin: 0, fontSize: 28, fontWeight: 700, letterSpacing: '-0.03em', display: 'flex', alignItems: 'center', gap: 10 }}>
-              <Sparkles size={24} style={{ color: 'var(--accent)' }} />
-              技能库
-            </h1>
-            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 6 }}>
+            {!embedded && (
+              <h1 style={{ margin: 0, fontSize: 28, fontWeight: 700, letterSpacing: '-0.03em', display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Sparkles size={24} style={{ color: 'var(--accent)' }} />
+                技能库
+              </h1>
+            )}
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: embedded ? 0 : 6 }}>
               创作技法与工作流 · 主文档按需展开，参考文档点开才加载
             </div>
           </div>

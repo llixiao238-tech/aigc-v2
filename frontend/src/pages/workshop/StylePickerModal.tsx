@@ -3,7 +3,17 @@ import { useQuery } from '@tanstack/react-query'
 import { AnimatePresence, motion, type Variants } from 'motion/react'
 import { BookOpen, Check, ChevronDown, Clock, Film, Sparkles, X } from 'lucide-react'
 import { api } from '../../api/client'
-import type { SkillLite } from './AgentPanel'
+
+export interface SkillLite {
+  id?: number
+  name: string
+  category: 'STYLE' | 'LIGHTING' | 'TEXTURE' | 'OTHER'
+  promptFragment: string
+  appliesTo?: string | null
+  defaultResolution?: string | null
+  defaultDuration?: number | null
+  description?: string | null
+}
 
 /* ============================ Types ============================ */
 

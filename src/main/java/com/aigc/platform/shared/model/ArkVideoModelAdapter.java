@@ -139,7 +139,8 @@ public class ArkVideoModelAdapter implements ModelAdapter {
             textContent.put("text", request.getPrompt() != null ? request.getPrompt() : "");
             contentList.add(textContent);
 
-            // 根据模式处理参考素材
+            // 根据模式处理参考素材（每张参考图前插入 @图N 文本项，实现图文交错绑定）
+            List<String> referenceLabels = getStringListParam(request, "referenceLabels");
             if (request.getReferences() != null && !request.getReferences().isEmpty()) {
                 switch (mode) {
                     case "first-frame" -> {
@@ -147,6 +148,7 @@ public class ArkVideoModelAdapter implements ModelAdapter {
                         AssetRef ref = request.getReferences().get(0);
                         String b64 = convertFileRefToBase64DataUri(ref.getFileRef());
                         if (b64 != null) {
+                            addReferenceLabel(contentList, referenceLabels, 0);
                             contentList.add(Map.of(
                                 "type", "image_url",
                                 "role", "first_frame",
@@ -159,6 +161,7 @@ public class ArkVideoModelAdapter implements ModelAdapter {
                         AssetRef firstRef = request.getReferences().get(0);
                         String b64first = convertFileRefToBase64DataUri(firstRef.getFileRef());
                         if (b64first != null) {
+                            addReferenceLabel(contentList, referenceLabels, 0);
                             contentList.add(Map.of(
                                 "type", "image_url",
                                 "role", "first_frame",
@@ -169,6 +172,7 @@ public class ArkVideoModelAdapter implements ModelAdapter {
                             AssetRef lastRef = request.getReferences().get(1);
                             String b64last = convertFileRefToBase64DataUri(lastRef.getFileRef());
                             if (b64last != null) {
+                                addReferenceLabel(contentList, referenceLabels, 1);
                                 contentList.add(Map.of(
                                     "type", "image_url",
                                     "role", "last_frame",
@@ -179,9 +183,11 @@ public class ArkVideoModelAdapter implements ModelAdapter {
                     }
                     default -> {
                         // reference / 多模态参考模式：所有图作为 reference_image
-                        for (AssetRef ref : request.getReferences()) {
+                        for (int i = 0; i < request.getReferences().size(); i++) {
+                            AssetRef ref = request.getReferences().get(i);
                             String b64 = convertFileRefToBase64DataUri(ref.getFileRef());
                             if (b64 != null) {
+                                addReferenceLabel(contentList, referenceLabels, i);
                                 contentList.add(Map.of(
                                     "type", "image_url",
                                     "role", "reference_image",
@@ -449,6 +455,27 @@ public class ArkVideoModelAdapter implements ModelAdapter {
             return val != null ? val.toString() : defaultValue;
         }
         return defaultValue;
+    }
+
+    private List<String> getStringListParam(ModelRequest request, String key) {
+        Object val = getParam(request, key);
+        if (val instanceof List<?> list) {
+            List<String> out = new ArrayList<>(list.size());
+            for (Object o : list) out.add(o == null ? "" : o.toString());
+            return out;
+        }
+        return List.of();
+    }
+
+    /** 在第 index 张参考图前插入对应标记文本（如 @图1），无标记则跳过 */
+    private void addReferenceLabel(List<Map<String, Object>> contentList, List<String> labels, int index) {
+        if (index >= labels.size()) return;
+        String label = labels.get(index);
+        if (label == null || label.isBlank()) return;
+        Map<String, Object> labelContent = new HashMap<>();
+        labelContent.put("type", "text");
+        labelContent.put("text", label);
+        contentList.add(labelContent);
     }
 
     private Object getParam(ModelRequest request, String key) {

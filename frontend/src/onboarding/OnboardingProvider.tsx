@@ -79,21 +79,18 @@ export function OnboardingProvider({ children }: { children: ReactNode }) {
   const autoStarted = useRef<Set<string>>(new Set())
 
   const refresh = useCallback(() => {
+    if (location.pathname === '/home' || location.pathname === '/') return
     api<Progress>('/api/onboarding/progress')
       .then(setProgress)
       .catch(() => {
         /* 引导不是关键路径，失败静默 */
       })
-  }, [])
-
-  useEffect(() => {
-    refresh()
-  }, [refresh])
+  }, [location.pathname])
 
   // 页面切换后刷新完成状态（用户可能刚做完某一步）
   useEffect(() => {
     refresh()
-  }, [location.pathname, refresh])
+  }, [refresh])
 
   const steps = useMemo(
     () => (progress && progress.total > 0 ? stepsFor(progress.role) : []),

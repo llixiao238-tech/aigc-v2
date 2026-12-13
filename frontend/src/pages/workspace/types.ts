@@ -1,4 +1,6 @@
-/* ============================ 统一项目工作台类型定义 (Flova 1.5 风格) ============================ */
+import type { ModalityKind } from './atomicTools'
+
+/* ============================ 统一项目工作台类型定义 ============================ */
 
 export type NodeType = 'GROUP' | 'SEQUENCE' | 'ASSET' | 'DOCUMENT' | 'SCENE_3D' | 'EDIT'
 
@@ -7,6 +9,107 @@ export type ScopeCategory = 'DOC' | 'SUBJECT' | 'STORYBOARD' | 'MEDIA' | 'EDIT' 
 export type MediaKind = 'NONE' | 'IMAGE' | 'VIDEO' | 'AUDIO' | 'MUSIC' | 'MIXED'
 
 export type ViewMode = 'list' | 'grid' | 'canvas'
+
+/** 新版顶层双态：对话（左侧素材 + 右侧创作助手） | 画布（全项目单画布工作流） */
+export type WorkspaceTopMode = 'dialogue' | 'canvas'
+
+/** 单个生成节点的不可变创建快照（只记录生成该素材的工具节点信息与参考素材，不含冗长全链路） */
+export interface SingleNodeRecipeSnapshot {
+  toolId: string
+  toolLabel: string
+  kind: ModalityKind
+  color: string
+  inColor: string
+  spatial?: boolean
+  model: string
+  ratio: string
+  resolution: string
+  durationSec?: number
+  seed?: string
+  cost?: number
+  prompt: string
+  /** 所引用的上游参考素材 ID 列表（WorkspaceNode.id） */
+  inputNodeIds: number[]
+  /** 兜底参考文件引用（防上游被删除后丢失文件线索） */
+  inputFileRefs?: string[]
+  createdAt?: string
+}
+
+/** 画布工作流节点（与正式素材库解耦，保存在服务端 workspace_workflow_graph） */
+export interface WorkflowNode {
+  id: string
+  type: 'spec' | 'source' | 'tool' | 'scene3d'
+  /** 关联的正式素材 ID（null = 仅留画布的未保存草稿） */
+  materialNodeId: number | null
+  title: string
+  toolId?: string
+  kind: ModalityKind
+  color: string
+  badgeColor?: string
+  inColor: string
+  spatial?: boolean
+  x: number
+  y: number
+  status?: 'idle' | 'running' | 'done' | 'error'
+  progress?: number
+  jobId?: number | null
+  errorMsg?: string | null
+  outputUrl?: string
+  outputFileRef?: string
+  excerpt?: string
+  liked?: boolean
+  savedInLib?: boolean
+  settingsOpen?: boolean
+  /** 3D 导演分镜跳转参数 */
+  directorEpisodeId?: number | null
+  /** 该节点由哪个工具节点通过 @图N 标记自动创建；手动连线/拖拽创建的节点没有此字段 */
+  autoRefOf?: string
+  params?: {
+    subMode?: string
+    model: string
+    ratio: string
+    resolution: string
+    durationSec?: number
+    audioOn?: boolean
+    seed?: string
+    prompt: string
+    cost: number
+    /** 提示词 @图N 标记 → 上游节点映射；n 为稳定编号（只增不复用） */
+    refs?: Array<{ n: number; wfNodeId: string }>
+    /** 通过 / 挂载的技能；运行节点时把 externalId 交给后端预载技能正文 */
+    skills?: Array<{ id: string; name: string }>
+    /** 各工具专属扩展参数（生成张数、运镜、超分倍率、音色、语速、导出格式等） */
+    extra?: Record<string, string | number | boolean>
+  }
+}
+
+export interface WorkflowEdge {
+  id: string
+  from: string
+  to: string
+  status: 'active' | 'pending'
+}
+
+export interface WorkflowFreeGroup {
+  id: string
+  label: string
+  nodeIds: string[]
+}
+
+export interface WorkflowCamera {
+  x: number
+  y: number
+  scale: number
+}
+
+export interface WorkflowGraphData {
+  nodes: WorkflowNode[]
+  edges: WorkflowEdge[]
+  groups: WorkflowFreeGroup[]
+  cam: WorkflowCamera
+  globalSpecInject: boolean
+  collapsedGroups?: Record<string, boolean>
+}
 
 export type ScopeTabKey = string
 
@@ -187,4 +290,49 @@ export function getPrimaryTake(node: WorkspaceNode): WorkspaceTake | undefined {
 
 export function isContainerType(t: NodeType): boolean {
   return t === 'GROUP' || t === 'SEQUENCE'
+}
+
+export function isAgentsSpecNode(node: WorkspaceNode): boolean {
+  if (node.nodeType !== 'DOCUMENT') return false
+  if (node.title.trim().toLowerCase() === 'agents.md') return true
+  return node.content?.docKind === 'AGENTS_MD'
+}
+
+export function getNodeModality(node: WorkspaceNode): ModalityKind {
+  if (node.nodeType === 'DOCUMENT') return 'DOCUMENT'
+  if (node.nodeType === 'EDIT') return 'EDIT'
+  if (node.nodeType === 'SCENE_3D') return '3D'
+  const take = getPrimaryTake(node)
+  const k = (take?.kind || node.mediaKind || 'IMAGE').toUpperCase()
+  if (k === 'VIDEO') return 'VIDEO'
+  if (k === 'AUDIO' || k === 'MUSIC') return 'AUDIO'
+  return 'IMAGE'
+}
+
+export function getSingleRecipeSnapshot(node: WorkspaceNode): SingleNodeRecipeSnapshot | null {
+  const snap = node.content?.recipeSnapshot
+  if (snap && typeof snap === 'object' && typeof snap.toolId === 'string') {
+    return snap as SingleNodeRecipeSnapshot
+  }
+  const latest = node.recipes?.[node.recipes.length - 1]
+  if (latest) {
+    const kind = latest.mode === 'video' ? 'VIDEO' : latest.mode === 'audio' ? 'AUDIO' : 'IMAGE'
+    return {
+      toolId: kind === 'VIDEO' ? 'video.i2v' : kind === 'AUDIO' ? 'audio.tts' : 'image.generate',
+      toolLabel: latest.label || (kind === 'VIDEO' ? '图生视频' : '参考生图'),
+      kind,
+      color: kind === 'VIDEO' ? '#4bb8a9' : kind === 'AUDIO' ? '#4bc068' : '#3a82f6',
+      inColor: '#3a82f6',
+      model: latest.model || 'Qwen-Image',
+      ratio: latest.aspectRatio || '16:9',
+      resolution: latest.resolution || '2K',
+      durationSec: latest.durationSec,
+      seed: latest.seed != null ? String(latest.seed) : 'Auto',
+      prompt: latest.prompt || '',
+      inputNodeIds: [],
+      inputFileRefs: latest.refFileRefs || [],
+      createdAt: latest.createdAt,
+    }
+  }
+  return null
 }

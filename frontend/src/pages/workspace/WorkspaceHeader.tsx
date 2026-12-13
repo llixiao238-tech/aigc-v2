@@ -1,47 +1,22 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { motion } from 'motion/react'
-import {
-  ArrowLeft,
-  Clapperboard,
-  Film,
-  LayoutGrid,
-  List,
-  Map as CanvasIcon,
-  MessageSquare,
-  Moon,
-  Sun,
-} from 'lucide-react'
-import { getStoredTheme, setTheme, type ThemeMode } from '../../lib/theme'
+import { ArrowLeft } from 'lucide-react'
 import { useWorkspaceStore } from './workspaceStore'
-import type { ViewMode } from './types'
-
-const SPRING_SNAPPY = { type: 'spring', stiffness: 460, damping: 36, mass: 0.8 } as const
+import { useWorkflowStore } from './workflowStore'
 
 /**
- * 统一工作台顶栏 (48px Studio Chrome):
- * - 左区：返回 + 品牌标识 + 项目名行内重命名 + 保存状态胶囊
- * - 中区（严格居中）：列表 | 宫格 | 画布 三选一互斥切换（Motion v12 弹簧滑块）
- * - 右区：⌘K 快捷检索 + 剪辑台开关 + Agent 对话开关 + 深浅色切换
+ * 新版工作台顶栏 (52px 暖纸白哑光)：
+ * - 左侧：返回项目列表 + 薄荷青小球标识 + 项目名（点击行内重命名），无同步状态胶囊
+ * - 中间：「对话 | 画布」实心图标分段切换器（支持 Tab 快捷键）
+ * - 右侧：剪辑台开关（莓果粉色点）+ 实时积分余额，无演示按钮与主题切换
  */
 export default function WorkspaceHeader() {
   const navigate = useNavigate()
-  const {
-    project,
-    saveStatus,
-    viewMode,
-    timelineOpen,
-    chatOpen,
-    chatRefs,
-    setViewMode,
-    toggleTimeline,
-    toggleChat,
-    renameProject,
-  } = useWorkspaceStore()
+  const { project, timelineOpen, toggleTimeline, renameProject } = useWorkspaceStore()
+  const { topMode, setTopMode, credits } = useWorkflowStore()
 
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
-  const [theme, setThemeState] = useState<ThemeMode>(getStoredTheme)
 
   const startRename = () => {
     setTitleDraft(project?.name || '')
@@ -55,136 +30,99 @@ export default function WorkspaceHeader() {
     }
   }
 
-  const handleToggleTheme = () => {
-    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark'
-    setThemeState(next)
-    setTheme(next)
-  }
-
-  const views: Array<{ key: ViewMode; label: string; icon: React.ReactNode }> = [
-    { key: 'list', label: '列表', icon: <List size={14} strokeWidth={1.75} /> },
-    { key: 'grid', label: '宫格', icon: <LayoutGrid size={14} strokeWidth={1.75} /> },
-    { key: 'canvas', label: '画布', icon: <CanvasIcon size={14} strokeWidth={1.75} /> },
-  ]
-
   return (
-    <header className="fws-header">
-      {/* 左区：返回 + 品牌点 + 项目名 + 实时同步胶囊 */}
-      <div className="fws-header-left">
+    <header className="studio-header">
+      {/* 左区：返回 + 薄荷青小球 + 可编辑项目名 */}
+      <div className="hdr-left">
         <button
-          className="fws-btn is-sm"
+          type="button"
+          className="pill-btn is-soft hdr-back-btn"
           onClick={() => navigate('/workshop')}
           title="返回项目列表"
         >
-          <ArrowLeft size={14} strokeWidth={1.75} />
+          <ArrowLeft size={13.5} strokeWidth={2} />
           <span>项目</span>
         </button>
 
-        <span style={{ color: 'var(--ws-border-strong)', fontSize: 12 }}>/</span>
-
-        <span className="fws-brand-mark" aria-hidden="true">
-          <Clapperboard size={12} strokeWidth={2} />
-        </span>
-
-        {editingTitle ? (
-          <input
-            className="fws-title-input"
-            value={titleDraft}
-            autoFocus
-            onChange={(e) => setTitleDraft(e.target.value)}
-            onBlur={commitRename}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void commitRename()
-              if (e.key === 'Escape') setEditingTitle(false)
-            }}
-          />
-        ) : (
-          <button
-            className="fws-project-title-btn"
-            onClick={startRename}
-            title="点击重命名项目"
-          >
-            {project?.name || '未命名项目'}
-          </button>
-        )}
-
-        <span
-          className="fws-save-pill"
-          title={
-            saveStatus === 'saved'
-              ? '所有更改已自动同步'
-              : saveStatus === 'saving'
-                ? '正在保存...'
-                : '同步失败，请稍后重试'
-          }
-        >
-          <span className={`fws-save-dot ${saveStatus}`} />
-          <span>{saveStatus === 'saved' ? '已同步' : saveStatus === 'saving' ? '保存中' : '未同步'}</span>
-        </span>
-      </div>
-
-      {/* 中区：纯粹三选一互斥主视图切换（弹簧滑块） */}
-      <div className="fws-header-center">
-        <div className="fws-segmented" role="tablist" aria-label="主视图模式">
-          {views.map((v) => {
-            const active = viewMode === v.key
-            return (
-              <button
-                key={v.key}
-                role="tab"
-                aria-selected={active}
-                className={`fws-segmented-btn ${active ? 'is-active' : ''}`}
-                onClick={() => setViewMode(v.key)}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="fws-view-indicator"
-                    className="fws-segmented-indicator"
-                    transition={SPRING_SNAPPY}
-                  />
-                )}
-                {v.icon}
-                <span>{v.label}</span>
-              </button>
-            )
-          })}
+        <div className="brand-lockup">
+          <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true" style={{ flexShrink: 0 }}>
+            <circle cx="16" cy="16" r="14" fill="#4bb8a9" />
+            <rect x="13" y="10" width="2.8" height="7" rx="1.4" fill="#ffffff" transform="rotate(-14 14 13)" />
+            <rect x="19" y="9" width="2.8" height="7" rx="1.4" fill="#ffffff" transform="rotate(-14 20 12)" />
+          </svg>
+          {editingTitle ? (
+            <input
+              className="brand-name-input"
+              value={titleDraft}
+              autoFocus
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={() => void commitRename()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void commitRename()
+                if (e.key === 'Escape') setEditingTitle(false)
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              className="brand-name"
+              onClick={startRename}
+              title="点击重命名项目"
+            >
+              {project?.name || '未命名项目'}
+            </button>
+          )}
         </div>
       </div>
 
-      {/* 右区：剪辑台开关 + 对话栏开关 + 主题切换 */}
-      <div className="fws-header-right">
+      {/* 中区：对话 | 画布 分段切换器 */}
+      <div className="mode-switcher" data-mode={topMode === 'canvas' ? 'workflow' : 'resource'} role="tablist" aria-label="工作模式">
+        <div className="mode-thumb" />
         <button
-          className={`fws-btn is-sm ${timelineOpen ? 'is-active' : ''}`}
-          onClick={() => toggleTimeline()}
-          title="展开/收起底部多轨剪辑台（含导出）"
+          type="button"
+          role="tab"
+          aria-selected={topMode === 'dialogue'}
+          className={`mode-btn ${topMode === 'dialogue' ? 'is-active' : ''}`}
+          onClick={() => setTopMode('dialogue')}
+          title="对话 · 与创作助手协作推进"
         >
-          {timelineOpen && <span className="fws-active-dot" />}
-          <Film size={14} strokeWidth={1.75} />
-          <span>剪辑</span>
-        </button>
-
-        <button
-          className={`fws-btn is-sm ${chatOpen ? 'is-active' : ''}`}
-          onClick={() => toggleChat()}
-          title="展开/收起右侧 Agent 对话栏"
-        >
-          {chatOpen && <span className="fws-active-dot" />}
-          <MessageSquare size={14} strokeWidth={1.75} />
+          <svg className="mode-ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M3.2 2.5h9.6a1.7 1.7 0 0 1 1.7 1.7v5.6a1.7 1.7 0 0 1-1.7 1.7H8.1l-2.9 2.4v-2.4H3.2a1.7 1.7 0 0 1-1.7-1.7V4.2a1.7 1.7 0 0 1 1.7-1.7Z" />
+          </svg>
           <span>对话</span>
-          {chatRefs.length > 0 && (
-            <span className="fws-kbd" style={{ color: 'var(--ws-accent)', borderColor: 'var(--ws-accent-border)' }}>
-              {chatRefs.length}
-            </span>
-          )}
         </button>
-
         <button
-          className="fws-btn is-sm is-square"
-          onClick={handleToggleTheme}
-          title={theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
+          type="button"
+          role="tab"
+          aria-selected={topMode === 'canvas'}
+          className={`mode-btn ${topMode === 'canvas' ? 'is-active' : ''}`}
+          onClick={() => setTopMode('canvas')}
+          title="画布 · 精细控制创作流程 (Tab)"
         >
-          {theme === 'dark' ? <Sun size={14} strokeWidth={1.75} /> : <Moon size={14} strokeWidth={1.75} />}
+          <svg className="mode-ico" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M6.4 4.3h3.7a2.2 2.2 0 0 1 2.2 2.2V9" fill="none" stroke="currentColor" strokeWidth="1.9" />
+            <rect x="1" y="1.6" width="5.4" height="5.4" rx="1.6" fill="currentColor" />
+            <rect x="9.6" y="9" width="5.4" height="5.4" rx="1.6" fill="currentColor" />
+          </svg>
+          <span>画布</span>
+          <span className="mode-kbd">Tab</span>
         </button>
+      </div>
+
+      {/* 右区：剪辑台 + 积分余额 */}
+      <div className="hdr-right">
+        <button
+          type="button"
+          className={`pill-btn ${timelineOpen ? 'is-active-tl' : ''}`}
+          onClick={() => toggleTimeline()}
+          title="展开/收起底部多轨剪辑台"
+        >
+          <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--c-pink)', flexShrink: 0 }} />
+          <span>剪辑台</span>
+        </button>
+        <div className="credit-pill tabular" title="当前可用积分余额">
+          ⚡ <span>{credits != null ? credits.toLocaleString() : '—'}</span>
+        </div>
       </div>
     </header>
   )

@@ -20,6 +20,7 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { useWorkspaceStore } from './workspaceStore'
+import { useWorkflowStore } from './workflowStore'
 import type { TimelineClip, TimelineContent, TimelineTrack } from './types'
 
 function fmtTime(sec: number): string {
@@ -272,7 +273,7 @@ export default function TimelineDrawer() {
     <>
       <div className="fws-resizer-h" onMouseDown={handleResize} title="拖拽调整剪辑台高度" />
       <section
-        className="fws-island fws-timeline"
+        className="fws-island fws-timeline fws-timeline-drawer"
         style={{ height: timelineHeight }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
@@ -328,6 +329,19 @@ export default function TimelineDrawer() {
               <ZoomIn size={13} />
             </button>
             <span style={{ width: 1, height: 15, background: 'var(--ws-border-subtle)', margin: '0 4px' }} />
+
+            <button
+              className="fws-btn is-sm"
+              disabled={!activeEdit}
+              onClick={() => {
+                if (!activeEdit) return
+                toggleTimeline(false)
+                useWorkflowStore.getState().openMaterialOnCanvas(activeEdit)
+              }}
+              title="将剪辑工程作为视频流源头送入画布串联全片后期工具"
+            >
+              送入画布做后期 ↗
+            </button>
 
             <button
               className="fws-btn is-sm is-cta"
