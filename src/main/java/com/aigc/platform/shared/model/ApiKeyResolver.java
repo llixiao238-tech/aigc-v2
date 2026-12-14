@@ -43,6 +43,7 @@ public class ApiKeyResolver {
     private final String imageModel;
     private final String videoModel;
     private final String threedModel;
+    private final String audioModel;
 
     public ApiKeyResolver(
             UserCustomModelRepository userCustomModelRepository,
@@ -65,6 +66,7 @@ public class ApiKeyResolver {
             @Value("${app.model.threed.api-key:}") String threedApiKey,
             @Value("${app.model.threed.base-url:}") String threedBaseUrl,
             @Value("${app.model.threed.model:hy-3d-3.0}") String threedModel,
+            @Value("${app.model.audio.model:doubao-seed-audio-1-5-261128}") String audioModel,
             @Value("${app.model.zealman.provider-key:zealman}") String zealmanProvider,
             @Value("${app.model.zealman.base-url:}") String zealmanBaseUrl,
             @Value("${app.model.wan.provider-key:tokengine-video}") String wanProvider,
@@ -78,6 +80,7 @@ public class ApiKeyResolver {
         this.imageModel = imageModel;
         this.videoModel = videoModel;
         this.threedModel = threedModel;
+        this.audioModel = audioModel;
 
         // value = {apiKey, baseUrl}；zealman 无 Key（云端工作流）
         // 注意：image 与 video 的 providerKey 均为 volcengine，Map 不允许重复键，改用可覆盖的构建方式
@@ -90,6 +93,8 @@ public class ApiKeyResolver {
         // 优云图像（Qwen-Image）与视频（MiniMax H3）是同一个积分账户、同一组凭据，
         // 复用视频槽，避免管理员为同一把 Key 填两遍
         platform.put("compshare-image", new String[]{nz(videoApiKey), nz(videoBaseUrl)});
+        // 优云音频（Seed Audio）与视频/图像同一个积分账户，同样复用视频槽凭据
+        platform.put("compshare-audio", new String[]{nz(videoApiKey), nz(videoBaseUrl)});
         // Tokengine 万相视频：独立网关与独立 Key
         platform.put(wanProvider, new String[]{nz(wanApiKey), nz(wanBaseUrl)});
         this.platformByProvider = Map.copyOf(platform);
@@ -178,7 +183,8 @@ public class ApiKeyResolver {
             return SystemApiSlots.WAN;
         }
         // 优云图像与视频共用一个积分账户，凭据统一取视频槽
-        if ("compshare-image".equalsIgnoreCase(providerKey)) {
+        if ("compshare-image".equalsIgnoreCase(providerKey)
+                || "compshare-audio".equalsIgnoreCase(providerKey)) {
             return SystemApiSlots.VIDEO;
         }
         // 这两个适配器只服务用户自定义模型，没有平台默认凭据，不应回落到平台配置
@@ -269,6 +275,7 @@ public class ApiKeyResolver {
             case IMAGE -> imageModel;
             case VIDEO -> videoModel;
             case THREED -> threedModel;
+            case AUDIO -> audioModel;
         };
     }
 

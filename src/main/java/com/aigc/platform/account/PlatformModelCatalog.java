@@ -42,7 +42,21 @@ public class PlatformModelCatalog {
     private final Map<String, PlatformModel> index = new LinkedHashMap<>();
 
     /**
-     * 已停用模型 ID 集合（来自 app.model.disabled，逗号分隔）
+     * 默认停用名单：登记在目录里但当前平台没有可用凭据的模型
+     *
+     * 这些条目仍保留在登记表中（catalog.get() 可查，便于排障与后续恢复），
+     * 但不进入任何模型选择器，避免用户选中后才在生成时报错。
+     * 目前对应：方舟 Ark（图像 / 视频 / 文本均未接入 Key）、Tokengine（万相）、
+     * 云端工作流 ComfyUI（MiniMax H3 自建）、腾讯混元（3D 未接入 Key）。
+     */
+    private static final Set<String> DEFAULT_DISABLED = Set.of(
+            "deepseek-v4.1-flash", "doubao-seed-2.0-mini",
+            "doubao-seedream-5-0-260128", "doubao-seedream-5-0-pro-260628",
+            "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615",
+            "minimax-h3", "wan3.0-video-prime", "wan3.0-video", "hy-3d-3.0", "hy-3d-3.1");
+
+    /**
+     * 已停用模型 ID 集合（来自 app.model.disabled，逗号分隔，优先于默认名单）
      *
      * 供应商欠费、模型下线、端点不可达时，把模型 ID 加进这个配置即可：
      * 前端选择器不再展示、账户中心平台目录不再展示、生成入口直接拒绝，
@@ -58,10 +72,12 @@ public class PlatformModelCatalog {
             @Value("${app.model.zealman.base-url:}") String zealmanBaseUrl,
             @Value("${app.model.disabled:}") String disabledIds) {
 
-        this.disabled = Arrays.stream(nz(disabledIds).split(","))
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .collect(Collectors.toCollection(LinkedHashSet::new));
+        this.disabled = disabledIds == null || disabledIds.trim().isEmpty()
+                ? DEFAULT_DISABLED
+                : Arrays.stream(disabledIds.split(","))
+                        .map(String::trim)
+                        .filter(s -> !s.isEmpty())
+                        .collect(Collectors.toCollection(LinkedHashSet::new));
 
         register("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "导演 Agent · 工具编排 / 剧本 / 分镜", "TEXT",
                 "火山方舟 Ark", "openai-text", textBaseUrl, true);
@@ -70,6 +86,8 @@ public class PlatformModelCatalog {
         // 各模态第一条即前端选择器的默认模型：图像默认 Qwen-Image，视频默认 MiniMax H3（都走优云）
         register("qwen-image", "Qwen-Image", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
                 "优云智算 Compshare", "compshare-image", COMPSHARE_BASE, true);
+        register("doubao-seedream-5-5-261028", "Seedream 5.5（优云）", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
+                "优云智算 Compshare", "compshare-image", COMPSHARE_BASE, true);
         register("doubao-seedream-5-0-260128", "Doubao Seedream 5.0", "文生图 · 参考图", "IMAGE",
                 "火山方舟 Ark", "ark-image", imageBaseUrl, true);
         register("doubao-seedream-5-0-pro-260628", "Doubao Seedream 5.0 Pro", "精细绘制 · 局部重绘", "IMAGE",
@@ -77,6 +95,14 @@ public class PlatformModelCatalog {
         register("MiniMax-H3", "MiniMax H3", "文生 / 参考生 · 480P-4K", "VIDEO",
                 "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
         register("minimax-h3-lite", "MiniMax H3 Lite", "轻量 · 文生 / 参考生", "VIDEO",
+                "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
+        register("magi-2", "MAGI-2", "文生视频 · 480P-1080P", "VIDEO",
+                "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
+        register("seedance-2-5", "Seedance 2.5（优云）", "文生视频 · 480P-1080P", "VIDEO",
+                "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
+        register("seedance-2-5-flash", "Seedance 2.5 Flash（优云）", "文生视频 · 极速", "VIDEO",
+                "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
+        register("wan-3-0", "Wan 3.0（优云）", "文生视频 · 480P-1080P", "VIDEO",
                 "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
         register("doubao-seedance-2-0-260128", "Seedance 2.0", "720P-2K · 高质量", "VIDEO",
                 "火山方舟 Ark", "ark-video", ARK_VIDEO_BASE, true);
@@ -94,6 +120,8 @@ public class PlatformModelCatalog {
                 "腾讯混元 TokenHub", "hunyuan", threedBaseUrl, true);
         register("hy-3d-3.1", "混元3D 3.1", "图生3D / 文生3D · 高精度", "THREED",
                 "腾讯混元 TokenHub", "hunyuan", threedBaseUrl, true);
+        register("doubao-seed-audio-1-5-261128", "Seed Audio 1.5（优云）", "配音 / 参考音频 · 文生语音", "AUDIO",
+                "优云智算 Compshare", "compshare-audio", COMPSHARE_BASE, true);
     }
 
     private void register(String id, String name, String spec, String modality,
@@ -174,6 +202,7 @@ public class PlatformModelCatalog {
             case "ark-image", "ark-video" -> "volcengine";
             case "compshare-minimax" -> "compshare-minimax";
             case "compshare-image" -> "compshare-image";
+            case "compshare-audio" -> "compshare-audio";
             case "tokengine-video" -> "tokengine-video";
             case "zealman" -> "zealman";
             case "hunyuan" -> "hunyuan";

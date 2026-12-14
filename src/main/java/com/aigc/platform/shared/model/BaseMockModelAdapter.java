@@ -38,6 +38,12 @@ public abstract class BaseMockModelAdapter implements ModelAdapter {
                     .estimated(true)
                     .providerTaskId("mock-3d-" + System.currentTimeMillis())
                     .build();
+            case AUDIO -> ModelResponse.builder()
+                    .content("mock://audio/" + System.currentTimeMillis() + ".mp3")
+                    .tokenCount(120)
+                    .estimated(true)
+                    .providerTaskId("mock-audio-" + System.currentTimeMillis())
+                    .build();
         };
     }
 

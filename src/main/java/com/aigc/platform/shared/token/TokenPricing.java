@@ -37,7 +37,10 @@ public class TokenPricing {
     /** 优云 Qwen-Image 在平台目录里的模型 ID（该通道一个端点只服务这一个模型） */
     public static final String QWEN_IMAGE_MODEL = "qwen-image";
 
-    /** 优云 Qwen-Image 官方限制的最大参考图张数 */
+    /** 优云 Seedream 5.5：与 Qwen-Image 同一个 /image/v1 端点，按 model 字段区分 */
+    public static final String SEEDREAM_IMAGE_MODEL = "doubao-seedream-5-5-261028";
+
+    /** 优云图像通道（Qwen-Image / Seedream 5.5）官方限制的最大参考图张数 */
     public static final int QWEN_IMAGE_MAX_REFERENCES = 10;
 
     /** 每秒积分（按实际下发档位，720P 由供应商侧归一为 768P） */
@@ -70,6 +73,23 @@ public class TokenPricing {
         m.put("2K", new int[]{15, 3});
         QWEN_IMAGE_POINTS = java.util.Collections.unmodifiableMap(m);
     }
+
+    /**
+     * 优云 Seedream 5.5 生图单价（供应商积分/张）：档位 -> {基础积分, 每张参考图附加积分}。
+     * 取自 GET /image/v1/config?model=doubao-seedream-5-5-261028（1K/1.5K 同价）。
+     */
+    private static final Map<String, int[]> SEEDREAM_IMAGE_POINTS;
+
+    static {
+        Map<String, int[]> m = new LinkedHashMap<>();
+        m.put("1K", new int[]{16, 6});
+        m.put("1.5K", new int[]{16, 6});
+        m.put("2K", new int[]{28, 6});
+        SEEDREAM_IMAGE_POINTS = java.util.Collections.unmodifiableMap(m);
+    }
+
+    /** Seed Audio 1.5 文生音频单价（供应商积分/分钟），按最终音频时长折算 */
+    private static final int AUDIO_POINTS_PER_MINUTE = 142;
 
     private static final int IMAGE_TOKENS = 50;
     private static final int THREED_TOKENS = 200;
@@ -121,6 +141,7 @@ public class TokenPricing {
                     getStringParam(request, "resolution"),
                     request.getReferences() == null ? 0 : request.getReferences().size());
             case THREED -> new Quote("threed", null, 0, 1, 0, 0, THREED_TOKENS, tokensPerProviderPoint, false);
+            case AUDIO -> quoteAudio(request.getPrompt());
             case VIDEO -> quoteVideo(
                     getStringParam(request, "resolution"),
                     getIntParam(request, "duration"),
@@ -133,12 +154,19 @@ public class TokenPricing {
      * 其他模型（方舟 Seedream，按 token 计费无法对推）沿用固定 50 积分。
      */
     public Quote quoteImage(String model, String resolution, int referenceCount) {
-        if (!isQwenImage(model)) {
+        Map<String, int[]> rates;
+        String tier;
+        if (isQwenImage(model)) {
+            rates = QWEN_IMAGE_POINTS;
+            tier = normalizeImageTier(resolution);
+        } else if (isSeedreamImage(model)) {
+            rates = SEEDREAM_IMAGE_POINTS;
+            tier = normalizeSeedreamTier(resolution);
+        } else {
             return new Quote("image", null, 0, 1, 0, 0, IMAGE_TOKENS, tokensPerProviderPoint, false);
         }
-        String tier = normalizeImageTier(resolution);
         int refs = Math.max(0, Math.min(QWEN_IMAGE_MAX_REFERENCES, referenceCount));
-        int[] rate = QWEN_IMAGE_POINTS.get(tier);
+        int[] rate = rates.get(tier);
         if (rate == null) {
             return new Quote("image", tier, 0, 1, 0, 0, IMAGE_TOKENS, tokensPerProviderPoint, true);
         }
@@ -150,6 +178,23 @@ public class TokenPricing {
     /** 该模型是否走优云 Qwen-Image 通道（按平台目录登记的模型 ID 判断，不猜供应商前缀） */
     public static boolean isQwenImage(String model) {
         return model != null && model.trim().toLowerCase(Locale.ROOT).startsWith(QWEN_IMAGE_MODEL);
+    }
+
+    /** 该模型是否走优云 Seedream 5.5 通道（与 Qwen-Image 共用 /image/v1 接口） */
+    public static boolean isSeedreamImage(String model) {
+        return model != null && SEEDREAM_IMAGE_MODEL.equalsIgnoreCase(model.trim());
+    }
+
+    /**
+     * 音频报价：按「文本估算时长 × 每分钟单价」折算供应商积分。
+     * 实际费用由任务返回的 point_cost 决定（多退少补），这里只做事前预估与余额校验。
+     */
+    public Quote quoteAudio(String text) {
+        int chars = text == null ? 0 : text.replaceAll("\\s", "").length();
+        int seconds = Math.max(2, Math.min(15, (int) Math.ceil(chars / 5.0)));
+        int providerPoints = Math.max(1, (int) Math.ceil(seconds * AUDIO_POINTS_PER_MINUTE / 60.0));
+        int tokens = providerPoints * tokensPerProviderPoint;
+        return new Quote("audio", "TTS", seconds, 1, 0, providerPoints, tokens, tokensPerProviderPoint, false);
     }
 
 
@@ -217,6 +262,10 @@ public class TokenPricing {
                 QWEN_IMAGE_MODEL, tier,
                 rate[0], rate[0] * tokensPerProviderPoint,
                 rate[1], rate[1] * tokensPerProviderPoint)));
+        SEEDREAM_IMAGE_POINTS.forEach((tier, rate) -> imageRates.add(new ImageRate(
+                SEEDREAM_IMAGE_MODEL, tier,
+                rate[0], rate[0] * tokensPerProviderPoint,
+                rate[1], rate[1] * tokensPerProviderPoint)));
 
         return new RateCard(tiers, MIN_SECONDS, MAX_SECONDS, DEFAULT_SECONDS,
                 tokensPerProviderPoint, IMAGE_TOKENS, THREED_TOKENS, FALLBACK_VIDEO_TOKENS,
@@ -254,6 +303,19 @@ public class TokenPricing {
     public static String normalizeImageTier(String resolution) {
         String r = resolution == null ? "" : resolution.trim().toUpperCase(Locale.ROOT);
         return switch (r) {
+            case "2K", "4K", "1440P", "2160P" -> "2K";
+            default -> "1K";
+        };
+    }
+
+    /**
+     * Seedream 5.5 档位归一：支持 1K / 1.5K / 2K 三档，
+     * 旧字段 720P/1080P 按 1K、4K 按 2K，避免历史请求落到兜底价。
+     */
+    public static String normalizeSeedreamTier(String resolution) {
+        String r = resolution == null ? "" : resolution.trim().toUpperCase(Locale.ROOT);
+        return switch (r) {
+            case "1.5K", "1_5K", "1536" -> "1.5K";
             case "2K", "4K", "1440P", "2160P" -> "2K";
             default -> "1K";
         };

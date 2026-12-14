@@ -28,6 +28,7 @@ public class AdapterRegistry {
     private final String imageProvider;
     private final String videoProvider;
     private final String threedProvider;
+    private final String audioProvider;
 
     public AdapterRegistry(
             List<ModelAdapter> adapterList,
@@ -35,12 +36,14 @@ public class AdapterRegistry {
             @Value("${app.model.text.default-provider:mock}") String textProvider,
             @Value("${app.model.image.default-provider:mock}") String imageProvider,
             @Value("${app.model.video.default-provider:mock}") String videoProvider,
-            @Value("${app.model.threed.default-provider:hunyuan}") String threedProvider) {
+            @Value("${app.model.threed.default-provider:hunyuan}") String threedProvider,
+            @Value("${app.model.audio.default-provider:compshare-audio}") String audioProvider) {
         this.platformModelCatalog = platformModelCatalog;
         this.textProvider = textProvider;
         this.imageProvider = imageProvider;
         this.videoProvider = videoProvider;
         this.threedProvider = threedProvider;
+        this.audioProvider = audioProvider;
 
         for (ModelAdapter adapter : adapterList) {
             String key = adapterKey(adapter.getModality(), adapter.getProviderKey());
@@ -53,6 +56,7 @@ public class AdapterRegistry {
         registerDefault(Modality.IMAGE, imageProvider);
         registerDefault(Modality.VIDEO, videoProvider);
         registerDefault(Modality.THREED, threedProvider);
+        registerDefault(Modality.AUDIO, audioProvider);
     }
 
     /**

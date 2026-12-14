@@ -28,6 +28,10 @@ spring:
       hibernate:
         dialect: org.hibernate.community.dialect.SQLiteDialect
         format_sql: true
+        # sqlite-jdbc 批量读取列元数据用 UNION ALL，会超过 SQLite 500 个 compound 项上限
+        # 逐表提取可绕过该限制，同时保留 ddl-auto=update 的自动建表能力
+        hbm2ddl:
+          jdbc_metadata_extraction_strategy: individually
 
   # Servlet 配置
   servlet:

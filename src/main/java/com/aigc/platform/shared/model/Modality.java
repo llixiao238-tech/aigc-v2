@@ -7,5 +7,7 @@ public enum Modality {
     TEXT,
     IMAGE,
     VIDEO,
-    THREED
+    THREED,
+    /** 音频（TTS / 配音 / 分轨） */
+    AUDIO
 }
