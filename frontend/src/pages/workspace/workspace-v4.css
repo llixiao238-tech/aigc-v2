@@ -1321,32 +1321,6 @@
 .ws-v4-root .hud-zoom-readout:hover { background: var(--bg-well); }
 .ws-v4-root .hud-sep { width: 1px; height: 16px; background: var(--bd-default); margin: 0 3px; }
 
-/* 右下角自适应全景小地图 */
-.ws-v4-root .wf-minimap {
-  position: absolute; right: 16px; bottom: 74px; z-index: 35;
-  width: 176px; border-radius: 14px;
-  background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(12px);
-  border: 1px solid var(--bd-default);
-  box-shadow: var(--sh-sm); overflow: hidden; cursor: crosshair;
-  transition: transform 360ms var(--ease-out-expo), border-color 160ms ease, box-shadow 180ms ease;
-}
-.ws-v4-root .wf-minimap[data-chat="open"] {
-  transform: translateX(-438px);
-}
-.ws-v4-root .wf-minimap:hover { border-color: var(--bd-strong); box-shadow: var(--sh-float); }
-.ws-v4-root .wf-minimap-bar {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 5px 8px 4px; border-bottom: 1px solid var(--bd-subtle);
-  background: rgba(247, 247, 245, 0.72); pointer-events: none;
-}
-.ws-v4-root .wf-minimap-label { font-size: 10px; font-weight: 700; color: var(--ink-2); }
-.ws-v4-root .wf-minimap-cnt { font-size: 10px; font-weight: 600; color: var(--ink-3); }
-.ws-v4-root .wf-minimap-svg { display: block; }
-.ws-v4-root .wf-minimap-lens {
-  fill: rgba(26, 26, 24, 0.06); stroke: var(--ink-1); stroke-width: 1.25;
-  pointer-events: none;
-}
-
 /* ================= 7. 素材智能对照预览弹窗 ================= */
 .ws-v4-root .modal-backdrop {
   position: fixed; inset: 0; z-index: 160;
@@ -2348,7 +2322,6 @@
   .ws-v4-root .krea-params,
   .ws-v4-root .wf-aside-drawer,
   .ws-v4-root .wf-left-solo,
-  .ws-v4-root .wf-minimap,
   .ws-v4-root .chat-morph-shell,
   .ws-v4-root .wf-empty-guide,
   .ws-v4-root .wf-sel-bar,

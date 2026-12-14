@@ -80,7 +80,7 @@ interface WorkflowUIState {
   globalSpecInject: boolean
   collapsedGroups: Record<string, boolean>
   selectedWfNodeIds: string[]
-  expandedWfNodeId: string | null
+  expandedWfNodeIds: string[]
   focusWfNodeSeq: number
   focusWfNodeId: string | null
   focusMaterialSeq: number
@@ -118,7 +118,8 @@ interface WorkflowUIState {
   setWfCam: (cam: WorkflowCamera) => void
   setGlobalSpecInject: (on: boolean) => void
   setSelectedWfNodeIds: (ids: string[]) => void
-  setExpandedWfNodeId: (id: string | null) => void
+  setExpandedWfNodeIds: (ids: string[]) => void
+  toggleExpandedWfNode: (id: string) => void
   focusWfNode: (id: string) => void
   pushWfUndo: () => void
   undoWorkflow: () => void
@@ -287,7 +288,7 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
   globalSpecInject: true,
   collapsedGroups: {},
   selectedWfNodeIds: [],
-  expandedWfNodeId: null,
+  expandedWfNodeIds: [],
   focusWfNodeSeq: 0,
   focusWfNodeId: null,
   focusMaterialSeq: 0,
@@ -519,7 +520,13 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
   },
 
   setSelectedWfNodeIds: (ids) => set({ selectedWfNodeIds: ids }),
-  setExpandedWfNodeId: (id) => set({ expandedWfNodeId: id }),
+  setExpandedWfNodeIds: (ids) => set({ expandedWfNodeIds: ids }),
+  toggleExpandedWfNode: (id) =>
+    set((s) => ({
+      expandedWfNodeIds: s.expandedWfNodeIds.includes(id)
+        ? s.expandedWfNodeIds.filter((x) => x !== id)
+        : [...s.expandedWfNodeIds, id],
+    })),
 
   focusWfNode: (id) =>
     set((s) => {
@@ -712,7 +719,7 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       wfNodes: [...wfNodes, newNode],
       wfEdges: nextEdges,
       wfGroups: nextGroups,
-      expandedWfNodeId: id,
+      expandedWfNodeIds: [...get().expandedWfNodeIds.filter((x) => x !== id), id],
       selectedWfNodeIds: [id],
     })
     get().persistWorkflowGraph()
@@ -818,7 +825,7 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       wfNodes: [...s.wfNodes, ...newNodes],
       wfEdges: [...s.wfEdges, ...newEdges],
       wfGroups: [...s.wfGroups, grp],
-      expandedWfNodeId: toolWfId,
+      expandedWfNodeIds: [...s.expandedWfNodeIds.filter((x) => x !== toolWfId), toolWfId],
       selectedWfNodeIds: [toolWfId],
     }))
     get().persistWorkflowGraph()
@@ -1019,7 +1026,7 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       wfNodes: [...s.wfNodes, copy],
       wfEdges: [...s.wfEdges, ...extraEdges],
       selectedWfNodeIds: [copy.id],
-      expandedWfNodeId: copy.type === 'tool' ? copy.id : s.expandedWfNodeId,
+      expandedWfNodeIds: copy.type === 'tool' ? [...s.expandedWfNodeIds.filter((x) => x !== copy.id), copy.id] : s.expandedWfNodeIds,
     }))
     get().persistWorkflowGraph()
     return copy.id
@@ -1045,7 +1052,7 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
         .map((g) => ({ ...g, nodeIds: g.nodeIds.filter((id) => !delSet.has(id)) }))
         .filter((g) => g.nodeIds.length > 0),
       selectedWfNodeIds: s.selectedWfNodeIds.filter((id) => !delSet.has(id)),
-      expandedWfNodeId: s.expandedWfNodeId && delSet.has(s.expandedWfNodeId) ? null : s.expandedWfNodeId,
+      expandedWfNodeIds: s.expandedWfNodeIds.filter((id) => !delSet.has(id)),
     }))
     get().persistWorkflowGraph()
     get().showToast(`已删除 ${delSet.size} 个画布节点（Ctrl+Z 可撤销）`)

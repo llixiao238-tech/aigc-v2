@@ -79,8 +79,6 @@ const CAM_MIN_SCALE = 0.3
 const CAM_MAX_SCALE = 1.6
 const clampScale = (s: number) => Math.min(CAM_MAX_SCALE, Math.max(CAM_MIN_SCALE, s))
 const GRID_STEP = 22
-const MM_W = 176
-const MM_H = 112
 
 /** 节点未挂载到 DOM 时的估算尺寸 */
 const nodeFallbackSize = (n: WorkflowNode) => ({
@@ -113,7 +111,6 @@ export default function WorkflowCanvasView() {
   const { projectId, nodes: materialNodes, addNodesToChat, startNewChatWithNodes, toggleTimeline } = useWorkspaceStore()
   const {
     topMode,
-    workflowChat,
     asideOpen,
     asideTab,
     wfNodes,
@@ -125,7 +122,7 @@ export default function WorkflowCanvasView() {
     globalSpecInject,
     collapsedGroups,
     selectedWfNodeIds,
-    expandedWfNodeId,
+    expandedWfNodeIds,
     focusWfNodeId,
     focusWfNodeSeq,
     branchPrompt,
@@ -134,7 +131,8 @@ export default function WorkflowCanvasView() {
     setWfCam,
     setGlobalSpecInject,
     setSelectedWfNodeIds,
-    setExpandedWfNodeId,
+    setExpandedWfNodeIds,
+    toggleExpandedWfNode,
     focusWfNode,
     undoWorkflow,
     redoWorkflow,
@@ -180,7 +178,6 @@ export default function WorkflowCanvasView() {
   const [viewport, setViewport] = useState({ w: 1200, h: 720 })
   const initialMountRef = useRef(true)
   const [spacePan, setSpacePan] = useState(false)
-  const minimapDragRef = useRef(false)
   // 连线草稿：状态只保存「从哪个节点拉出」，几何走 ref + 直接写 SVG 属性，避免每次 mousemove 重渲染整块画布
   const [draftWireFromId, setDraftWireFromId] = useState<string | null>(null)
   const draftWireGeoRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
@@ -245,7 +242,7 @@ export default function WorkflowCanvasView() {
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => setMeasureTick((t) => t + 1))
     return () => window.cancelAnimationFrame(raf)
-  }, [wfNodes, wfEdges, wfGroups, expandedWfNodeId, collapsedGroups, topMode])
+  }, [wfNodes, wfEdges, wfGroups, expandedWfNodeIds, collapsedGroups, topMode])
 
   // 视口尺寸（小地图取景框、适应画布计算）
   useEffect(() => {
@@ -337,7 +334,7 @@ export default function WorkflowCanvasView() {
           setSpatialPaintNodeId(null)
         } else {
           setSelectedWfNodeIds([])
-          setExpandedWfNodeId(null)
+          setExpandedWfNodeIds([])
         }
         return
       }
@@ -468,12 +465,11 @@ export default function WorkflowCanvasView() {
     }
 
     const onUp = (e: MouseEvent) => {
-      minimapDragRef.current = false
       const d = dragRef.current
       if (!d) return
       if (d.kind === 'pan' && !d.moved) {
         setSelectedWfNodeIds([])
-        setExpandedWfNodeId(null)
+        setExpandedWfNodeIds([])
       } else if (d.kind === 'wire') {
         draftWireGeoRef.current = null
         setDraftWireFromId(null)
@@ -568,7 +564,7 @@ export default function WorkflowCanvasView() {
     const onWheel = (e: WheelEvent) => {
       if (useWorkflowStore.getState().topMode !== 'canvas') return
       const target = e.target as HTMLElement | null
-      if (target && target.closest('.wf-aside-drawer, .krea-prompt-box, .ctx-menu, .wf-minimap')) return
+      if (target && target.closest('.wf-aside-drawer, .krea-prompt-box, .ctx-menu')) return
       e.preventDefault()
       stopGlide()
       const cam = useWorkflowStore.getState().wfCam
@@ -586,34 +582,6 @@ export default function WorkflowCanvasView() {
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
-
-  // 小地图：按节点 + 当前视口的包围盒自适应取景
-  const minimap = useMemo(() => {
-    void measureTick
-    const vx = -wfCam.x / wfCam.scale
-    const vy = -wfCam.y / wfCam.scale
-    const vW = viewport.w / wfCam.scale
-    const vH = viewport.h / wfCam.scale
-    let minX = vx
-    let minY = vy
-    let maxX = vx + vW
-    let maxY = vy + vH
-    const rects = visibleNodes.map((n) => {
-      const { w, h } = measureNode(n)
-      minX = Math.min(minX, n.x)
-      minY = Math.min(minY, n.y)
-      maxX = Math.max(maxX, n.x + w)
-      maxY = Math.max(maxY, n.y + h)
-      return { id: n.id, x: n.x, y: n.y, w, h, color: n.color }
-    })
-    const pad = 10
-    const bw = Math.max(1, maxX - minX)
-    const bh = Math.max(1, maxY - minY)
-    const s = Math.min((MM_W - pad * 2) / bw, (MM_H - pad * 2) / bh)
-    const ox = pad + (MM_W - pad * 2 - bw * s) / 2 - minX * s
-    const oy = pad + (MM_H - pad * 2 - bh * s) / 2 - minY * s
-    return { s, ox, oy, rects, view: { x: vx * s + ox, y: vy * s + oy, w: vW * s, h: vH * s } }
-  }, [visibleNodes, wfCam, viewport, measureTick])
 
   const openAddMenuAt = (
     e: React.MouseEvent,
@@ -730,7 +698,7 @@ export default function WorkflowCanvasView() {
         h: maxY - minY + padTop + padB,
       }
     })
-  }, [wfGroups, wfNodes, collapsedGroups, expandedWfNodeId, measureTick])
+  }, [wfGroups, wfNodes, collapsedGroups, expandedWfNodeIds, measureTick])
 
   // 左侧抽屉数据
   const qLower = asideSearch.trim().toLowerCase()
@@ -799,22 +767,6 @@ export default function WorkflowCanvasView() {
   const gridDotAlpha = Math.max(0.045, Math.min(0.145, Number((0.04 + wfCam.scale * 0.095).toFixed(3))))
   const hasWorkflowContent = wfNodes.some((n) => n.type !== 'spec')
 
-  const panToMinimapPoint = (clientX: number, clientY: number, minimapEl: HTMLElement, smooth: boolean) => {
-    if (!layerRef.current) return
-    const p = localPoint(minimapEl, clientX, clientY)
-    const wx = (p.x - minimap.ox) / minimap.s
-    const wy = (p.y - minimap.oy) / minimap.s
-    const vw = layerRef.current.clientWidth || viewport.w
-    const vh = layerRef.current.clientHeight || viewport.h
-    const next = {
-      ...wfCam,
-      x: Math.round(vw * 0.5 - wx * wfCam.scale),
-      y: Math.round(vh * 0.5 - wy * wfCam.scale),
-    }
-    if (smooth) glideCam(next)
-    else setWfCam(next)
-  }
-
   return (
     <section
       ref={layerRef}
@@ -834,7 +786,7 @@ export default function WorkflowCanvasView() {
         ['--cam-dot-alpha' as string]: String(gridDotAlpha),
       }}
       onContextMenu={(e) => {
-        if ((e.target as HTMLElement).closest('.wf-node, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-sel-bar, .wf-minimap, .wf-group-bar, .wf-group-collapsed, .wf-empty-guide')) return
+        if ((e.target as HTMLElement).closest('.wf-node, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-sel-bar, .wf-group-bar, .wf-group-collapsed, .wf-empty-guide')) return
         e.preventDefault()
         if (!layerRef.current) return
         const lp = layerPoint(e.clientX, e.clientY)
@@ -850,7 +802,7 @@ export default function WorkflowCanvasView() {
       }}
       onMouseDown={(e) => {
         const isMiddle = e.button === 1
-        if (!isMiddle && !spacePan && (e.target as HTMLElement).closest('.wf-node, .wf-group-bar, .wf-group-collapsed, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-sel-bar, .wf-minimap, .wf-empty-guide')) return
+        if (!isMiddle && !spacePan && (e.target as HTMLElement).closest('.wf-node, .wf-group-bar, .wf-group-collapsed, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-sel-bar, .wf-empty-guide')) return
         if (e.button !== 0 && !isMiddle) return
         stopGlide()
         if (e.shiftKey && !isMiddle && !spacePan) {
@@ -1038,7 +990,7 @@ export default function WorkflowCanvasView() {
         <div>
           {visibleNodes.map((n, idx) => {
             const isSel = selectedWfNodeIds.includes(n.id)
-            const isExp = n.type === 'tool' && expandedWfNodeId === n.id
+            const isExp = n.type === 'tool' && expandedWfNodeIds.includes(n.id)
             const isWireTarget = Boolean(draftWireFromId && n.type === 'tool' && draftWireFromId !== n.id)
             const dropState = (() => {
               if (!draggingPickMat || n.type !== 'source') return ''
@@ -1118,7 +1070,7 @@ export default function WorkflowCanvasView() {
                 }}
                 onDoubleClick={(e) => {
                   if ((e.target as HTMLElement).closest('button, textarea, select, input, .krea-params')) return
-                  if (n.type === 'tool') setExpandedWfNodeId(isExp ? null : n.id)
+                  if (n.type === 'tool') toggleExpandedWfNode(n.id)
                   else if ((n.type === 'spec' || n.type === 'source') && n.materialNodeId) openPreviewModal(n.materialNodeId)
                 }}
                 onContextMenu={(e) => {
@@ -1275,7 +1227,7 @@ export default function WorkflowCanvasView() {
                     globalSpecInject={globalSpecInject}
                     hasDownstream={wfEdges.some((e) => e.from === n.id)}
                     onExpand={() => {
-                      setExpandedWfNodeId(n.id)
+                      if (!expandedWfNodeIds.includes(n.id)) toggleExpandedWfNode(n.id)
                       setSelectedWfNodeIds([n.id])
                     }}
                     onUpdateParams={(patch) => updateWfNodeParams(n.id, patch)}
@@ -1694,87 +1646,6 @@ export default function WorkflowCanvasView() {
         </button>
       </div>
 
-      {/* 右下角自适应全景小地图（实时视口取景框 · 支持点击定位与拖拽漫游 · 对话浮窗展开时自动避让） */}
-      <div
-        className="wf-minimap"
-        data-chat={workflowChat}
-        title="点击或拖拽快速漫游画布"
-        onMouseDown={(e) => {
-          e.stopPropagation()
-          minimapDragRef.current = true
-          panToMinimapPoint(e.clientX, e.clientY, e.currentTarget, true)
-        }}
-        onMouseMove={(e) => {
-          if (!minimapDragRef.current) return
-          e.stopPropagation()
-          stopGlide()
-          panToMinimapPoint(e.clientX, e.clientY, e.currentTarget, false)
-        }}
-      >
-        <div className="wf-minimap-bar">
-          <span className="wf-minimap-label">全景缩略</span>
-          <span className="wf-minimap-cnt tabular">{visibleNodes.length}</span>
-        </div>
-        <svg width={MM_W} height={MM_H} className="wf-minimap-svg">
-          {groupBoxes.map((box) => {
-            if (!box || box.collapsed) return null
-            return (
-              <rect
-                key={box.group.id}
-                x={box.x * minimap.s + minimap.ox}
-                y={box.y * minimap.s + minimap.oy}
-                width={Math.max(6, box.w * minimap.s)}
-                height={Math.max(6, box.h * minimap.s)}
-                rx={3}
-                fill="rgba(26, 26, 24, 0.04)"
-                stroke="rgba(26, 26, 24, 0.14)"
-                strokeWidth={0.8}
-                strokeDasharray="2 2"
-              />
-            )
-          })}
-          {wfEdges.map((edge) => {
-            const r1 = minimap.rects.find((r) => r.id === edge.from)
-            const r2 = minimap.rects.find((r) => r.id === edge.to)
-            if (!r1 || !r2) return null
-            return (
-              <line
-                key={edge.id}
-                x1={(r1.x + r1.w) * minimap.s + minimap.ox}
-                y1={(r1.y + r1.h * 0.4) * minimap.s + minimap.oy}
-                x2={r2.x * minimap.s + minimap.ox}
-                y2={(r2.y + r2.h * 0.4) * minimap.s + minimap.oy}
-                stroke="rgba(26, 26, 24, 0.22)"
-                strokeWidth={0.9}
-              />
-            )
-          })}
-          {minimap.rects.map((r) => {
-            const sel = selectedWfNodeIds.includes(r.id)
-            return (
-              <rect
-                key={r.id}
-                x={r.x * minimap.s + minimap.ox}
-                y={r.y * minimap.s + minimap.oy}
-                width={Math.max(6, r.w * minimap.s)}
-                height={Math.max(5, r.h * minimap.s)}
-                rx={2.5}
-                fill={sel ? '#181818' : r.color}
-                opacity={sel ? 0.95 : 0.78}
-              />
-            )
-          })}
-          <rect
-            className="wf-minimap-lens"
-            x={minimap.view.x}
-            y={minimap.view.y}
-            width={Math.max(12, minimap.view.w)}
-            height={Math.max(10, minimap.view.h)}
-            rx={3}
-          />
-        </svg>
-      </div>
-
       {/* 框选矩形（Portal 保证与鼠标 1:1 零偏移） */}
       {marquee &&
         createPortal(
@@ -2156,8 +2027,8 @@ export default function WorkflowCanvasView() {
                 <div className="ctx-divider" />
                 {ctxNode.type === 'tool' && (
                   <>
-                    <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); setExpandedWfNodeId(expandedWfNodeId === ctxNode.id ? null : ctxNode.id) }}>
-                      <span className="ctx-item-left"><Settings size={14} /><span>{expandedWfNodeId === ctxNode.id ? '折叠参数面板' : '展开参数面板'}</span></span>
+                    <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); toggleExpandedWfNode(ctxNode.id) }}>
+                      <span className="ctx-item-left"><Settings size={14} /><span>{expandedWfNodeIds.includes(ctxNode.id) ? '折叠参数面板' : '展开参数面板'}</span></span>
                     </button>
                     <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); requestRunWfToolNode(ctxNode.id) }}>
                       <span className="ctx-item-left"><Play size={14} /><span>{ctxNode.status === 'done' ? '重新运行' : '运行此节点'}</span></span>
