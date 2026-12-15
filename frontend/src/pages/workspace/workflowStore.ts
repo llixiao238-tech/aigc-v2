@@ -83,6 +83,8 @@ interface WorkflowUIState {
   collapsedGroups: Record<string, boolean>
   selectedWfNodeIds: string[]
   expandedWfNodeIds: string[]
+  /** 接入参数面板的展开态（nodeId → 是否展开）：画布据此刻画入边终点 */
+  wfInputPanelOpen: Record<string, boolean>
   focusWfNodeSeq: number
   focusWfNodeId: string | null
   focusMaterialSeq: number
@@ -122,6 +124,8 @@ interface WorkflowUIState {
   setSelectedWfNodeIds: (ids: string[]) => void
   setExpandedWfNodeIds: (ids: string[]) => void
   toggleExpandedWfNode: (id: string) => void
+  /** 接入参数面板展开 / 收起：面板在节点内部，画布只能通过 store 感知 */
+  setWfInputPanelOpen: (nodeId: string, open: boolean) => void
   focusWfNode: (id: string) => void
   pushWfUndo: () => void
   undoWorkflow: () => void
@@ -145,6 +149,14 @@ interface WorkflowUIState {
   bindToolNodeInput: (toolWfNodeId: string, key: string, material: WorkspaceNode) => void
   /** 从指定接入参数上摘掉一个上游节点（解除显式绑定并断开连线） */
   unbindToolNodeInput: (toolWfNodeId: string, key: string, srcWfNodeId: string) => void
+  /**
+   * 画布拖线落点用：把「画布上已存在」的上游节点显式接到某个接入参数上。
+   * 与 bindToolNodeInput 的差别是不新建素材源节点——拖线时上游就在画布里，
+   * 缺的只是连线，交给 connectWfEdge 处理（自带防环与撤销快照）。
+   */
+  bindWfInputSource: (toolWfNodeId: string, key: string, srcWfNodeId: string) => void
+  /** 只摘掉某个接入参数上的显式绑定、保留连线：改接到别的节点时用（连线由 connectWfEdge 挪走） */
+  unbindWfInputSource: (toolWfNodeId: string, key: string, srcWfNodeId: string) => void
   /** 提示词 @图N 标记 ↔ 画布连线幂等同步（删除标记时回收自动创建的上游节点） */
   syncToolNodePromptRefs: (wfNodeId: string) => void
   moveWfNodes: (updates: Array<{ id: string; x: number; y: number }>, pushUndo?: boolean) => void
@@ -299,6 +311,7 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
   collapsedGroups: {},
   selectedWfNodeIds: [],
   expandedWfNodeIds: [],
+  wfInputPanelOpen: {},
   focusWfNodeSeq: 0,
   focusWfNodeId: null,
   focusMaterialSeq: 0,
@@ -537,6 +550,9 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
         ? s.expandedWfNodeIds.filter((x) => x !== id)
         : [...s.expandedWfNodeIds, id],
     })),
+
+  setWfInputPanelOpen: (nodeId, open) =>
+    set((s) => ({ wfInputPanelOpen: { ...s.wfInputPanelOpen, [nodeId]: open } })),
 
   focusWfNode: (id) =>
     set((s) => {
@@ -953,6 +969,51 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       }),
       // 断开这条上游连线，否则下一帧又会被「按模态自动落位」放回这一行
       wfEdges: s.wfEdges.filter((e) => !(e.from === srcWfNodeId && e.to === toolWfNodeId)),
+    }))
+    get().persistWorkflowGraph()
+  },
+
+  // 画布拖线落在参数行上：只写 params.inputs，不新建上游节点（上游本来就在画布上）
+  bindWfInputSource: (toolWfNodeId, key, srcWfNodeId) => {
+    const tool = get().wfNodes.find((n) => n.id === toolWfNodeId)
+    if (!tool || tool.type !== 'tool' || !tool.params) return
+    const param = getToolInputParams(tool).find((x) => x.key === key)
+    if (!param) return
+    // 连线不存在才补：connectWfEdge 自带防环检查、撤销快照与提示，失败就不写绑定
+    if (!get().wfEdges.some((e) => e.from === srcWfNodeId && e.to === toolWfNodeId)) {
+      if (!get().connectWfEdge(srcWfNodeId, toolWfNodeId)) return
+    }
+    set((s) => ({
+      wfNodes: s.wfNodes.map((n) => {
+        if (n.id !== toolWfNodeId || !n.params) return n
+        // 同一份素材只留在目标行：先把这条上游从其他行摘掉
+        const inputs: Record<string, string[]> = {}
+        for (const [k, v] of Object.entries(n.params.inputs || {})) {
+          const list = inputBindingIds(v).filter((id) => id !== srcWfNodeId)
+          if (list.length) inputs[k] = list
+        }
+        const prev = inputs[key] || []
+        inputs[key] = param.multiple
+          ? prev.includes(srcWfNodeId)
+            ? prev
+            : [...prev, srcWfNodeId]
+          : [srcWfNodeId]
+        return { ...n, params: { ...n.params, inputs } }
+      }),
+    }))
+    get().persistWorkflowGraph()
+  },
+
+  unbindWfInputSource: (toolWfNodeId, key, srcWfNodeId) => {
+    set((s) => ({
+      wfNodes: s.wfNodes.map((n) => {
+        if (n.id !== toolWfNodeId || !n.params) return n
+        const rest = inputBindingIds(n.params.inputs?.[key]).filter((id) => id !== srcWfNodeId)
+        const inputs = { ...(n.params.inputs || {}) }
+        if (rest.length) inputs[key] = rest
+        else delete inputs[key]
+        return { ...n, params: { ...n.params, inputs } }
+      }),
     }))
     get().persistWorkflowGraph()
   },

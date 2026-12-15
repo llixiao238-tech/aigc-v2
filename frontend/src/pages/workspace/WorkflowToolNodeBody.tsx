@@ -43,6 +43,8 @@ interface Props {
   onUpdateParams: (patch: ParamPatch) => void
   onPickRefMaterial: (material: WorkspaceNode) => number | null
   onOpenSpatialPaint: () => void
+  /** 从参数行圆点按下：把该参数上的连线「拿起来」，拖到别处松手即断开 / 改接（画布负责拖拽状态机） */
+  onDragParamWire: (e: React.MouseEvent, paramKey: string, srcNodeId: string) => void
   onRun: () => void
   onCancel: () => void
 }
@@ -274,31 +276,162 @@ function InputSlots({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * 接入参数二级菜单：收起态一行摘要，展开后把接到该节点的各参数逐项细分。
+ * 接入参数：常驻卡片底部的分区（收起态也留一行摘要），展开后把接到该节点的各参数逐项细分。
  * 每行结构 = 端口色点 + 参数名 + 素材缩略图横排（溢出可横向滑动）+ 右侧接入按钮；
  * 参考图 / 参考视频 / 参考音频允许接入多个输入，都摆在同一个缩略图行里。
- * 展开动画走 grid-template-rows 0fr → 1fr，向下推开提示词区，节点底边随之下移。
+ * 展开动画走 grid-template-rows 0fr → 1fr，向下把卡片底边推开。
+ * 展开态放在 store 里（wfInputPanelOpen）而不是本地 state：画布拖线时要能把某个节点的参数行
+ * 临时打开，好让连线有可落的圆点。
  */
 function InputParamsMenu({
   node,
   upstream,
+  cardExpanded,
   onBind,
   onUnbind,
   onPaint,
+  onDragParam,
 }: {
   node: WorkflowNode
   upstream: WorkflowNode[]
+  /** 卡片是否已展开：收起时没有任何参数行可看，参数面板必须强制关闭 */
+  cardExpanded: boolean
   onBind: (key: string, material: WorkspaceNode) => void
   onUnbind: (key: string, srcNodeId: string) => void
   onPaint: () => void
+  onDragParam: (e: React.MouseEvent, paramKey: string, srcNodeId: string) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const panelOpen = useWorkflowStore((s) => Boolean(s.wfInputPanelOpen[node.id]))
+  // 收拢动效期间仅保活行圆点（.is-collapsing），不再阻断 .krea-inputs-body 立刻收拢
+  const [collapsing, setCollapsing] = useState(false)
+  // 接入参数栏独立于提示词区（cardExpanded），卡片未展开提示词时也可独立展开 / 收起
+  const open = panelOpen
+  void cardExpanded
   const [picking, setPicking] = useState<{ param: ToolInputParam; rect: DOMRect } | null>(null)
   const uploadParamRef = useRef<ToolInputParam | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const inputsRef = useRef<HTMLDivElement>(null)
+  const headPortRef = useRef<HTMLSpanElement>(null)
+  /** 记录本次向上展开接入参数时实际施加的 y 偏移量，收起时按等量精准归位，避免累积漂移或凭空下移 */
+  const shiftedDeltaRef = useRef(0)
+  const collapseTimerRef = useRef<number | null>(null)
+  const shiftTimerRef = useRef<number | null>(null)
   const bindings = resolveInputBindings(node, upstream)
   const filled = bindings.filter((b) => b.nodes.length).length
+
+  useEffect(() => {
+    return () => {
+      if (collapseTimerRef.current) window.clearTimeout(collapseTimerRef.current)
+      if (shiftTimerRef.current) window.clearTimeout(shiftTimerRef.current)
+    }
+  }, [])
+
+  /** 测量接入参数列表的真实展开高度（不切换 is-measuring，避免打断 0fr→1fr 过渡） */
+  const measureListHeight = () => {
+    const el = listRef.current
+    if (!el) return 0
+    const rowSum = Array.from(el.children).reduce((sum, c) => sum + (c as HTMLElement).offsetHeight, 0)
+    return Math.round(Math.max(el.scrollHeight, rowSum))
+  }
+
+  /** 带 240ms 同步过渡地平移节点 y，与 .krea-inputs-body 的 grid-template-rows 过渡保持同速，锁住底边不动 */
+  const shiftNodeY = (deltaY: number) => {
+    if (!deltaY) return
+    const st = useWorkflowStore.getState()
+    const cur = st.wfNodes.find((n) => n.id === node.id)
+    if (!cur) return
+    const nodeEl = inputsRef.current?.closest<HTMLElement>('.wf-node')
+    if (nodeEl) {
+      nodeEl.classList.add('is-anchor-shifting')
+      if (shiftTimerRef.current) window.clearTimeout(shiftTimerRef.current)
+      shiftTimerRef.current = window.setTimeout(() => {
+        nodeEl.classList.remove('is-anchor-shifting')
+        shiftTimerRef.current = null
+      }, 260)
+    }
+    st.moveWfNodes([{ id: cur.id, x: cur.x, y: Math.round(cur.y + deltaY) }])
+  }
+
+  /**
+   * 量顶栏点与各行点的中心（相对卡片 .wf-node 的布局坐标）。
+   * 圆点是绝对定位、包含块就是卡片，所以「相对卡片坐标」与元素自身 translate 偏移 1:1。
+   */
+  const measurePorts = () => {
+    const nodeEl = inputsRef.current?.closest<HTMLElement>('.wf-node')
+    const headEl = headPortRef.current
+    if (!nodeEl || !headEl) return null
+    const nr = nodeEl.getBoundingClientRect()
+    const scale = nr.width / (nodeEl.offsetWidth || 1) || 1
+    const centerOf = (el: HTMLElement) => {
+      const r = el.getBoundingClientRect()
+      return { x: (r.left + r.width / 2 - nr.left) / scale, y: (r.top + r.height / 2 - nr.top) / scale }
+    }
+    const rows = Array.from(nodeEl.querySelectorAll<HTMLElement>('.krea-input-row[data-param-key]'))
+      .map((row) => {
+        const port = row.querySelector<HTMLElement>('.krea-input-port')
+        return port ? { port, ...centerOf(port) } : null
+      })
+      .filter((r): r is { port: HTMLElement; x: number; y: number } => Boolean(r))
+    return { head: centerOf(headEl), rows }
+  }
+
+  /** 展开动效：顶栏那 1 个点分化为 N 个参数行点，各自从顶栏位置平移到本行。
+      不切换 .is-measuring 也不强制重排父级，确保 .krea-inputs-body 的 0fr→1fr 与卡片 top 上移同帧起步。 */
+  const playExpandPorts = () => {
+    const box = inputsRef.current
+    const listEl = listRef.current
+    if (!box || !listEl) return
+    const headBtn = box.querySelector<HTMLElement>('.krea-inputs-head')
+    const headH = headBtn?.offsetHeight || 36
+    const rows = Array.from(listEl.querySelectorAll<HTMLElement>('.krea-input-row[data-param-key]'))
+    for (const row of rows) {
+      const port = row.querySelector<HTMLElement>('.krea-input-port')
+      if (!port) continue
+      const dy = -(headH / 2 + row.offsetTop + row.offsetHeight / 2)
+      if (typeof port.animate === 'function') {
+        port.animate(
+          [{ translate: `0px ${dy}px` }, { translate: '0px 0px' }],
+          { duration: 240, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+        )
+      }
+    }
+  }
+
+  /** 收拢动效：N 个参数行点平移回顶栏位置。store 已在 toggleOpen 里立即关闭（连线与列表同步收拢），
+      这里用 .is-collapsing 让行点在 240ms 内保持可见，动效结束再隐藏并清理位移 */
+  const playCollapsePorts = () => {
+    const m = measurePorts()
+    if (collapseTimerRef.current) window.clearTimeout(collapseTimerRef.current)
+    setCollapsing(true)
+    if (m) {
+      for (const r of m.rows) {
+        r.port.style.translate = `${m.head.x - r.x}px ${m.head.y - r.y}px`
+      }
+    }
+    collapseTimerRef.current = window.setTimeout(() => {
+      setCollapsing(false)
+      if (m) for (const r of m.rows) r.port.style.translate = ''
+      collapseTimerRef.current = null
+    }, 240)
+  }
+
+  // 展开态真正生效后播放分化位移；外部（如双击图像区 / Esc）关闭时也补齐收拢动效与原位归还
+  const prevOpenRef = useRef(open)
+  useLayoutEffect(() => {
+    if (open === prevOpenRef.current) return
+    prevOpenRef.current = open
+    if (open) {
+      playExpandPorts()
+    } else {
+      if (!collapseTimerRef.current) playCollapsePorts()
+      if (shiftedDeltaRef.current > 0) {
+        const back = shiftedDeltaRef.current
+        shiftedDeltaRef.current = 0
+        shiftNodeY(back)
+      }
+    }
+  }, [open])
 
   const startUpload = () => {
     uploadParamRef.current = picking?.param || null
@@ -307,26 +440,35 @@ function InputParamsMenu({
   }
 
   /**
-   * 展开 / 收起接入参数：隐藏态下列表盒高被压成 0，scrollHeight 仍是完整内容高。
-   * 全部向上展开（展开时节点整体上移 Δ、底边不动、收起时下移 Δ），
-   * 这样展开后下面的参数区不会被顶出画面，收回去也不会有累积位移。
+   * 展开 / 收起接入参数（独立于提示词区）：
+   * 展开时向上延伸（节点上移 Δ、底边不动），并记录实际偏移量 shiftedDeltaRef；
+   * 收起时仅按已记录偏移量同步回归原位（同时列表立刻收拢），避免节点卡片整体下移或错位。
    */
   const toggleOpen = () => {
-    const el = listRef.current
-    const rowSum = el
-      ? Array.from(el.children).reduce((sum, c) => sum + (c as HTMLElement).offsetHeight, 0)
-      : 0
-    const delta = Math.max(el?.scrollHeight || 0, rowSum)
     const st = useWorkflowStore.getState()
-    const cur = st.wfNodes.find((n) => n.id === node.id)
-    if (cur && delta > 0) {
-      st.moveWfNodes([{ id: cur.id, x: cur.x, y: Math.round(cur.y + (open ? delta : -delta)) }])
+    if (panelOpen) {
+      const back = shiftedDeltaRef.current
+      shiftedDeltaRef.current = 0
+      playCollapsePorts()
+      if (back > 0) shiftNodeY(back)
+      st.setWfInputPanelOpen(node.id, false)
+    } else {
+      if (collapseTimerRef.current) {
+        window.clearTimeout(collapseTimerRef.current)
+        collapseTimerRef.current = null
+      }
+      setCollapsing(false)
+      const delta = measureListHeight()
+      if (delta > 0) {
+        shiftedDeltaRef.current = delta
+        shiftNodeY(-delta)
+      }
+      st.setWfInputPanelOpen(node.id, true)
     }
-    setOpen((v) => !v)
   }
 
   return (
-    <div className={`krea-inputs ${open ? 'is-open' : ''}`}>
+    <div className={`krea-inputs ${open ? 'is-open' : ''} ${collapsing ? 'is-collapsing' : ''}`} ref={inputsRef}>
       <button
         type="button"
         className="krea-inputs-head"
@@ -335,6 +477,8 @@ function InputParamsMenu({
           toggleOpen()
         }}
       >
+        {/* 顶栏点：灰色示意（入边落点），不做 hover；展开时它迁移分化为下方各行点 */}
+        <span ref={headPortRef} className="port-in" style={{ background: 'var(--ink-3)' }} title="输入端口" />
         <SlidersHorizontal size={12} />
         <strong>接入参数</strong>
         <span>{filled ? `${filled}/${bindings.length} 已接入` : `${bindings.length} 项`}</span>
@@ -344,8 +488,24 @@ function InputParamsMenu({
       <div className="krea-inputs-body">
         <div className="krea-inputs-list" ref={listRef}>
           {bindings.map((b) => (
-            <div key={b.param.key} className={`krea-input-row ${b.nodes.length ? 'is-filled' : ''}`}>
-              <span className="krea-input-port" style={{ background: MODALITY_COLOR[b.param.modality] }} />
+            <div
+              key={b.param.key}
+              data-param-key={b.param.key}
+              className={`krea-input-row ${b.nodes.length ? 'is-filled' : ''}`}
+            >
+              <span
+                className="krea-input-port"
+                style={{ background: MODALITY_COLOR[b.param.modality] }}
+                title={b.nodes.length ? '按住拖出可断开连线；拖到别的参数行 / 节点可改接' : '这个参数还没有接入'}
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return
+                  // 拦在节点拖动之前：这 9px 是「把线拿起来」的手柄，不是拖动卡片
+                  e.stopPropagation()
+                  // 多输入行（参考图 / 视频 / 音频）拿最后接入的一条，和缩略图从右往左的阅读顺序一致
+                  const src = b.nodes[b.nodes.length - 1]
+                  if (src) onDragParam(e, b.param.key, src.id)
+                }}
+              />
               <span className="krea-input-name">{b.param.label}</span>
               <InputSlots>
                 {b.nodes.length ? (
@@ -765,6 +925,7 @@ export default function WorkflowToolNodeBody({
   onUpdateParams,
   onPickRefMaterial,
   onOpenSpatialPaint,
+  onDragParamWire,
   onRun,
   onCancel,
 }: Props) {
@@ -1629,18 +1790,21 @@ export default function WorkflowToolNodeBody({
         )}
       </div>
 
+      {/* 接入参数：卡片的第一块分区，收起态也留一行摘要（入边终点锚在它的端口圆点上）；
+          展开后的参数行夹在摘要栏与提示词区之间，整张卡片只用横线分区 */}
+      <InputParamsMenu
+        node={node}
+        upstream={inSources}
+        cardExpanded={isExpanded}
+        onBind={bindInput}
+        onUnbind={unbindInput}
+        onPaint={onOpenSpatialPaint}
+        onDragParam={onDragParamWire}
+      />
+
       {/* 参数面板：收起态不显示，仅通过点击节点名称 / 双击节点 / 右键菜单展开 */}
       {isExpanded && (
         <div className="krea-params" onClick={(e) => e.stopPropagation()}>
-          {/* 接入参数二级菜单：展开后把接到该节点的各参数细分展示 */}
-          <InputParamsMenu
-            node={node}
-            upstream={inSources}
-            onBind={bindInput}
-            onUnbind={unbindInput}
-            onPaint={onOpenSpatialPaint}
-          />
-
           {/* 提示词输入区：底部一行收模型选择与工具专属参数 */}
           {showPromptBox ? (
             <div className="krea-prompt-box">

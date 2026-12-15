@@ -42,15 +42,17 @@ import { getFixedViewport, toFixedCoord } from './menuPosition'
 import ModelSpecCard from './ModelSpecCard'
 import { isMediaGenTool, mediaAspect, mediaNodeWidth } from './mediaRatios'
 import WorkflowToolNodeBody from './WorkflowToolNodeBody'
+import { resolveInputBindings } from './toolInputs'
 import {
   getNodeModality,
   isContainerType,
+  type WorkflowEdge,
   type WorkflowNode,
   type WorkspaceNode,
 } from './types'
 import { useWorkspaceStore } from './workspaceStore'
 import { useWorkflowStore } from './workflowStore'
-import { FolderSvg, ModalityIcon } from './MaterialPanel'
+import { FolderSvg, ModalityIcon, ModalitySolidIcon } from './MaterialPanel'
 
 interface AvailableModelLite {
   id: string
@@ -82,6 +84,8 @@ const CAM_MAX_SCALE = 1.6
 const CAM_GLIDE_MS = 380
 const clampScale = (s: number) => Math.min(CAM_MAX_SCALE, Math.max(CAM_MIN_SCALE, s))
 const GRID_STEP = 22
+/** 入边终点在「总输入口 ↔ 参数行圆点」之间切换时的平移时长（毫秒），覆盖节点 top 与列表 240ms 过渡 */
+const EDGE_ANCHOR_TWEEN_MS = 260
 
 /** 节点八向缩放手柄与最小尺寸 */
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
@@ -113,9 +117,15 @@ const measureNode = (n: WorkflowNode) => {
  * 视口高度沿用展开前的值（图像区不被挤压），多出来的高度全部让给参数区。
  */
 const expandedMinSize = (nodeId: string, viewportH: number) => {
-  const params = document.getElementById(`wfnode_${nodeId}`)?.querySelector('.krea-params') as HTMLElement | null
-  if (!params) return null
-  return { w: EXPANDED_MIN_W, h: Math.max(VIEWPORT_MIN_H, viewportH) + params.scrollHeight }
+  const el = document.getElementById(`wfnode_${nodeId}`)
+  const params = el?.querySelector('.krea-params') as HTMLElement | null
+  if (!el || !params) return null
+  // 接入参数块已独立于 .krea-params（卡片的第一块分区），算最小高度时要单独加回来
+  const inputs = el.querySelector('.krea-inputs') as HTMLElement | null
+  return {
+    w: EXPANDED_MIN_W,
+    h: Math.max(VIEWPORT_MIN_H, viewportH) + params.scrollHeight + (inputs?.scrollHeight || 0),
+  }
 }
 
 /**
@@ -149,6 +159,7 @@ export default function WorkflowCanvasView() {
     collapsedGroups,
     selectedWfNodeIds,
     expandedWfNodeIds,
+    wfInputPanelOpen,
     focusWfNodeId,
     focusWfNodeSeq,
     branchPrompt,
@@ -294,7 +305,29 @@ export default function WorkflowCanvasView() {
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => setMeasureTick((t) => t + 1))
     return () => window.cancelAnimationFrame(raf)
-  }, [wfNodes, wfEdges, wfGroups, expandedWfNodeIds, collapsedGroups, topMode])
+  }, [wfNodes, wfEdges, wfGroups, expandedWfNodeIds, collapsedGroups, topMode, wfInputPanelOpen])
+
+  // 接入参数栏展开 / 收起伴随 240ms 的节点 top 平移与列表高度过渡：
+  // 过渡全程逐帧刷新连线几何，并在结束后最终吸附，防止连线停留在旧位置或半路
+  const inputPanelSyncMountedRef = useRef(false)
+  useEffect(() => {
+    if (!inputPanelSyncMountedRef.current) {
+      inputPanelSyncMountedRef.current = true
+      return
+    }
+    let raf = 0
+    const t0 = performance.now()
+    const step = () => {
+      setMeasureTick((t) => t + 1)
+      if (performance.now() - t0 < 300) {
+        raf = window.requestAnimationFrame(step)
+      }
+    }
+    raf = window.requestAnimationFrame(step)
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf)
+    }
+  }, [wfInputPanelOpen])
 
   // 节点内容自身变高变矮（展开参数 / 接入参数、素材加载）后刷新连线端点与分组框：
   // 工具节点的高度是内容驱动的，不经过 wfNodes 更新
@@ -434,14 +467,21 @@ export default function WorkflowCanvasView() {
     })
   }
 
-  /** 双击工具节点：展开参数面板（已展开则保持）并把视图聚焦到整张卡片 */
+  /** 双击工具节点（图像区）：只展开提示词区、不展开接入参数栏，并将整张卡片居中适配为画面主体 */
   const expandAndFocus = (id: string) => {
-    if (!useWorkflowStore.getState().expandedWfNodeIds.includes(id)) toggleExpandedWfNode(id)
+    const st = useWorkflowStore.getState()
+    const hadInputOpen = Boolean(st.wfInputPanelOpen[id])
+    if (hadInputOpen) st.setWfInputPanelOpen(id, false)
+    if (!st.expandedWfNodeIds.includes(id)) toggleExpandedWfNode(id)
     setSelectedWfNodeIds([id])
-    // 等参数面板渲染、节点长到最终高度后再按整卡尺寸取景
-    window.requestAnimationFrame(() =>
-      window.requestAnimationFrame(() => focusNodeView(id)),
-    )
+    // 若接入参数栏正在收起归位，等 260ms 稳定后再按仅展开提示词区的整卡尺寸取景
+    if (hadInputOpen) {
+      window.setTimeout(() => focusNodeView(id), 260)
+    } else {
+      window.requestAnimationFrame(() =>
+        window.requestAnimationFrame(() => focusNodeView(id)),
+      )
+    }
   }
 
   // 聚焦并高亮目标节点
@@ -480,6 +520,12 @@ export default function WorkflowCanvasView() {
       const target = e.target as HTMLElement | null
       if (target && target.closest('input, textarea, select, [contenteditable]')) return
       if (e.key === 'Escape') {
+        // 拖线中按 Esc：先取消这次拖线（含临时展开的卡片），别顺手把选中/展开态也一起清掉
+        const d = dragRef.current
+        if (d && (d.kind === 'wire' || d.kind === 'detach')) {
+          endDraftWire()
+          return
+        }
         if (multiSelectMode) {
           setMultiSelectMode(false)
           return
@@ -567,8 +613,18 @@ export default function WorkflowCanvasView() {
     | { kind: 'pan'; sx: number; sy: number; ox: number; oy: number; moved: boolean }
     | { kind: 'nodes'; sx: number; sy: number; origins: Array<{ id: string; ox: number; oy: number }>; moved: boolean }
     | { kind: 'wire'; fromId: string; x1: number; y1: number }
-    /** 从下游输入端拖出已有连线：toId 为原终点，落到别处松手即断开 */
-    | { kind: 'detach'; fromId: string; toId: string; edgeId: string; x1: number; y1: number; sx: number; sy: number }
+    /** 从下游参数行圆点拖出已有连线：toId 为原终点、paramKey 为原参数，落到别处松手即断开 / 改接 */
+    | {
+        kind: 'detach'
+        fromId: string
+        toId: string
+        edgeId: string
+        paramKey?: string
+        x1: number
+        y1: number
+        sx: number
+        sy: number
+      }
     | { kind: 'marquee'; sx: number; sy: number }
     | {
         kind: 'resize'
@@ -600,12 +656,92 @@ export default function WorkflowCanvasView() {
     }
   }
 
+  /* ---------- 拖线落点：命中的参数行高亮 + 收起态卡片悬停自动展开 ---------- */
+
+  /** 本次拖线期间被「悬停自动展开」的节点：只记在 ref 里，用户自己展开的卡片一律不碰 */
+  const wireTempExpandedRef = useRef<Set<string>>(new Set())
+  /** 当前高亮着的参数行 DOM：直接改 class，避免为了一次 hover 写入 store */
+  const wireHoverRowRef = useRef<HTMLElement | null>(null)
+  const wireHoverTargetRef = useRef<EventTarget | null>(null)
+  const wireHoverRafRef = useRef(0)
+
+  const setWireHoverRow = (rowEl: HTMLElement | null) => {
+    if (wireHoverRowRef.current === rowEl) return
+    wireHoverRowRef.current?.classList.remove('is-wire-target')
+    rowEl?.classList.add('is-wire-target')
+    wireHoverRowRef.current = rowEl
+  }
+
+  /** 指针下的「参数行 / 卡片」：高亮与松手落点用的是同一套判定，所见即所得 */
+  const wireHitOf = (target: EventTarget | null) => {
+    const el = target as HTMLElement | null
+    const rowEl = el?.closest?.<HTMLElement>('[data-param-key]') ?? null
+    const cardEl = el?.closest?.<HTMLElement>('.wf-node') ?? null
+    const id = cardEl?.id || ''
+    return { rowEl, nodeId: id.startsWith('wfnode_') ? id.slice('wfnode_'.length) : null }
+  }
+
+  /**
+   * 拖线中的落点判定：高亮命中的参数行，松手即接到该参数；
+   * 指针进入「收起态」的 tool 卡片时临时展开并打开参数面板，否则卡片上没有可落线的圆点。
+   */
+  const updateWireHover = (target: EventTarget | null) => {
+    const d = dragRef.current
+    if (!d || (d.kind !== 'wire' && d.kind !== 'detach')) return
+    const { rowEl, nodeId } = wireHitOf(target)
+    setWireHoverRow(rowEl)
+    const temp = wireTempExpandedRef.current
+    // 指针离开上一张临时展开的卡 → 收回
+    for (const id of Array.from(temp)) {
+      if (id === nodeId) continue
+      temp.delete(id)
+      const s = useWorkflowStore.getState()
+      s.setExpandedWfNodeIds(s.expandedWfNodeIds.filter((x) => x !== id))
+      s.setWfInputPanelOpen(id, false)
+    }
+    // 起点自己那张卡不展开：拖线一开始指针就压在它上面
+    if (!nodeId || nodeId === d.fromId || temp.has(nodeId)) return
+    const st = useWorkflowStore.getState()
+    const node = st.wfNodes.find((n) => n.id === nodeId)
+    if (!node || node.type !== 'tool' || st.expandedWfNodeIds.includes(nodeId)) return
+    temp.add(nodeId)
+    st.setExpandedWfNodeIds([...st.expandedWfNodeIds, nodeId])
+    st.setWfInputPanelOpen(nodeId, true)
+  }
+
+  /** 每帧最多判定一次：mousemove 高频触发，closest 与 store 写入没必要跟着跑 */
+  const scheduleWireHover = (target: EventTarget | null) => {
+    wireHoverTargetRef.current = target
+    if (wireHoverRafRef.current) return
+    wireHoverRafRef.current = window.requestAnimationFrame(() => {
+      wireHoverRafRef.current = 0
+      updateWireHover(wireHoverTargetRef.current)
+    })
+  }
+
+  /** 松手 / Esc / 取消拖线时统一收尾：清掉行高亮、待判定帧与所有临时展开的卡片 */
+  const releaseWireHover = () => {
+    wireHoverTargetRef.current = null
+    if (wireHoverRafRef.current) {
+      window.cancelAnimationFrame(wireHoverRafRef.current)
+      wireHoverRafRef.current = 0
+    }
+    setWireHoverRow(null)
+    const temp = wireTempExpandedRef.current
+    if (!temp.size) return
+    const st = useWorkflowStore.getState()
+    st.setExpandedWfNodeIds(st.expandedWfNodeIds.filter((id) => !temp.has(id)))
+    for (const id of temp) st.setWfInputPanelOpen(id, false)
+    temp.clear()
+  }
+
   /** 收尾草稿连线：清除几何、草稿节点与被扯断连线的标记 */
   const endDraftWire = () => {
     draftWireGeoRef.current = null
     setDraftWireFromId(null)
     setDetachingEdgeId(null)
     dragRef.current = null
+    releaseWireHover()
   }
 
   // 拖动期间若有其他状态引发重渲染，重绘一次草稿线，防止被 React 回写成旧几何
@@ -646,6 +782,8 @@ export default function WorkflowCanvasView() {
         const y2 = (lp.y - cam.y) / cam.scale
         draftWireGeoRef.current = { x1: d.x1, y1: d.y1, x2, y2 }
         paintDraftWire()
+        // 落点判定跟着指针走：高亮参数行 + 收起态卡片悬停自动展开
+        scheduleWireHover(e.target)
       } else if (d.kind === 'marquee') {
         setMarquee({
           x: toFixedCoord(Math.min(e.clientX, d.sx)),
@@ -730,11 +868,15 @@ export default function WorkflowCanvasView() {
       } else if (d.kind === 'wire') {
         endDraftWire()
       } else if (d.kind === 'detach') {
-        // 拖出输入端后落在空白处 → 扯断；落在节点上（未命中合法目标）或原地松手 → 保留原连线
+        // 拖出参数行后落在空白处 → 扯断；落在节点上（未命中合法目标）或原地松手 → 保留原连线
         const moved = Math.abs(e.clientX - d.sx) > 3 || Math.abs(e.clientY - d.sy) > 3
         const overNode = (e.target as HTMLElement | null)?.closest?.('.wf-node')
         endDraftWire()
-        if (moved && !overNode) useWorkflowStore.getState().deleteWfEdge(d.edgeId)
+        // 断开时把参数上的显式绑定一起摘掉，否则下次连回来会被它抢回原参数行
+        if (moved && !overNode) {
+          if (d.paramKey) useWorkflowStore.getState().unbindToolNodeInput(d.toId, d.paramKey, d.fromId)
+          else useWorkflowStore.getState().deleteWfEdge(d.edgeId)
+        }
       } else if (d.kind === 'marquee') {
         const left = Math.min(e.clientX, d.sx)
         const right = Math.max(e.clientX, d.sx)
@@ -901,6 +1043,21 @@ export default function WorkflowCanvasView() {
   const getEdgeEndpoint = (nodeId: string, side: 'in' | 'out') => {
     const el = document.getElementById(`wfnode_${nodeId}`)
     if (el) {
+      // 入边终点优先落在接入参数摘要栏的端口圆点上（收起态也在），量不到再回落卡片左边框中点
+      if (side === 'in') {
+        const portEl = el.querySelector<HTMLElement>('.port-in')
+        const portRect = portEl?.getBoundingClientRect()
+        if (portRect && portRect.width) {
+          const nodeRect = el.getBoundingClientRect()
+          // 缩放取自节点自身的视口宽/布局宽，不依赖 wfCam 的写入时机
+          const scale = nodeRect.width / (el.offsetWidth || 1) || wfCam.scale || 1
+          return {
+            x: el.offsetLeft + (portRect.left + portRect.width / 2 - nodeRect.left) / scale,
+            y: el.offsetTop + (portRect.top + portRect.height / 2 - nodeRect.top) / scale,
+            collapsedGroup: null as string | null,
+          }
+        }
+      }
       return {
         x: side === 'out' ? el.offsetLeft + el.offsetWidth : el.offsetLeft,
         y: el.offsetTop + el.offsetHeight / 2,
@@ -925,6 +1082,144 @@ export default function WorkflowCanvasView() {
     if (!n) return null
     const { w, h } = nodeFallbackSize(n)
     return { x: side === 'out' ? n.x + w : n.x, y: n.y + h / 2, collapsedGroup: null }
+  }
+
+  /**
+   * 入边终点：目标节点的「接入参数」面板展开时，终点落到这条边实际归属的参数行圆点上；
+   * 面板收起时回落到卡片左侧的端口圆点（摘要栏那个示意圆点，同样在卡片左边框上）。
+   * 边本身不带参数归属，靠 resolveInputBindings 从「参数 → 上游节点」反查，
+   * 避免给 WorkflowEdge 加持久化字段。
+   */
+  const inAnchor = (
+    edge: WorkflowEdge,
+  ): { x: number; y: number; kind: 'port' | 'mid'; collapsedGroup: string | null } | null => {
+    const mid = getEdgeEndpoint(edge.to, 'in')
+    if (!mid) return null
+    const fallback = { x: mid.x, y: mid.y, kind: 'mid' as const, collapsedGroup: mid.collapsedGroup }
+    if (!wfInputPanelOpen[edge.to]) return fallback
+    const nodeEl = document.getElementById(`wfnode_${edge.to}`)
+    const toNode = wfNodes.find((n) => n.id === edge.to)
+    if (!nodeEl || !toNode) return fallback
+    const upstream = wfEdges
+      .filter((e) => e.to === edge.to)
+      .map((e) => wfNodes.find((n) => n.id === e.from))
+      .filter((n): n is WorkflowNode => Boolean(n))
+    const row = resolveInputBindings(toNode, upstream).find((b) => b.nodes.some((n) => n.id === edge.from))
+    if (!row) return fallback
+    // param key 可能带特殊字符，按 data 属性逐个比对，省掉 CSS.escape
+    const rowEl = Array.from(nodeEl.querySelectorAll<HTMLElement>('[data-param-key]')).find(
+      (el) => el.dataset.paramKey === row.param.key,
+    )
+    const portEl = rowEl?.querySelector<HTMLElement>('.krea-input-port')
+    if (!portEl) return fallback
+    const nodeRect = nodeEl.getBoundingClientRect()
+    const portRect = portEl.getBoundingClientRect()
+    // 行被压扁时圆点几何不可信（收起动画中），此时宁可回落
+    if (!portRect.height) return fallback
+    // 缩放取自节点自身的视口宽/布局宽，不依赖 wfCam 的写入时机
+    const scale = nodeRect.width / (nodeEl.offsetWidth || 1) || wfCam.scale || 1
+    return {
+      x: nodeEl.offsetLeft + (portRect.left + portRect.width / 2 - nodeRect.left) / scale,
+      y: nodeEl.offsetTop + (portRect.top + portRect.height / 2 - nodeRect.top) / scale,
+      kind: 'port' as const,
+      collapsedGroup: null,
+    }
+  }
+
+  /**
+   * 入边终点的渲染坐标：只在锚点归属（总输入口 ↔ 参数行圆点）切换时补间，
+   * 其余坐标变化（拖动节点、展开过程中高度变化）直接吸附——用户明确不要拖尾。
+   */
+  const edgeAnchorAnimRef = useRef<
+    Map<string, { x: number; y: number; kind: 'port' | 'mid'; t0: number; fromX: number; fromY: number }>
+  >(new Map())
+  const edgeAnchorRafRef = useRef(0)
+  const [, setEdgeAnchorTick] = useState(0)
+  const resolveInPoint = (edge: WorkflowEdge) => {
+    const target = inAnchor(edge)
+    if (!target) return null
+    const collapsedGroup = target.collapsedGroup
+    const anim = edgeAnchorAnimRef.current
+    const prev = anim.get(edge.id)
+    if (!prev) {
+      // 首帧不跳动：直接登记当前目标
+      anim.set(edge.id, { x: target.x, y: target.y, kind: target.kind, t0: 0, fromX: target.x, fromY: target.y })
+      return { x: target.x, y: target.y, collapsedGroup }
+    }
+    if (prev.kind !== target.kind) {
+      prev.kind = target.kind
+      prev.fromX = prev.x
+      prev.fromY = prev.y
+      prev.t0 = performance.now()
+    }
+    if (prev.t0) {
+      const t = Math.min(1, (performance.now() - prev.t0) / EDGE_ANCHOR_TWEEN_MS)
+      const e = 1 - Math.pow(1 - t, 3)
+      prev.x = prev.fromX + (target.x - prev.fromX) * e
+      prev.y = prev.fromY + (target.y - prev.fromY) * e
+      if (t < 1) {
+        // 补间期间逐帧重渲染，跑完自动停掉，不常驻 rAF 空转
+        if (!edgeAnchorRafRef.current) {
+          edgeAnchorRafRef.current = window.requestAnimationFrame(() => {
+            edgeAnchorRafRef.current = 0
+            setEdgeAnchorTick((v) => v + 1)
+          })
+        }
+      } else {
+        prev.t0 = 0
+      }
+      return { x: prev.x, y: prev.y, collapsedGroup }
+    }
+    prev.x = target.x
+    prev.y = target.y
+    return { x: prev.x, y: prev.y, collapsedGroup }
+  }
+
+  /** 从参数行圆点按下：把这条上游连线「拿起来」，拖到别处松手即断开 / 改接 */
+  const startParamDetach = (e: React.MouseEvent, toolNodeId: string, paramKey: string, srcNodeId: string) => {
+    if (e.button !== 0) return
+    // 拦在节点拖动之前：圆点是「拿线」手柄
+    e.stopPropagation()
+    const edge = useWorkflowStore.getState().wfEdges.find((x) => x.from === srcNodeId && x.to === toolNodeId)
+    if (!edge) return
+    stopGlide()
+    const p1 = getEdgeEndpoint(edge.from, 'out')
+    if (!p1) return
+    dragRef.current = {
+      kind: 'detach',
+      fromId: edge.from,
+      toId: toolNodeId,
+      edgeId: edge.id,
+      paramKey,
+      x1: p1.x,
+      y1: p1.y,
+      sx: e.clientX,
+      sy: e.clientY,
+    }
+    draftWireGeoRef.current = { x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y }
+    setDraftWireFromId(edge.from)
+    setDetachingEdgeId(edge.id)
+  }
+
+  /**
+   * 松手落在某个接入参数行上：新建连线就写这条参数，从圆点拖出的连线则改接到这条参数。
+   * 写入统一走 store（bindWfInputSource / unbindWfInputSource），参数面板里的 Add file
+   * 与拖线共用同一份落位规则，不存在两套写法。
+   */
+  const dropWireOnParam = (targetNodeId: string, paramKey: string) => {
+    const d = dragRef.current
+    if (!d || (d.kind !== 'wire' && d.kind !== 'detach')) return
+    const st = useWorkflowStore.getState()
+    if (d.kind === 'detach') {
+      // 原地松手（同一节点同一参数）＝ 取消，原样保留
+      if (d.toId === targetNodeId && d.paramKey === paramKey) return
+      // 改接到另一个节点：先把连线挪过去（防环失败就整个放弃），再摘掉原参数上的绑定
+      if (d.toId !== targetNodeId) {
+        if (!st.connectWfEdge(d.fromId, targetNodeId, d.edgeId)) return
+        if (d.paramKey) st.unbindWfInputSource(d.toId, d.paramKey, d.fromId)
+      }
+    }
+    st.bindWfInputSource(targetNodeId, paramKey, d.fromId)
   }
 
   // 计算自由分组包围盒
@@ -1234,7 +1529,7 @@ export default function WorkflowCanvasView() {
         <svg className="wf-edges-svg">
           {wfEdges.map((edge) => {
             const p1 = getEdgeEndpoint(edge.from, 'out')
-            const p2 = getEdgeEndpoint(edge.to, 'in')
+            const p2 = resolveInPoint(edge)
             if (!p1 || !p2) return null
             if (edge.id === detachingEdgeId) return null
             if (p1.collapsedGroup && p1.collapsedGroup === p2.collapsedGroup) return null
@@ -1377,6 +1672,14 @@ export default function WorkflowCanvasView() {
                   if (!d || (d.kind !== 'wire' && d.kind !== 'detach')) return
                   if (n.type !== 'tool' || d.fromId === n.id) return
                   e.stopPropagation()
+                  // 松手落在某条接入参数行上：按参数写入（从圆点拖出的线在这里改接 / 原地松手即取消）
+                  const paramKey = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-param-key]')
+                    ?.dataset.paramKey
+                  if (paramKey) {
+                    dropWireOnParam(n.id, paramKey)
+                    endDraftWire()
+                    return
+                  }
                   // 拖回原终点节点视为取消，保持原连线
                   if (d.kind === 'detach' && d.toId === n.id) {
                     endDraftWire()
@@ -1387,7 +1690,7 @@ export default function WorkflowCanvasView() {
                   endDraftWire()
                 }}
                 onDoubleClick={(e) => {
-                  if ((e.target as HTMLElement).closest('button, textarea, select, input, .krea-params, .wf-rs, .wf-node-name')) return
+                  if ((e.target as HTMLElement).closest('button, textarea, select, input, .krea-params, .krea-inputs, .wf-rs, .wf-node-name')) return
                   if (n.type === 'tool') expandAndFocus(n.id)
                   else if ((n.type === 'spec' || n.type === 'source') && n.materialNodeId) openPreviewModal(n.materialNodeId)
                 }}
@@ -1404,88 +1707,31 @@ export default function WorkflowCanvasView() {
                   })
                 }}
               >
-                {/* 输入/输出端口与快捷串联按钮 */}
-                {n.type === 'tool' && (
+                {/* 输出端口（输入端已在「接入参数」摘要栏里，且只做示意，不挂事件） */}
+                {n.type !== 'spec' && (
                   <div
-                    className="port-in"
-                    style={{ background: n.inColor || n.color }}
-                    title="输入端口（按住拖出可断开连线，拖到别的节点可直接改接）"
+                    className="port-out"
+                    style={{ background: n.color }}
+                    title="输出端口（按住拖线连接下游工具）"
                     onMouseDown={(e) => {
                       if (e.button !== 0) return
-                      // 只对有连线的输入端生效：按下即把这条线"拿起来"，松手落空则断开
-                      const incoming = wfEdges.filter((x) => x.to === n.id)
-                      const edge = incoming[incoming.length - 1]
-                      if (!edge) return
                       e.stopPropagation()
                       stopGlide()
-                      const p1 = getEdgeEndpoint(edge.from, 'out')
-                      if (!p1) return
-                      dragRef.current = {
-                        kind: 'detach',
-                        fromId: edge.from,
-                        toId: n.id,
-                        edgeId: edge.id,
-                        x1: p1.x,
-                        y1: p1.y,
-                        sx: e.clientX,
-                        sy: e.clientY,
-                      }
-                      draftWireGeoRef.current = { x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y }
-                      setDraftWireFromId(edge.from)
-                      setDetachingEdgeId(edge.id)
-                    }}
-                    onMouseUp={(e) => {
-                      const d = dragRef.current
-                      if (!d || (d.kind !== 'wire' && d.kind !== 'detach')) return
-                      e.stopPropagation()
-                      // 源节点自身输入口或原终点的输入口：视为取消
-                      if (d.fromId === n.id || (d.kind === 'detach' && d.toId === n.id)) {
-                        endDraftWire()
-                        return
-                      }
-                      if (d.kind === 'detach') connectWfEdge(d.fromId, n.id, d.edgeId)
-                      else connectWfEdge(d.fromId, n.id)
-                      endDraftWire()
+                      const el = document.getElementById(`wfnode_${n.id}`)
+                      const fb = nodeFallbackSize(n)
+                      const x1 = n.x + (el?.offsetWidth || fb.w)
+                      const y1 = n.y + (el?.offsetHeight || fb.h) / 2
+                      dragRef.current = { kind: 'wire', fromId: n.id, x1, y1 }
+                      draftWireGeoRef.current = { x1, y1, x2: x1, y2: y1 }
+                      setDraftWireFromId(n.id)
                     }}
                   />
                 )}
-                {n.type !== 'spec' && (
-                  <>
-                    <div
-                      className="port-out"
-                      style={{ background: n.color }}
-                      title="输出端口（按住拖线连接下游工具）"
-                      onMouseDown={(e) => {
-                        if (e.button !== 0) return
-                        e.stopPropagation()
-                        stopGlide()
-                        const el = document.getElementById(`wfnode_${n.id}`)
-                        const fb = nodeFallbackSize(n)
-                        const x1 = n.x + (el?.offsetWidth || fb.w)
-                        const y1 = n.y + (el?.offsetHeight || fb.h) / 2
-                        dragRef.current = { kind: 'wire', fromId: n.id, x1, y1 }
-                        draftWireGeoRef.current = { x1, y1, x2: x1, y2: y1 }
-                        setDraftWireFromId(n.id)
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="add-downstream-btn"
-                      title="串联下游原子工具"
-                      onClick={(e) => openAddMenuAt(e, n.id, null, 'button')}
-                    >
-                      +
-                    </button>
-                  </>
-                )}
 
-                {/* 节点标题：置于节点外部上侧（色点 + 模型品牌标 + 名称 + ⚡积分） */}
+                {/* 节点标题：置于节点外部上侧（实心模态图标 + 名称 + ⚡积分） */}
                 <div className="wf-node-head">
                   <div className="wf-node-title-wrap">
-                    <span className="node-color-dot" style={{ background: n.badgeColor || n.color }} />
-                    {n.type === 'tool' && n.params?.model && toolDef?.tier !== 'L0' && (
-                      <ModelBrandIcon modelId={n.params.model} size={15} />
-                    )}
+                    <ModalitySolidIcon kind={n.kind} color={n.badgeColor || n.color} size={14} />
                     <span
                       className={`wf-node-name ${n.type === 'tool' ? 'is-clickable' : ''}`}
                       onMouseDown={(e) => {
@@ -1601,6 +1847,7 @@ export default function WorkflowCanvasView() {
                     onUpdateParams={(patch) => updateWfNodeParams(n.id, patch)}
                     onPickRefMaterial={(mat) => pickRefForToolNode(n.id, mat)}
                     onOpenSpatialPaint={() => setSpatialPaintNodeId(n.id)}
+                    onDragParamWire={(e, key, srcId) => startParamDetach(e, n.id, key, srcId)}
                     onRun={() => requestRunWfToolNode(n.id)}
                     onCancel={() => void cancelWfToolNode(n.id)}
                   />

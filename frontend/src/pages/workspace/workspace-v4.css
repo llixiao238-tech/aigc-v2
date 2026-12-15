@@ -827,6 +827,10 @@
   z-index: 25;
 }
 .ws-v4-root .wf-node.is-resizing { z-index: 26; transition: none; }
+/* 接入参数向上展开 / 收起回归原位：与 .krea-inputs-body 同速过渡 top，保持底边纹丝不动 */
+.ws-v4-root .wf-node.is-anchor-shifting:not(.is-dragging):not(.is-resizing) {
+  transition: top 240ms var(--ease-out-expo), box-shadow 200ms var(--ease-out-expo);
+}
 /* 已自定义尺寸的节点：阴影与高度过渡（拖拽缩放时关闭） */
 .ws-v4-root .wf-node.is-sized:not(.is-resizing) {
   transition: box-shadow 200ms var(--ease-out-expo);
@@ -863,6 +867,8 @@
   flex: 0 0 auto; height: auto; min-height: 0;
 }
 .ws-v4-root .wf-node.is-sized > .krea-params { flex: 0 0 auto; min-height: 0; overflow: visible; }
+/* 接入参数在卡片底部常驻：自定义高度的节点也不许把它压扁 */
+.ws-v4-root .wf-node.is-sized > .krea-inputs { flex: 0 0 auto; min-height: 0; }
 .ws-v4-root .wf-node.is-sized > .wf-node-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
 
 /* 八向缩放手柄：默认隐形且不拦截指针，悬浮 / 选中 / 缩放中浮现 */
@@ -886,7 +892,12 @@
 .ws-v4-root .wf-rs.is-ne::after,
 .ws-v4-root .wf-rs.is-sw::after,
 .ws-v4-root .wf-rs.is-se::after { width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 3px; }
-.ws-v4-root .wf-rs.is-n::after { display: none; }
+/* 上下左右四个「边手柄」不画中心圆点：左右手柄的中心恰好落在卡片左右边框的垂直中点，
+   圆点会被误读成连接端口（右中还会和输出端口重叠）。手柄本身保留，只靠光标形状提示可拉伸 */
+.ws-v4-root .wf-rs.is-n::after,
+.ws-v4-root .wf-rs.is-s::after,
+.ws-v4-root .wf-rs.is-w::after,
+.ws-v4-root .wf-rs.is-e::after { display: none; }
 
 /* 悬浮提示：说明缩放 / 展开 / 菜单的可用操作 */
 .ws-v4-root .wf-node-hint {
@@ -933,7 +944,8 @@
   display: flex; align-items: center; justify-content: center;
 }
 .ws-v4-root .krea-viewport.is-short { aspect-ratio: auto; height: 118px; }
-.ws-v4-root .wf-node.is-expanded > .krea-viewport { border-radius: 16px 16px 0 0; }
+/* 工具卡片下方永远跟着接入参数摘要栏，收起态图像区的下沿要让位给它（不能收圆角） */
+.ws-v4-root .wf-node.is-tool > .krea-viewport { border-radius: 16px 16px 0 0; }
 .ws-v4-root .krea-viewport img,
 .ws-v4-root .krea-viewport video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .ws-v4-root .krea-placeholder {
@@ -994,10 +1006,11 @@
   border: 1px solid rgba(26, 26, 24, 0.08);
   color: var(--ink-1); box-shadow: var(--sh-xs);
 }
-/* 参数区：紧贴图像区下沿（直角衔接），下沿收圆角 */
+/* 参数区：紧贴接入参数块下沿（直角衔接），下沿收圆角；与上面的分区只用一条横线分隔 */
 .ws-v4-root .krea-params {
-  padding: 10px 11px 12px; display: flex; flex-direction: column; gap: 10px;
+  padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px;
   background: var(--bg-surface); border-radius: 0 0 16px 16px;
+  border-top: 1px solid var(--bd-subtle);
   animation: wsExpandIn 200ms var(--ease-out-expo);
 }
 /* 规范 / 3D / 文档类节点：正文区自身即卡片 */
@@ -1019,12 +1032,19 @@
 .ws-v4-root .nmt-name { font-size: 12.5px; font-weight: 700; color: var(--ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws-v4-root .nmt-meta { font-size: 10.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws-v4-root .nmt-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-/* 接入参数二级菜单：收起一行摘要，展开后向下推开提示词区（grid-rows 0fr → 1fr 过渡） */
-.ws-v4-root .krea-inputs { border-radius: 10px; background: var(--bg-well); }
+/* 接入参数：卡片自身的第一块分区（不再是卡片里的小卡片）。
+   背景与卡片参数区同色，所以看上去没有内框；横向细线负责与图像区 / 提示词区分界，
+   参数行之间也各有一条 border-top。底色仍要写：.wf-node 本身是透明的 */
+.ws-v4-root .krea-inputs {
+  background: var(--bg-surface);
+  border-top: 1px solid var(--bd-subtle);
+}
+/* 收起态时它就是卡片最后一块，需要把下表圆角收回来 */
+.ws-v4-root .wf-node.is-tool:not(.is-expanded) > .krea-inputs { border-radius: 0 0 16px 16px; }
 .ws-v4-root .krea-inputs-head {
   width: 100%; display: flex; align-items: center; gap: 6px;
-  height: 28px; padding: 0 9px; border: none; background: transparent; cursor: pointer;
-  font-size: 11px; color: var(--ink-3); text-align: left;
+  height: 36px; padding: 0 12px; border: none; background: transparent; cursor: pointer;
+  font-size: 11.5px; color: var(--ink-3); text-align: left;
 }
 .ws-v4-root .krea-inputs-head strong { color: var(--ink-1); font-weight: 700; flex-shrink: 0; }
 .ws-v4-root .krea-inputs-head span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1038,12 +1058,34 @@
 .ws-v4-root .krea-inputs-list { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .ws-v4-root .krea-input-row {
   display: flex; align-items: center; gap: 8px;
-  height: 36px; padding: 0 9px 0 6px; border-top: 1px solid var(--bd-subtle);
+  height: 36px; flex-shrink: 0; padding: 0 12px;
   font-size: 11.5px; color: var(--ink-2);
 }
-.ws-v4-root .krea-input-port { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+/* 拖线进行中命中的落点行：松手就把这条线接到该参数（类名由画布直接打在 DOM 上，不走 React） */
+.ws-v4-root .krea-input-row.is-wire-target {
+  background: var(--bg-well);
+  box-shadow: inset 2px 0 0 var(--ink-1);
+}
+/* 参数行圆点与输出端口 .port-out 同规格：12px、白描边、外圈阴影、hover 放大。
+   绝对定位到卡片左边缘（行保持 static，最近的定位祖先是 .wf-node），
+   不设 top 沿用 flex 静态位置垂直居中，并脱离 .krea-inputs-list 的 overflow 裁剪。
+   位移用独立的 translate 属性（展开/收起的分化·收拢动效），与 hover 的 transform: scale 不冲突 */
+.ws-v4-root .krea-input-port {
+  position: absolute; left: -6px;
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 2.5px solid var(--bg-surface); box-shadow: 0 0 0 1.5px rgba(26, 26, 24, 0.18);
+  flex-shrink: 0; cursor: crosshair; z-index: 4;
+  transition: translate 240ms var(--ease-out-expo), transform 160ms var(--ease-out-expo), opacity 160ms ease;
+}
+.ws-v4-root .krea-input-port:hover { transform: scale(1.36); }
+/* 未接入的参数行也保留圆点（参与分化动效），用低不透明度与已接入区分 */
+.ws-v4-root .krea-input-row:not(.is-filled) .krea-input-port { opacity: 0.45; }
+/* 收起态列表被压成 0 高，圆点此时不该出现（入边回落到顶栏灰点）；收拢动效期间由 .is-collapsing 保活 */
+.ws-v4-root .krea-inputs:not(.is-open):not(.is-collapsing) .krea-input-port { opacity: 0; pointer-events: none; }
+/* 测量用：展开动效取起止坐标时，先让行瞬间到位、跳过 grid-rows 过渡，避免量到中间态 */
+.ws-v4-root .krea-inputs.is-measuring .krea-inputs-body { transition: none !important; grid-template-rows: 1fr !important; }
 .ws-v4-root .krea-input-name {
-  width: 58px; flex-shrink: 0; font-weight: 600; color: var(--ink-1);
+  width: 58px; flex-shrink: 0; font-weight: 400; color: var(--ink-1);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 /* 已接入素材：圆角缩略图横向排列，超出宽度可横向滑动浏览（隐藏滚动条） */
@@ -1145,13 +1187,11 @@
 .ws-v4-root .pika-seg-btn:hover { color: var(--ink-1); }
 .ws-v4-root .pika-seg-btn.is-on { background: var(--bg-surface); color: var(--ink-1); font-weight: 700; box-shadow: var(--sh-xs); }
 
-/* Zone C: 提示词 / 台本输入框 */
+/* Zone C: 提示词 / 台本输入区：不套内框，直接落在卡片底色上（与卡片同一张面），
+   与接入参数块之间由 .krea-params 的上边细线分区 */
 .ws-v4-root .krea-prompt-box {
-  background: #ffffff; border: 1px solid var(--bd-default); border-radius: 16px;
-  padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 6px;
-  transition: border-color 140ms, box-shadow 140ms;
+  padding: 0; display: flex; flex-direction: column; gap: 6px;
 }
-.ws-v4-root .krea-prompt-box:focus-within { border-color: var(--bd-strong); box-shadow: var(--sh-xs); }
 .ws-v4-root .krea-prompt-head {
   display: flex; align-items: center; justify-content: space-between;
   font-size: 10.5px; font-weight: 600; color: var(--ink-3);
@@ -1434,20 +1474,23 @@
 .ws-v4-root .wf-node:hover .wf-run-fab:hover { background: var(--cta-bg); color: var(--cta-fg); border-color: var(--cta-bg); }
 .ws-v4-root .wf-run-fab:disabled { opacity: 0.5; cursor: default; }
 
-.ws-v4-root .port-in,
 .ws-v4-root .port-out {
-  position: absolute; top: calc(50% - 6px); width: 12px; height: 12px; border-radius: 50%;
+  position: absolute; top: calc(50% - 6px); right: -6px; width: 12px; height: 12px; border-radius: 50%;
   border: 2.5px solid var(--bg-surface); box-shadow: 0 0 0 1.5px rgba(26, 26, 24, 0.18);
   cursor: crosshair; z-index: 4;
   transition: transform 160ms var(--ease-out-expo), box-shadow 160ms ease;
 }
-.ws-v4-root .port-in { left: -6px; }
-.ws-v4-root .port-out { right: -6px; }
-/* 输入端外扩一圈透明热区：更容易按住把连线拖出来扯断 */
-.ws-v4-root .port-in::before {
-  content: ''; position: absolute; inset: -7px; border-radius: 50%;
+/* 顶栏点与输出端口同规格（12px + 白描边 + 外圈），但固定灰色、不响应鼠标、不做 hover：
+   它只标出「入边落在哪」，连接 / 断开 / 改接都在参数行圆点上。
+   不设 top，垂直沿用摘要栏 flex 居中；left 相对 .wf-node，圆心压卡片左边框线 */
+.ws-v4-root .port-in {
+  position: absolute; left: -6px; width: 12px; height: 12px; border-radius: 50%;
+  border: 2.5px solid var(--bg-surface); box-shadow: 0 0 0 1.5px rgba(26, 26, 24, 0.18);
+  pointer-events: none; z-index: 4;
+  transition: opacity 160ms ease;
 }
-.ws-v4-root .port-in:hover,
+/* 展开后顶栏点已迁移分化为下方各行点，自身隐藏 */
+.ws-v4-root .krea-inputs.is-open .port-in { opacity: 0; }
 .ws-v4-root .port-out:hover {
   transform: scale(1.36);
   box-shadow: 0 0 0 3px rgba(26, 26, 24, 0.16);
@@ -1456,23 +1499,6 @@
   transform: scale(1.36);
   box-shadow: 0 0 0 4px rgba(26, 26, 24, 0.15);
 }
-
-.ws-v4-root .add-downstream-btn {
-  position: absolute; right: -30px; top: calc(50% - 11px); width: 22px; height: 22px; border-radius: 50%;
-  background: var(--bg-surface); border: 1px solid var(--bd-strong);
-  color: var(--ink-1); display: grid; place-items: center; box-shadow: var(--sh-xs);
-  opacity: 0; transform: translateX(-4px) scale(0.9); cursor: pointer;
-  transition: opacity 160ms ease, transform 180ms var(--ease-out-expo), background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-.ws-v4-root .wf-node:hover .add-downstream-btn,
-.ws-v4-root .wf-node.is-selected .add-downstream-btn {
-  opacity: 1; transform: translateX(0) scale(1);
-}
-.ws-v4-root .add-downstream-btn:hover {
-  background: var(--cta-bg); color: var(--cta-fg); border-color: var(--cta-bg);
-  transform: translateX(1px) scale(1.08);
-}
-.ws-v4-root .add-downstream-btn:active { transform: scale(0.95); }
 
 /* 空画布克制轻引导 */
 .ws-v4-root .wf-empty-guide {

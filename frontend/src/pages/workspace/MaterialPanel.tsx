@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -73,6 +73,115 @@ export function ModalityIcon({ kind, size = 16 }: { kind: ModalityKind; size?: n
   if (kind === 'EDIT') return <Film size={size} strokeWidth={1.9} style={{ color, flexShrink: 0 }} />
   if (kind === '3D') return <Box size={size} strokeWidth={1.9} style={{ color, flexShrink: 0 }} />
   return <ImageIcon size={size} strokeWidth={1.9} style={{ color, flexShrink: 0 }} />
+}
+
+/** 节点标题用的实心模态图标：造型与占位符图标一致，但采用对应模态色实心填充 + 透明负空间镂空 */
+export function ModalitySolidIcon({
+  kind,
+  color,
+  size = 14,
+}: {
+  kind: ModalityKind
+  color?: string
+  size?: number
+}) {
+  const maskId = useId()
+  const fill = color || MODALITY_COLOR[kind] || MODALITY_COLOR.IMAGE
+  const common = {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none' as const,
+    style: { color: fill, flexShrink: 0, display: 'block' },
+    'aria-hidden': true,
+  }
+  if (kind === 'VIDEO') {
+    return (
+      <svg {...common}>
+        <rect x="2" y="5" width="14" height="14" rx="3" fill="currentColor" />
+        <path
+          d="M17.4 10.1l3.6-2.2A1 1 0 0 1 22.5 8.75v6.5a1 1 0 0 1-1.5.85l-3.6-2.2a1 1 0 0 1 0-1.8Z"
+          fill="currentColor"
+        />
+      </svg>
+    )
+  }
+  if (kind === '3D') {
+    return (
+      <svg {...common}>
+        <path d="M12 2.2 20.6 6.9 12 11.6 3.4 6.9Z" fill="currentColor" />
+        <path d="M2.6 8.3 11.1 13v8.8L2.6 17.1Z" fill="currentColor" />
+        <path d="M21.4 8.3 12.9 13v8.8l8.5-4.7Z" fill="currentColor" />
+      </svg>
+    )
+  }
+  if (kind === 'AUDIO') {
+    return (
+      <svg {...common}>
+        <path
+          d="M19.8 3.2A1.5 1.5 0 0 0 18 2.05l-8.2 1.85A1.5 1.5 0 0 0 8.6 5.36v9.8a3.4 3.4 0 1 0 2 3.1V9.3l7.4-1.66v5.52a3.4 3.4 0 1 0 2 3.1V4.6a1.5 1.5 0 0 0-.2-1.4Z"
+          fill="currentColor"
+        />
+      </svg>
+    )
+  }
+  if (kind === 'DOCUMENT') {
+    return (
+      <svg {...common}>
+        <defs>
+          <mask id={maskId}>
+            <rect width="24" height="24" fill="white" />
+            <path d="M14 2.5V8h5.5" stroke="black" strokeWidth="2" strokeLinejoin="round" />
+            <line x1="8" y1="13" x2="16" y2="13" stroke="black" strokeWidth="2.1" strokeLinecap="round" />
+            <line x1="8" y1="17" x2="13.5" y2="17" stroke="black" strokeWidth="2.1" strokeLinecap="round" />
+          </mask>
+        </defs>
+        <path
+          d="M6.5 2.5h8l5 5v12a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2Z"
+          fill="currentColor"
+          mask={`url(#${maskId})`}
+        />
+      </svg>
+    )
+  }
+  if (kind === 'EDIT') {
+    return (
+      <svg {...common}>
+        <defs>
+          <mask id={maskId}>
+            <rect width="24" height="24" fill="white" />
+            <rect x="4.4" y="6" width="2.4" height="2.4" rx="0.5" fill="black" />
+            <rect x="4.4" y="10.8" width="2.4" height="2.4" rx="0.5" fill="black" />
+            <rect x="4.4" y="15.6" width="2.4" height="2.4" rx="0.5" fill="black" />
+            <rect x="17.2" y="6" width="2.4" height="2.4" rx="0.5" fill="black" />
+            <rect x="17.2" y="10.8" width="2.4" height="2.4" rx="0.5" fill="black" />
+            <rect x="17.2" y="15.6" width="2.4" height="2.4" rx="0.5" fill="black" />
+            <line x1="8.8" y1="12" x2="15.2" y2="12" stroke="black" strokeWidth="1.9" strokeLinecap="round" />
+          </mask>
+        </defs>
+        <rect x="2.5" y="3.5" width="19" height="17" rx="3" fill="currentColor" mask={`url(#${maskId})`} />
+      </svg>
+    )
+  }
+  // IMAGE：实心圆角画框 + 透明镂空太阳与山峰轮廓（与 ImageIcon 占位符造型一致）
+  return (
+    <svg {...common}>
+      <defs>
+        <mask id={maskId}>
+          <rect width="24" height="24" fill="white" />
+          <circle cx="8.6" cy="8.6" r="2.1" fill="black" />
+          <path
+            d="M21 15.8 16.3 11.1a1.5 1.5 0 0 0-2.12 0L6.6 18.7"
+            stroke="black"
+            strokeWidth="2.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </mask>
+      </defs>
+      <rect x="2.5" y="2.5" width="19" height="19" rx="3.5" fill="currentColor" mask={`url(#${maskId})`} />
+    </svg>
+  )
 }
 
 export function KindBadge({ kind }: { kind: ModalityKind }) {
