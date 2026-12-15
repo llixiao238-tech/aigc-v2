@@ -486,7 +486,7 @@
   width: calc(100% - 24px);
 }
 .ws-v4-root .stage-viewport[data-mode="workflow"] .chat-morph-shell[data-chat="fab"] {
-  top: calc(100% - 62px); right: 16px; width: 176px; height: 46px; border-radius: 99px;
+  top: calc(100% - 56px); right: 16px; width: 158px; height: 40px; border-radius: 99px;
   background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(14px);
   border: 1px solid var(--bd-default);
   box-shadow: 0 10px 28px rgba(26, 26, 24, 0.095), 0 2px 6px rgba(26, 26, 24, 0.04);
@@ -500,7 +500,7 @@
   border-radius: var(--r-xl); border-color: var(--bd-default); box-shadow: var(--sh-float);
 }
 .ws-v4-root .chat-fab-face {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 6px;
   opacity: 0; pointer-events: none; transition: opacity 160ms;
 }
 .ws-v4-root .stage-viewport[data-mode="workflow"] .chat-morph-shell[data-chat="fab"] .chat-fab-face {
@@ -552,6 +552,8 @@
 .ws-v4-root .workflow-layer.is-panning,
 .ws-v4-root .workflow-layer.is-panning * { cursor: grabbing !important; }
 .ws-v4-root .workflow-layer.is-wiring { cursor: crosshair; }
+/* 多选模式：节点上显示指针，提示点击即增删选择 */
+.ws-v4-root .workflow-layer.is-multiselect .wf-node { cursor: pointer; }
 
 .ws-v4-root .wf-canvas-world {
   position: absolute; inset: 0; transform-origin: 0 0; cursor: grab;
@@ -559,7 +561,8 @@
 }
 .ws-v4-root .wf-canvas-world.is-panning { cursor: grabbing; }
 .ws-v4-root .wf-canvas-world.is-gliding {
-  transition: transform 420ms var(--ease-out-expo);
+  /* 缓动曲线要前半程平缓、末段收敛：原来偏瞬时的 expo 曲线看着像跳变 */
+  transition: transform 380ms cubic-bezier(0.33, 0.12, 0.24, 1);
 }
 
 .ws-v4-root .wf-group-frame {
@@ -791,37 +794,42 @@
 .ws-v4-root .pick-add-btn:hover { background: var(--cta-hover); }
 .ws-v4-root .pick-add-btn:active { transform: scale(0.95); }
 
-/* 画布节点 Krea 3 × Luma 精修卡片（工具节点展开/收起保持恒定 328px 宽度，彻底消除双击宽度跳变与连线漂移） */
+/* 画布节点：无边框悬浮卡片（标题在节点外部上侧，八向手柄拖拽自由缩放；工具节点展开/收起保持恒定 328px 宽度） */
+/* 画布节点：无白色外框，图像区与参数区上下直角衔接（标题在节点外部上侧，八向手柄拖拽自由缩放） */
 .ws-v4-root .wf-node {
   position: absolute; width: 256px;
-  background: var(--bg-surface); border: 1px solid rgba(26, 26, 24, 0.105);
+  background: transparent; border: none;
   border-radius: 16px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 2px rgba(26, 26, 24, 0.045), 0 4px 14px rgba(26, 26, 24, 0.035);
-  transition: border-color 160ms ease, box-shadow 200ms var(--ease-out-expo);
+  box-shadow: 0 1px 2px rgba(26, 26, 24, 0.05), 0 6px 18px rgba(26, 26, 24, 0.045);
+  transition: box-shadow 200ms var(--ease-out-expo);
   animation: wsNodeEnter 240ms var(--ease-out-expo) var(--enter-delay, 0ms) backwards;
   cursor: default;
 }
-.ws-v4-root .wf-node.is-tool { width: 328px; }
+.ws-v4-root .wf-node.is-tool { width: 420px; min-width: 360px; }
 .ws-v4-root .wf-node:hover {
-  border-color: rgba(26, 26, 24, 0.22);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 14px rgba(26, 26, 24, 0.075), 0 1px 3px rgba(26, 26, 24, 0.04);
+  box-shadow: 0 2px 6px rgba(26, 26, 24, 0.07), 0 10px 28px rgba(26, 26, 24, 0.075);
 }
 .ws-v4-root .wf-node.is-tool.is-expanded {
-  border-color: var(--ink-1);
   box-shadow: 0 14px 36px rgba(26, 26, 24, 0.11), 0 2px 8px rgba(26, 26, 24, 0.05);
   z-index: 15;
 }
+/* 选中：外侧加一圈适中的黑框线 */
 .ws-v4-root .wf-node.is-selected {
-  border-color: var(--ink-1);
-  box-shadow: 0 0 0 2.5px rgba(26, 26, 24, 0.13), 0 12px 30px rgba(26, 26, 24, 0.095);
+  box-shadow: 0 0 0 2px var(--ink-1), 0 2px 8px rgba(26, 26, 24, 0.08), 0 16px 36px rgba(26, 26, 24, 0.11);
   z-index: 12;
 }
+.ws-v4-root .wf-node.is-tool.is-expanded.is-selected {
+  box-shadow: 0 0 0 2px var(--ink-1), 0 14px 36px rgba(26, 26, 24, 0.11), 0 2px 8px rgba(26, 26, 24, 0.05);
+  z-index: 16;
+}
 .ws-v4-root .wf-node.is-dragging {
-  box-shadow: 0 0 0 2px rgba(26, 26, 24, 0.16), 0 22px 46px rgba(26, 26, 24, 0.16), 0 6px 14px rgba(26, 26, 24, 0.06);
+  box-shadow: 0 0 0 2px var(--ink-1), 0 22px 46px rgba(26, 26, 24, 0.16), 0 6px 14px rgba(26, 26, 24, 0.06);
   z-index: 25;
 }
-.ws-v4-root .wf-node.is-running {
-  border-color: var(--node-accent, var(--ink-1));
+.ws-v4-root .wf-node.is-resizing { z-index: 26; transition: none; }
+/* 已自定义尺寸的节点：阴影与高度过渡（拖拽缩放时关闭） */
+.ws-v4-root .wf-node.is-sized:not(.is-resizing) {
+  transition: box-shadow 200ms var(--ease-out-expo);
 }
 .ws-v4-root .wf-node.is-running::before {
   content: '';
@@ -833,12 +841,10 @@
   animation: wsRunningHalo 1.9s ease-in-out infinite;
 }
 .ws-v4-root .wf-node.is-wire-target:hover {
-  border-color: var(--node-accent, var(--ink-1));
   box-shadow: 0 0 0 3px rgba(26, 26, 24, 0.1), var(--sh-float);
 }
-.ws-v4-root .wf-node.is-drop-ok { border: 2px solid var(--c-green); box-shadow: 0 0 0 4px var(--c-green-soft); }
-.ws-v4-root .wf-node.is-drop-bad { border: 2px solid var(--c-red); opacity: 0.62; }
-.ws-v4-root .wf-node.is-error { border-color: var(--c-red); }
+.ws-v4-root .wf-node.is-drop-ok { box-shadow: 0 0 0 2px var(--c-green), 0 0 0 6px var(--c-green-soft); }
+.ws-v4-root .wf-node.is-drop-bad { box-shadow: 0 0 0 2px var(--c-red); opacity: 0.62; }
 .ws-v4-root .wf-node.is-pulse::after {
   content: '';
   position: absolute;
@@ -849,29 +855,85 @@
   animation: wsNodeRing 760ms var(--ease-out-expo) forwards;
 }
 
+/* 自定义高度节点：高度是下限，参数区完整铺开（不内部滚动、不改动图像区），视口吸收多余高度 */
+.ws-v4-root .wf-node.is-sized { display: flex; flex-direction: column; }
+.ws-v4-root .wf-node.is-sized > .krea-viewport { flex: 1 1 auto; height: auto; min-height: 96px; }
+/* 图像 / 视频生成：图像区高度由所选比例决定（不参与 flex 拉伸），节点高度随比例变化 */
+.ws-v4-root .wf-node.is-sized > .krea-viewport.is-media-ratio {
+  flex: 0 0 auto; height: auto; min-height: 0;
+}
+.ws-v4-root .wf-node.is-sized > .krea-params { flex: 0 0 auto; min-height: 0; overflow: visible; }
+.ws-v4-root .wf-node.is-sized > .wf-node-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+
+/* 八向缩放手柄：默认隐形且不拦截指针，悬浮 / 选中 / 缩放中浮现 */
+.ws-v4-root .wf-rs { position: absolute; z-index: 3; opacity: 0; pointer-events: none; transition: opacity 140ms ease; }
+.ws-v4-root .wf-node:hover .wf-rs,
+.ws-v4-root .wf-node.is-selected .wf-rs,
+.ws-v4-root .wf-node.is-resizing .wf-rs { opacity: 1; pointer-events: auto; }
+.ws-v4-root .wf-rs::after {
+  content: ''; position: absolute; left: 50%; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%; background: var(--node-accent, var(--ink-1)); box-shadow: 0 0 0 2px var(--bg-surface);
+}
+.ws-v4-root .wf-rs.is-n { left: 14px; right: 14px; top: -5px; height: 10px; cursor: ns-resize; }
+.ws-v4-root .wf-rs.is-s { left: 14px; right: 14px; bottom: -5px; height: 10px; cursor: ns-resize; }
+.ws-v4-root .wf-rs.is-w { top: 14px; bottom: 14px; left: -5px; width: 10px; cursor: ew-resize; }
+.ws-v4-root .wf-rs.is-e { top: 14px; bottom: 14px; right: -5px; width: 10px; cursor: ew-resize; }
+.ws-v4-root .wf-rs.is-nw { left: -8px; top: -8px; width: 16px; height: 16px; cursor: nwse-resize; }
+.ws-v4-root .wf-rs.is-ne { right: -8px; top: -8px; width: 16px; height: 16px; cursor: nesw-resize; }
+.ws-v4-root .wf-rs.is-sw { left: -8px; bottom: -8px; width: 16px; height: 16px; cursor: nesw-resize; }
+.ws-v4-root .wf-rs.is-se { right: -8px; bottom: -8px; width: 16px; height: 16px; cursor: nwse-resize; }
+.ws-v4-root .wf-rs.is-nw::after,
+.ws-v4-root .wf-rs.is-ne::after,
+.ws-v4-root .wf-rs.is-sw::after,
+.ws-v4-root .wf-rs.is-se::after { width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 3px; }
+.ws-v4-root .wf-rs.is-n::after { display: none; }
+
+/* 悬浮提示：说明缩放 / 展开 / 菜单的可用操作 */
+.ws-v4-root .wf-node-hint {
+  position: absolute; left: 50%; top: calc(100% + 12px); transform: translateX(-50%);
+  padding: 4px 9px; border-radius: 8px; white-space: nowrap; z-index: 30;
+  background: var(--cta-bg); color: var(--cta-fg);
+  font-size: 10.5px; font-weight: 500; line-height: 1.4; letter-spacing: 0.01em;
+  box-shadow: var(--sh-float); pointer-events: none;
+  opacity: 0; transition: opacity 160ms ease 260ms;
+}
+.ws-v4-root .wf-node:hover .wf-node-hint { opacity: 1; }
+.ws-v4-root .wf-node.is-dragging .wf-node-hint,
+.ws-v4-root .wf-node.is-resizing .wf-node-hint { opacity: 0; transition-delay: 0ms; }
+
 .ws-v4-root .wf-node-head {
+  position: absolute; left: 2px; right: 2px; bottom: calc(100% + 7px);
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  padding: 9px 11px 8px; cursor: grab;
+  cursor: grab;
 }
 .ws-v4-root .wf-node.is-dragging .wf-node-head { cursor: grabbing; }
-.ws-v4-root .wf-node-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ws-v4-root .wf-node-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; position: relative; }
 .ws-v4-root .node-color-dot { width: 8px; height: 8px; border-radius: 3px; flex-shrink: 0; }
 .ws-v4-root .wf-node-name { font-size: 12.5px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-v4-root .wf-node-name.is-clickable { cursor: pointer; }
+/* 名称悬浮提示：点击展开 / 收起参数 */
+.ws-v4-root .wf-name-tip {
+  position: absolute; left: 0; bottom: calc(100% + 7px);
+  padding: 3px 8px; border-radius: 7px; white-space: nowrap; z-index: 30;
+  background: var(--cta-bg); color: var(--cta-fg);
+  font-size: 10.5px; font-weight: 500; line-height: 1.4;
+  box-shadow: var(--sh-float); pointer-events: none;
+  opacity: 0; transition: opacity 140ms ease 200ms;
+}
+.ws-v4-root .wf-node-name.is-clickable:hover ~ .wf-name-tip { opacity: 1; }
 .ws-v4-root .wf-node-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
 .ws-v4-root .node-cu { font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink-2); }
 
+/* 图像 / 视频区：占位为纯白；展开参数时下沿与参数区直角衔接 */
+/* 图像 / 视频区：占位为纯白；高度按 2:1 跟随节点宽度（节点加宽时图像区同步变高）；展开参数时下沿与参数区直角衔接 */
 .ws-v4-root .krea-viewport {
-  position: relative; margin: 0 9px 9px; height: 164px; border-radius: 12px;
-  background-color: var(--bg-well);
-  background-image:
-    radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.55) 0%, transparent 72%),
-    radial-gradient(rgba(26, 26, 24, 0.055) 1px, transparent 1px);
-  background-size: 100% 100%, 14px 14px;
+  position: relative; margin: 0; aspect-ratio: 2 / 1; border-radius: 16px;
+  background: #ffffff;
   overflow: hidden;
   display: flex; align-items: center; justify-content: center;
-  border: 1px solid var(--bd-subtle);
 }
-.ws-v4-root .krea-viewport.is-short { height: 118px; }
+.ws-v4-root .krea-viewport.is-short { aspect-ratio: auto; height: 118px; }
+.ws-v4-root .wf-node.is-expanded > .krea-viewport { border-radius: 16px 16px 0 0; }
 .ws-v4-root .krea-viewport img,
 .ws-v4-root .krea-viewport video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .ws-v4-root .krea-placeholder {
@@ -932,27 +994,15 @@
   border: 1px solid rgba(26, 26, 24, 0.08);
   color: var(--ink-1); box-shadow: var(--sh-xs);
 }
-.ws-v4-root .krea-compact-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  margin: 0 9px 9px; padding: 7px 10px; border-radius: 10px;
-  background: var(--bg-well); font-size: 11.5px; color: var(--ink-2); cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-.ws-v4-root .krea-compact-bar:hover { background: var(--bg-well-hover); color: var(--ink-1); }
-.ws-v4-root .kcb-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ws-v4-root .kcb-model { font-weight: 600; color: var(--ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
-.ws-v4-root .kcb-dot { color: var(--ink-3); }
-.ws-v4-root .kcb-spec { font-size: 11px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ws-v4-root .kcb-action {
-  display: inline-flex; align-items: center; gap: 2px;
-  font-size: 10.5px; font-weight: 600; color: var(--ink-3); flex-shrink: 0;
-  transition: color 140ms ease, transform 160ms var(--ease-out-expo);
-}
-.ws-v4-root .krea-compact-bar:hover .kcb-action { color: var(--ink-1); transform: translateY(1px); }
-
+/* 参数区：紧贴图像区下沿（直角衔接），下沿收圆角 */
 .ws-v4-root .krea-params {
-  padding: 2px 11px 12px; display: flex; flex-direction: column; gap: 10px;
+  padding: 10px 11px 12px; display: flex; flex-direction: column; gap: 10px;
+  background: var(--bg-surface); border-radius: 0 0 16px 16px;
   animation: wsExpandIn 200ms var(--ease-out-expo);
+}
+/* 规范 / 3D / 文档类节点：正文区自身即卡片 */
+.ws-v4-root .wf-node-body {
+  padding: 11px; background: var(--bg-surface); border-radius: 16px; box-sizing: border-box;
 }
 
 /* Zone A: 节点模型选择器触发条 */
@@ -969,40 +1019,119 @@
 .ws-v4-root .nmt-name { font-size: 12.5px; font-weight: 700; color: var(--ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws-v4-root .nmt-meta { font-size: 10.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws-v4-root .nmt-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.ws-v4-root .nmt-live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c-green); box-shadow: 0 0 0 2.5px var(--c-green-soft); }
+/* 接入参数二级菜单：收起一行摘要，展开后向下推开提示词区（grid-rows 0fr → 1fr 过渡） */
+.ws-v4-root .krea-inputs { border-radius: 10px; background: var(--bg-well); }
+.ws-v4-root .krea-inputs-head {
+  width: 100%; display: flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 9px; border: none; background: transparent; cursor: pointer;
+  font-size: 11px; color: var(--ink-3); text-align: left;
+}
+.ws-v4-root .krea-inputs-head strong { color: var(--ink-1); font-weight: 700; flex-shrink: 0; }
+.ws-v4-root .krea-inputs-head span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-v4-root .krea-inputs-caret { flex-shrink: 0; transition: transform 200ms var(--ease-out-expo); }
+.ws-v4-root .krea-inputs.is-open .krea-inputs-caret { transform: rotate(180deg); }
+.ws-v4-root .krea-inputs-body {
+  display: grid; grid-template-rows: 0fr;
+  transition: grid-template-rows 240ms var(--ease-out-expo);
+}
+.ws-v4-root .krea-inputs.is-open .krea-inputs-body { grid-template-rows: 1fr; }
+.ws-v4-root .krea-inputs-list { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.ws-v4-root .krea-input-row {
+  display: flex; align-items: center; gap: 8px;
+  height: 36px; padding: 0 9px 0 6px; border-top: 1px solid var(--bd-subtle);
+  font-size: 11.5px; color: var(--ink-2);
+}
+.ws-v4-root .krea-input-port { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+.ws-v4-root .krea-input-name {
+  width: 58px; flex-shrink: 0; font-weight: 600; color: var(--ink-1);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 已接入素材：圆角缩略图横向排列，超出宽度可横向滑动浏览（隐藏滚动条） */
+.ws-v4-root .krea-input-slots {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+  height: 100%; padding: 5px 6px;
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none;
+}
+.ws-v4-root .krea-input-slots::-webkit-scrollbar { display: none; }
+.ws-v4-root .krea-input-empty { font-size: 10.5px; color: var(--ink-3); opacity: 0.78; white-space: nowrap; }
+.ws-v4-root .krea-input-thumb {
+  position: relative; flex-shrink: 0;
+  width: 26px; height: 26px; border-radius: 8px;
+  background: var(--bg-surface); border: 1px solid var(--bd-subtle);
+  display: grid; place-items: center; color: var(--ink-3);
+}
+.ws-v4-root .krea-input-thumb > img,
+.ws-v4-root .krea-input-thumb > video {
+  width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 7px;
+}
+.ws-v4-root .krea-input-add {
+  flex: 0 0 auto; min-width: 64px; height: 22px; padding: 0 9px; border-radius: 7px;
+  border: 1px solid var(--bd-default); background: var(--bg-surface);
+  color: var(--ink-3); font-size: 11px; font-weight: 500; text-align: center; white-space: nowrap; cursor: pointer;
+  transition: border-color 140ms, color 140ms;
+}
+.ws-v4-root .krea-input-add:hover { border-color: var(--ink-1); color: var(--ink-1); }
+.ws-v4-root .krea-input-thumb .krea-input-clear {
+  position: absolute; top: -5px; right: -5px; z-index: 2;
+  width: 14px; height: 14px; border-radius: 50%; border: none;
+  background: rgba(26, 26, 24, 0.78); color: #fff; font-size: 11px; line-height: 1;
+  display: grid; place-items: center; cursor: pointer;
+  opacity: 0; transition: opacity 120ms ease;
+}
+.ws-v4-root .krea-input-thumb:hover .krea-input-clear { opacity: 1; }
 
-/* Zone B: 多模态输入槽位（Luma × Krea） */
-.ws-v4-root .np-section { display: flex; flex-direction: column; gap: 7px; }
-.ws-v4-root .np-section-head {
-  display: flex; align-items: center; justify-content: space-between;
-  font-size: 10.5px; font-weight: 600; color: var(--ink-3); padding: 0 1px;
+/* 接入参数素材选择浮层（一级：上传本地文件 / 从资产库导入；二级：资产库素材列表） */
+.ws-v4-root .kip-pop {
+  background: var(--bg-surface); border: 1px solid var(--bd-default); border-radius: 12px;
+  box-shadow: var(--sh-float); padding: 5px; animation: wsPopIn 140ms var(--ease-out-expo);
 }
-.ws-v4-root .slot-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
-.ws-v4-root .slot-well {
-  display: flex; align-items: center; gap: 8px; padding: 6px 8px;
-  border-radius: 10px; border: 1.5px dashed rgba(26, 26, 24, 0.15);
-  background: #fafaf8; min-width: 0; transition: border-color 140ms, background-color 140ms;
+.ws-v4-root .kip-upload {
+  width: 100%; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px;
+  border: none; border-radius: 8px; background: var(--cta-bg); color: var(--cta-fg);
+  font-size: 11.5px; font-weight: 600; cursor: pointer;
 }
-.ws-v4-root .slot-well.is-filled {
-  border-style: solid; border-color: var(--bd-default); background: var(--bg-surface);
+.ws-v4-root .kip-entry {
+  width: 100%; height: 30px; margin-top: 4px; padding: 0 8px;
+  display: flex; align-items: center; gap: 6px;
+  border: 1px solid var(--bd-subtle); border-radius: 8px; background: var(--bg-surface);
+  color: var(--ink-1); font-size: 11.5px; font-weight: 600; cursor: pointer;
+  transition: background-color 130ms, border-color 130ms;
 }
-.ws-v4-root .slot-well.is-clickable { cursor: pointer; }
-.ws-v4-root .slot-well.is-clickable:hover { border-color: var(--ink-1); background: var(--bg-well); }
-.ws-v4-root .slot-well-thumb {
-  width: 30px; height: 30px; border-radius: 7px; flex-shrink: 0; overflow: hidden;
-  background: var(--bg-well); display: grid; place-items: center; color: var(--ink-3);
+.ws-v4-root .kip-entry:hover { background: var(--bg-well); border-color: var(--bd-default); }
+.ws-v4-root .kip-entry-arrow { margin-left: auto; color: var(--ink-3); }
+.ws-v4-root .kip-head {
+  display: flex; align-items: center; gap: 6px; padding: 0 2px 6px;
+  border-bottom: 1px solid var(--bd-subtle);
 }
-.ws-v4-root .slot-well-thumb img,
-.ws-v4-root .slot-well-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
-.ws-v4-root .slot-plus { font-size: 14px; font-weight: 600; line-height: 1; opacity: 0.75; }
-.ws-v4-root .slot-well-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
-.ws-v4-root .slot-well-label { font-size: 10px; font-weight: 600; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ws-v4-root .slot-well-val { font-size: 11px; font-weight: 600; color: var(--ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ws-v4-root .slot-well:not(.is-filled) .slot-well-val { font-weight: 500; color: var(--ink-3); }
-.ws-v4-root .slot-action-tag {
-  font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 6px;
-  background: var(--cta-bg); color: var(--cta-fg); flex-shrink: 0;
+.ws-v4-root .kip-back {
+  width: 22px; height: 22px; border: none; border-radius: 6px; background: transparent;
+  color: var(--ink-2); display: grid; place-items: center; cursor: pointer;
+  transition: background-color 130ms, color 130ms;
 }
+.ws-v4-root .kip-back:hover { background: var(--bg-well); color: var(--ink-1); }
+.ws-v4-root .kip-title { font-size: 11.5px; font-weight: 700; color: var(--ink-1); }
+.ws-v4-root .kip-sub { margin-left: auto; font-size: 10.5px; color: var(--ink-3); }
+.ws-v4-root .kip-list { margin-top: 4px; max-height: 196px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.ws-v4-root .kip-asset {
+  width: 100%; min-height: 38px; padding: 4px 6px; display: flex; align-items: center; gap: 8px;
+  border: none; border-radius: 8px; background: transparent; text-align: left; cursor: pointer;
+  transition: background-color 130ms;
+}
+.ws-v4-root .kip-asset:hover:not(:disabled) { background: var(--bg-well); }
+.ws-v4-root .kip-asset:disabled { cursor: default; opacity: 0.55; }
+.ws-v4-root .kip-asset-thumb {
+  width: 30px; height: 30px; flex-shrink: 0; border-radius: 6px; overflow: hidden;
+  background: var(--bg-well); color: var(--ink-3); display: grid; place-items: center;
+}
+.ws-v4-root .kip-asset-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.ws-v4-root .kip-asset-name {
+  flex: 1; min-width: 0; font-size: 11.5px; color: var(--ink-1);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ws-v4-root .kip-asset-cat { flex-shrink: 0; font-size: 10px; color: var(--ink-3); }
+.ws-v4-root .kip-asset-busy { flex-shrink: 0; font-size: 10px; font-weight: 600; color: var(--c-mint, #4bb8a9); }
+.ws-v4-root .kip-empty { padding: 12px 8px; font-size: 11px; color: var(--ink-3); text-align: center; }
 
 .ws-v4-root .pika-seg-bar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 10px; background: var(--bg-well); }
 .ws-v4-root .pika-seg-bar.is-wrap { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; }
@@ -1018,11 +1147,11 @@
 
 /* Zone C: 提示词 / 台本输入框 */
 .ws-v4-root .krea-prompt-box {
-  background: var(--bg-well); border: 1px solid transparent; border-radius: 11px;
-  padding: 7px 10px 8px; display: flex; flex-direction: column; gap: 5px;
-  transition: border-color 140ms, background-color 140ms;
+  background: #ffffff; border: 1px solid var(--bd-default); border-radius: 16px;
+  padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 6px;
+  transition: border-color 140ms, box-shadow 140ms;
 }
-.ws-v4-root .krea-prompt-box:focus-within { border-color: var(--bd-strong); background: #fafaf8; }
+.ws-v4-root .krea-prompt-box:focus-within { border-color: var(--bd-strong); box-shadow: var(--sh-xs); }
 .ws-v4-root .krea-prompt-head {
   display: flex; align-items: center; justify-content: space-between;
   font-size: 10.5px; font-weight: 600; color: var(--ink-3);
@@ -1067,23 +1196,6 @@
 .ws-v4-root .np-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: end; }
 .ws-v4-root .np-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-items: end; }
 
-/* 画幅比例可视化选择（按真实比例绘制取景框，独占一行） */
-.ws-v4-root .np-ratio-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.ws-v4-root .np-ratio-cell {
-  height: 50px; padding: 0; border-radius: 9px; cursor: pointer;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
-  background: var(--bg-well); border: 1px solid transparent;
-  transition: background-color 140ms, border-color 140ms;
-}
-.ws-v4-root .np-ratio-cell:hover { background: var(--bg-well-hover); }
-.ws-v4-root .np-ratio-cell.is-on { background: var(--bg-surface); border-color: var(--bd-strong); }
-.ws-v4-root .np-ratio-shape {
-  display: block; border: 1.5px solid var(--ink-3); border-radius: 3px; background: transparent;
-  transition: border-color 140ms;
-}
-.ws-v4-root .np-ratio-cell.is-on .np-ratio-shape { border-color: var(--c-mint); }
-.ws-v4-root .np-ratio-text { font-size: 10px; font-weight: 700; color: var(--ink-3); line-height: 1; }
-.ws-v4-root .np-ratio-cell.is-on .np-ratio-text { color: var(--ink-1); }
 .ws-v4-root .np-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ws-v4-root .np-label { font-size: 10.5px; font-weight: 600; color: var(--ink-3); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws-v4-root .np-select-wrap {
@@ -1156,36 +1268,139 @@
   background: var(--cta-bg); border: 2px solid var(--bg-surface); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 }
 
-/* Zone E: 高级设置抽屉 */
-.ws-v4-root .krea-settings-acc { border-radius: 10px; background: var(--bg-well); overflow: hidden; }
-.ws-v4-root .krea-settings-head {
-  width: 100%; display: flex; align-items: center; justify-content: space-between;
-  padding: 7px 10px; font-size: 11px; color: var(--ink-2); border: none; background: transparent; cursor: pointer;
+/* 图像 / 视频生成：一级只留一个参数摘要按钮，完整参数进二级浮层 */
+.ws-v4-root .msp-trigger {
+  display: inline-flex; align-items: center; gap: 3px; height: 26px; padding: 0 6px;
+  min-width: 0; max-width: 100%; box-sizing: border-box;
+  border: none; border-radius: 8px; background: transparent; cursor: pointer;
+  font-size: 12px; font-weight: 500; color: var(--ink-1); white-space: nowrap;
+  transition: background-color 140ms;
 }
-.ws-v4-root .krea-settings-head strong { color: var(--ink-1); margin-right: 6px; }
-.ws-v4-root .krea-settings-body { padding: 8px 10px 9px; display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--bd-subtle); }
-.ws-v4-root .np-adv-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.ws-v4-root .np-seed-wrap {
-  display: inline-flex; align-items: center; height: 26px; border-radius: 7px;
-  background: var(--bg-surface); border: 1px solid var(--bd-default); overflow: hidden;
-  transition: border-color 140ms;
+.ws-v4-root .msp-trigger > span {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.ws-v4-root .np-seed-wrap:focus-within { border-color: var(--ink-1); }
+.ws-v4-root .msp-trigger .msp-caret { flex-shrink: 0; }
+.ws-v4-root .msp-trigger:hover,
+.ws-v4-root .msp-trigger.is-open { background: var(--bg-well); }
+.ws-v4-root .msp-caret { color: var(--ink-3); transition: transform 180ms var(--ease-out-expo); }
+.ws-v4-root .msp-trigger.is-open .msp-caret { transform: rotate(180deg); }
+
+.ws-v4-root .msp-pop {
+  width: 296px; box-sizing: border-box; padding: 14px 14px 12px;
+  background: var(--bg-surface); border: 1px solid var(--bd-subtle); border-radius: 18px;
+  box-shadow: 0 18px 44px rgba(26, 26, 24, 0.14), 0 2px 8px rgba(26, 26, 24, 0.05);
+  display: flex; flex-direction: column; gap: 14px;
+  animation: wsPopIn 150ms var(--ease-out-expo);
+}
+.ws-v4-root .msp-title { font-size: 13.5px; font-weight: 700; color: var(--ink-1); }
+.ws-v4-root .msp-sec { display: flex; flex-direction: column; gap: 8px; }
+.ws-v4-root .msp-sec.is-row { flex-direction: row; align-items: center; justify-content: space-between; }
+.ws-v4-root .msp-label {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 12px; font-weight: 600; color: var(--ink-1);
+}
+.ws-v4-root .msp-info { color: var(--ink-3); }
+.ws-v4-root .msp-val { font-size: 12px; font-weight: 500; color: var(--ink-3); }
+
+/* 宽高比：按真实比例画取景框，选中加粗描边 */
+.ws-v4-root .msp-ratio-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.ws-v4-root .msp-ratio-card {
+  height: 58px; padding: 0; border-radius: 10px; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  border: 1px solid var(--bd-default); background: var(--bg-surface);
+  transition: border-color 140ms, box-shadow 140ms;
+}
+.ws-v4-root .msp-ratio-card:hover { border-color: var(--bd-strong); }
+.ws-v4-root .msp-ratio-card.is-on { border-color: var(--ink-1); border-width: 1.5px; }
+.ws-v4-root .msp-ratio-glyph {
+  display: block; border: 1.5px solid var(--ink-2); border-radius: 4px;
+}
+.ws-v4-root .msp-ratio-card.is-on .msp-ratio-glyph { border-color: var(--ink-1); }
+.ws-v4-root .msp-ratio-auto, .ws-v4-root .msp-ratio-text {
+  font-size: 11px; font-weight: 600; color: var(--ink-2); line-height: 1;
+}
+.ws-v4-root .msp-ratio-card.is-on .msp-ratio-auto,
+.ws-v4-root .msp-ratio-card.is-on .msp-ratio-text { color: var(--ink-1); }
+.ws-v4-root .msp-ratio-auto { font-size: 11.5px; }
+
+/* 时长滑杆 */
+.ws-v4-root .msp-range {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 18px; margin: 0;
+  background: transparent; cursor: pointer;
+}
+.ws-v4-root .msp-range::-webkit-slider-runnable-track {
+  height: 3px; border-radius: 99px; background: var(--bd-default);
+}
+.ws-v4-root .msp-range::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; margin-top: -4.5px;
+  background: var(--cta-bg); border: 2px solid var(--bg-surface); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+/* 分辨率胶囊 */
+.ws-v4-root .msp-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.ws-v4-root .msp-pill {
+  height: 28px; padding: 0 14px; border-radius: 99px; cursor: pointer;
+  border: 1px solid var(--bd-default); background: var(--bg-surface);
+  font-size: 12px; font-weight: 500; color: var(--ink-2);
+  transition: border-color 140ms, color 140ms;
+}
+.ws-v4-root .msp-pill:hover { border-color: var(--bd-strong); color: var(--ink-1); }
+.ws-v4-root .msp-pill.is-on { border-color: var(--ink-1); color: var(--ink-1); font-weight: 600; }
+
+/* 提示词区底部参数行：无边框文字控件（值 + 箭头），一行放下；下拉标签收进 title 提示 */
+.ws-v4-root .krea-prompt-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.ws-v4-root .krea-prompt-foot .np-section,
+.ws-v4-root .krea-prompt-foot .np-grid-2,
+.ws-v4-root .krea-prompt-foot .np-grid-3 { display: contents; }
+.ws-v4-root .krea-prompt-foot .np-field {
+  flex: 0 0 auto; min-width: 0; max-width: 100%; box-sizing: border-box;
+  flex-direction: row; align-items: center; gap: 3px;
+  height: 26px; padding: 0 4px; border-radius: 8px;
+  background: transparent; border: none;
+  transition: background-color 140ms;
+}
+.ws-v4-root .krea-prompt-foot .np-field:hover { background: var(--bg-well); }
+.ws-v4-root .krea-prompt-foot .np-label { font-size: 11.5px; font-weight: 500; color: var(--ink-3); }
+.ws-v4-root .krea-prompt-foot .np-field.is-chip .np-label { display: none; }
+.ws-v4-root .krea-prompt-foot .np-select-wrap,
+.ws-v4-root .krea-prompt-foot .np-select-btn {
+  height: 26px; width: auto; padding: 0 16px 0 2px; border: none; background: transparent; border-radius: 8px;
+}
+.ws-v4-root .krea-prompt-foot .np-select-btn:hover,
+.ws-v4-root .krea-prompt-foot .np-select-btn.is-open { background: transparent; border: none; }
+.ws-v4-root .krea-prompt-foot .np-select-value { font-size: 12px; font-weight: 500; color: var(--ink-1); }
+.ws-v4-root .krea-prompt-foot .np-select-caret { right: 1px; }
+.ws-v4-root .krea-prompt-foot .np-toggle-cell { height: 26px; padding: 0; background: transparent; gap: 4px; }
+.ws-v4-root .krea-prompt-foot .np-toggle-cell .pika-toggle { display: none; }
+.ws-v4-root .krea-prompt-foot .np-toggle-state { font-size: 12px; font-weight: 500; }
+.ws-v4-root .krea-prompt-foot .np-info-cell { height: 26px; padding: 0; background: transparent; }
+.ws-v4-root .krea-prompt-foot .np-slider-head { gap: 6px; }
+.ws-v4-root .krea-prompt-foot .np-slider-val { font-size: 12px; font-weight: 500; color: var(--ink-1); }
+.ws-v4-root .krea-prompt-foot .np-range { width: 64px; height: 26px; padding: 0; background: transparent; }
+/* 分段器：灰底胶囊轨道，选中项白底 */
+.ws-v4-root .krea-prompt-foot .pika-seg-bar {
+  flex: 1 1 100%; height: 30px; padding: 3px; border-radius: 99px; box-sizing: border-box; background: #f0f0ee;
+}
+.ws-v4-root .krea-prompt-foot .pika-seg-btn { border-radius: 99px; padding: 0 8px; font-size: 11.5px; }
+/* 模型选择：图标 + 名称 + 箭头；用固定 flex-basis 参与换行计算（否则长名字会先把行撑满再换行），名称过长省略 */
+.ws-v4-root .krea-prompt-foot .node-model-trigger {
+  flex: 0 1 150px; min-width: 0; max-width: 150px; box-sizing: border-box;
+  width: auto; justify-content: flex-start; overflow: hidden;
+  height: 26px; padding: 0 4px; border-radius: 8px; border: none; background: transparent;
+}
+.ws-v4-root .krea-prompt-foot .node-model-trigger:hover,
+.ws-v4-root .krea-prompt-foot .node-model-trigger.is-open {
+  background: var(--bg-well); border-color: transparent; box-shadow: none;
+}
+.ws-v4-root .krea-prompt-foot .node-model-trigger .nmt-meta { display: none; }
+.ws-v4-root .krea-prompt-foot .node-model-trigger .nmt-left { gap: 6px; overflow: hidden; }
+.ws-v4-root .krea-prompt-foot .node-model-trigger .nmt-text { flex: 1; min-width: 0; overflow: hidden; }
+.ws-v4-root .krea-prompt-foot .node-model-trigger .nmt-name {
+  display: block; font-size: 12px; font-weight: 500; max-width: 100%;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
 .ws-v4-root button:focus-visible { outline: 2px solid var(--ink-1); outline-offset: 2px; }
-.ws-v4-root .np-seed-wrap input {
-  width: 78px; border: none; outline: none; background: transparent; padding: 0 7px;
-  font-size: 11px; font-family: var(--font-mono); color: var(--ink-1);
-}
-.ws-v4-root .np-seed-dice {
-  width: 24px; height: 100%; border: none; border-left: 1px solid var(--bd-subtle);
-  background: transparent; color: var(--ink-2); display: grid; place-items: center; cursor: pointer;
-}
-.ws-v4-root .np-seed-dice:hover { background: var(--bg-well); color: var(--ink-1); }
-.ws-v4-root .np-spec-pill {
-  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 99px;
-  font-size: 10.5px; font-weight: 600; background: var(--bg-surface); color: var(--ink-3);
-}
-.ws-v4-root .np-spec-pill.is-on { background: var(--c-mint-soft); color: #27877b; }
 
 .ws-v4-root .pika-toggle {
   position: relative; width: 38px; height: 22px; border-radius: 99px; flex-shrink: 0; border: none;
@@ -1201,18 +1416,37 @@
 .ws-v4-root .pika-toggle.is-sm::after { top: 2px; left: 2px; width: 14px; height: 14px; }
 .ws-v4-root .pika-toggle.is-sm.is-on::after { transform: translateX(14px); }
 
-.ws-v4-root .krea-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; border-top: 1px solid var(--bd-subtle); }
-.ws-v4-root .krea-foot-hint { font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 运行按钮：悬浮在卡片及周围时出现在卡片外侧垂直中部；右侧越界则翻到左侧（避开输入端口） */
+.ws-v4-root .wf-run-fab {
+  position: absolute; top: 50%; z-index: 4;
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px;
+  border-radius: 99px; border: 1px solid var(--bd-default); background: var(--bg-surface);
+  color: var(--ink-1); font-size: 11.5px; font-weight: 600; white-space: nowrap; cursor: pointer;
+  box-shadow: var(--sh-sm);
+  opacity: 0; pointer-events: none; transform: translateY(-50%) scale(0.96);
+  transition: opacity 160ms ease, transform 200ms var(--ease-out-expo), background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.ws-v4-root .wf-run-fab.is-right { left: calc(100% + 38px); }
+.ws-v4-root .wf-run-fab.is-left { right: calc(100% + 12px); top: calc(50% + 30px); }
+.ws-v4-root .wf-node:hover .wf-run-fab,
+.ws-v4-root .wf-run-fab.is-near { opacity: 1; pointer-events: auto; transform: translateY(-50%) scale(1); }
+.ws-v4-root .wf-run-fab.is-near:hover,
+.ws-v4-root .wf-node:hover .wf-run-fab:hover { background: var(--cta-bg); color: var(--cta-fg); border-color: var(--cta-bg); }
+.ws-v4-root .wf-run-fab:disabled { opacity: 0.5; cursor: default; }
 
 .ws-v4-root .port-in,
 .ws-v4-root .port-out {
-  position: absolute; top: 96px; width: 12px; height: 12px; border-radius: 50%;
+  position: absolute; top: calc(50% - 6px); width: 12px; height: 12px; border-radius: 50%;
   border: 2.5px solid var(--bg-surface); box-shadow: 0 0 0 1.5px rgba(26, 26, 24, 0.18);
   cursor: crosshair; z-index: 4;
   transition: transform 160ms var(--ease-out-expo), box-shadow 160ms ease;
 }
 .ws-v4-root .port-in { left: -6px; }
 .ws-v4-root .port-out { right: -6px; }
+/* 输入端外扩一圈透明热区：更容易按住把连线拖出来扯断 */
+.ws-v4-root .port-in::before {
+  content: ''; position: absolute; inset: -7px; border-radius: 50%;
+}
 .ws-v4-root .port-in:hover,
 .ws-v4-root .port-out:hover {
   transform: scale(1.36);
@@ -1224,7 +1458,7 @@
 }
 
 .ws-v4-root .add-downstream-btn {
-  position: absolute; right: -30px; top: 91px; width: 22px; height: 22px; border-radius: 50%;
+  position: absolute; right: -30px; top: calc(50% - 11px); width: 22px; height: 22px; border-radius: 50%;
   background: var(--bg-surface); border: 1px solid var(--bd-strong);
   color: var(--ink-1); display: grid; place-items: center; box-shadow: var(--sh-xs);
   opacity: 0; transform: translateX(-4px) scale(0.9); cursor: pointer;
@@ -1288,13 +1522,18 @@
 }
 .ws-v4-root .wf-sel-cnt { font-size: 12px; font-weight: 700; color: var(--ink-1); padding-right: 4px; }
 
-/* 底部悬浮工作坞 */
+/* 底部悬浮工作坞：平移 / 缩放过画布后才出现，选中节点期间隐藏（不遮挡节点参数区） */
 .ws-v4-root .wf-bottom-hud {
   position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 35;
   display: flex; align-items: center; gap: 3px; padding: 5px 6px; border-radius: 99px;
   background: rgba(255, 255, 255, 0.93); backdrop-filter: blur(14px);
   border: 1px solid var(--bd-default);
   box-shadow: 0 10px 28px rgba(26, 26, 24, 0.095), 0 2px 6px rgba(26, 26, 24, 0.04);
+  transition: opacity 180ms var(--ease-out-expo), transform 180ms var(--ease-out-expo);
+}
+.ws-v4-root .wf-bottom-hud.is-away {
+  opacity: 0; pointer-events: none;
+  transform: translate(-50%, 8px);
 }
 .ws-v4-root .hud-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
@@ -2279,8 +2518,8 @@
   to { opacity: 1; transform: scale(1); }
 }
 @keyframes wsExpandIn {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes wsCenterReveal {
   from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); }

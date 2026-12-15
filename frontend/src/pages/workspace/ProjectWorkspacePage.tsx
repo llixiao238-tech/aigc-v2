@@ -124,12 +124,12 @@ export default function ProjectWorkspacePage() {
               }}
             >
               <div className="chat-fab-face">
-                <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
+                <svg width="17" height="17" viewBox="0 0 32 32" aria-hidden="true">
                   <circle cx="16" cy="16" r="14" fill="#4bb8a9" />
                   <rect x="13" y="10" width="2.8" height="7" rx="1.4" fill="#fff" transform="rotate(-14 14 13)" />
                   <rect x="19" y="9" width="2.8" height="7" rx="1.4" fill="#fff" transform="rotate(-14 20 12)" />
                 </svg>
-                <span style={{ fontSize: 12.5, fontWeight: 700 }}>创作助手</span>
+                <span style={{ fontSize: 12, fontWeight: 700 }}>创作助手</span>
                 {pendingChatCount > 0 && <span className="fab-badge">{pendingChatCount}</span>}
               </div>
 

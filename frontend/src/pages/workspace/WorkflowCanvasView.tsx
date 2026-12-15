@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -9,10 +9,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  CopyPlus,
   Download,
   ExternalLink,
   Filter,
-  Heart,
   ListChecks,
   MessageSquarePlus,
   Minus,
@@ -40,6 +40,7 @@ import {
 } from './modelCatalog'
 import { getFixedViewport, toFixedCoord } from './menuPosition'
 import ModelSpecCard from './ModelSpecCard'
+import { isMediaGenTool, mediaAspect, mediaNodeWidth } from './mediaRatios'
 import WorkflowToolNodeBody from './WorkflowToolNodeBody'
 import {
   getNodeModality,
@@ -77,19 +78,44 @@ interface NodeCtxMenuState {
 
 const CAM_MIN_SCALE = 0.3
 const CAM_MAX_SCALE = 1.6
+/** 镜头缓动时长（毫秒），与 workspace-v4.css 的 .wf-canvas-world.is-gliding 保持一致 */
+const CAM_GLIDE_MS = 380
 const clampScale = (s: number) => Math.min(CAM_MAX_SCALE, Math.max(CAM_MIN_SCALE, s))
 const GRID_STEP = 22
 
+/** 节点八向缩放手柄与最小尺寸 */
+type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
+const RESIZE_DIRS: ResizeDir[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
+const NODE_MIN_W = 200
+const NODE_MIN_H = 132
+/** 工具节点的设计宽度与最小宽度（与 workspace-v4.css 的 .wf-node.is-tool 一致）：
+ *  提示词区底部的参数行需要这个宽度才能一行放下，不被过度压缩 */
+const TOOL_W = 420
+const TOOL_MIN_W = 360
+/** 展开参数面板时的最小尺寸基准：工具节点最小宽度、视口最小高度（参数行已收进二级浮层，不再需要设计宽度） */
+const EXPANDED_MIN_W = TOOL_MIN_W
+const VIEWPORT_MIN_H = 96
+
 /** 节点未挂载到 DOM 时的估算尺寸 */
 const nodeFallbackSize = (n: WorkflowNode) => ({
-  w: n.type === 'tool' ? 328 : 256,
-  h: n.type === 'tool' ? 262 : n.type === 'source' ? 172 : 150,
+  w: n.type === 'tool' ? TOOL_W : 256,
+  h: n.type === 'tool' ? 400 : n.type === 'source' ? 172 : 150,
 })
 
 const measureNode = (n: WorkflowNode) => {
   const el = document.getElementById(`wfnode_${n.id}`)
   const fb = nodeFallbackSize(n)
   return { w: el?.offsetWidth || fb.w, h: el?.offsetHeight || fb.h }
+}
+
+/**
+ * 展开参数面板时的最小尺寸：宽度取工具节点设计宽度，高度 = 视口高度 + 参数面板完整内容高。
+ * 视口高度沿用展开前的值（图像区不被挤压），多出来的高度全部让给参数区。
+ */
+const expandedMinSize = (nodeId: string, viewportH: number) => {
+  const params = document.getElementById(`wfnode_${nodeId}`)?.querySelector('.krea-params') as HTMLElement | null
+  if (!params) return null
+  return { w: EXPANDED_MIN_W, h: Math.max(VIEWPORT_MIN_H, viewportH) + params.scrollHeight }
 }
 
 /**
@@ -141,14 +167,14 @@ export default function WorkflowCanvasView() {
     appendToolNode,
     updateWfNodeParams,
     pickRefForToolNode,
-    toggleWfNodeSettings,
-    toggleWfNodeLiked,
     moveWfNodes,
+    resizeWfNode,
     connectWfEdge,
     deleteWfEdge,
     duplicateWfNode,
     deleteWfNodes,
     copySelectedWfNodes,
+    copyWfNode,
     pasteWfNodes,
     groupSelectedWfNodes,
     renameWfGroup,
@@ -173,14 +199,30 @@ export default function WorkflowCanvasView() {
   }
   const [panning, setPanning] = useState(false)
   const [nodeDragging, setNodeDragging] = useState(false)
+  const [resizingNodeId, setResizingNodeId] = useState<string | null>(null)
   const [glide, setGlide] = useState(false)
+  /** 底部工具坞是否已「激活」：平移或缩放过画布后才出现；选中节点期间不显示，避免遮挡参数区 */
+  const [hudArmed, setHudArmed] = useState(false)
+  /** 多选模式：点击节点即增删选择（不必按 Shift），Esc 退出 */
+  const [multiSelectMode, setMultiSelectMode] = useState(false)
+  /** 光标所在的画布坐标，Ctrl+V 粘贴到光标处用 */
+  const mouseWorldRef = useRef<{ x: number; y: number } | null>(null)
   const glideTimerRef = useRef<number | undefined>(undefined)
+  const glideRafRef = useRef<number | undefined>(undefined)
   const [viewport, setViewport] = useState({ w: 1200, h: 720 })
   const initialMountRef = useRef(true)
+  const prevExpandedRef = useRef<string[]>(expandedWfNodeIds)
+  /** 展开节点的视口（图像区）渲染高度，收起时据此写回节点高度，保证图像区高度不变 */
+  const viewportHRef = useRef<Record<string, number>>({})
+  /** 名称按下位置：区分「点击名称展开 / 收起」与「按住名称拖动节点」 */
+  const nameDownRef = useRef<{ x: number; y: number } | null>(null)
+  const nameClickTimerRef = useRef<number | undefined>(undefined)
   const [spacePan, setSpacePan] = useState(false)
   // 连线草稿：状态只保存「从哪个节点拉出」，几何走 ref + 直接写 SVG 属性，避免每次 mousemove 重渲染整块画布
   const [draftWireFromId, setDraftWireFromId] = useState<string | null>(null)
   const draftWireGeoRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
+  /** 正在被拖出（扯断）的连线 id：拖拽期间隐藏原连线，松手未落到节点上即删除 */
+  const [detachingEdgeId, setDetachingEdgeId] = useState<string | null>(null)
   const draftPathRef = useRef<SVGPathElement | null>(null)
   const draftTipRef = useRef<SVGCircleElement | null>(null)
   const draftTipRingRef = useRef<SVGCircleElement | null>(null)
@@ -188,6 +230,16 @@ export default function WorkflowCanvasView() {
   const [pulseNodeId, setPulseNodeId] = useState<string | null>(null)
   const [draggingPickMat, setDraggingPickMat] = useState<WorkspaceNode | null>(null)
   const [measureTick, setMeasureTick] = useState(0)
+  /** 鼠标悬浮在卡片及周围一圈的工具节点（运行按钮据此在卡片外侧出现） */
+  const [nearRunId, setNearRunId] = useState<string | null>(null)
+
+  /** 节点实测尺寸（运行按钮越界判断、悬浮范围判断用） */
+  const nodeSizeMap = useMemo(() => {
+    const m = new Map<string, { w: number; h: number }>()
+    wfNodes.forEach((n) => m.set(n.id, measureNode(n)))
+    return m
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wfNodes, measureTick])
 
   // 左侧抽屉搜索与筛选
   const [asideSearch, setAsideSearch] = useState('')
@@ -244,6 +296,57 @@ export default function WorkflowCanvasView() {
     return () => window.cancelAnimationFrame(raf)
   }, [wfNodes, wfEdges, wfGroups, expandedWfNodeIds, collapsedGroups, topMode])
 
+  // 节点内容自身变高变矮（展开参数 / 接入参数、素材加载）后刷新连线端点与分组框：
+  // 工具节点的高度是内容驱动的，不经过 wfNodes 更新
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => setMeasureTick((t) => t + 1))
+    wfNodes.forEach((n) => {
+      const el = document.getElementById(`wfnode_${n.id}`)
+      if (el) ro.observe(el)
+    })
+    return () => ro.disconnect()
+  }, [wfNodes])
+
+  // 每次渲染后记录展开节点的视口高度（收起发生在下一次渲染，需提前留档）
+  useLayoutEffect(() => {
+    for (const id of expandedWfNodeIds) {
+      const vp = document.getElementById(`wfnode_${id}`)?.querySelector('.krea-viewport') as HTMLElement | null
+      if (vp) viewportHRef.current[id] = vp.offsetHeight
+    }
+  })
+
+  // 展开参数面板时节点自动变高、视口高度不变；收起时节点高度写回为视口高度，图像区不被拉高
+  useEffect(() => {
+    const prev = prevExpandedRef.current
+    prevExpandedRef.current = expandedWfNodeIds
+    const raf = window.requestAnimationFrame(() => {
+      const st = useWorkflowStore.getState()
+      // 新展开：收起态下视口占满节点，展开后视口高度不变，节点补上参数面板完整高度
+      for (const id of expandedWfNodeIds) {
+        if (prev.includes(id)) continue
+        const node = st.wfNodes.find((n) => n.id === id)
+        if (!node || (node.w == null && node.h == null)) continue
+        const min = expandedMinSize(id, node.h ?? 0)
+        if (!min) continue
+        const patch: { w?: number; h?: number } = {}
+        if (node.w != null && node.w < min.w) patch.w = min.w
+        if (node.h != null && node.h < min.h) patch.h = min.h
+        if (patch.w != null || patch.h != null) st.resizeWfNode(id, patch)
+      }
+      // 新收起：节点高度 = 视口高度（参数区占位被回收，图像区高度保持不变）
+      for (const id of prev) {
+        if (expandedWfNodeIds.includes(id)) continue
+        const node = st.wfNodes.find((n) => n.id === id)
+        const vh = viewportHRef.current[id]
+        delete viewportHRef.current[id]
+        if (!node || node.h == null || vh == null) continue
+        if (node.h !== vh) st.resizeWfNode(id, { h: vh })
+      }
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [expandedWfNodeIds])
+
   // 视口尺寸（小地图取景框、适应画布计算）
   useEffect(() => {
     const el = layerRef.current
@@ -262,15 +365,23 @@ export default function WorkflowCanvasView() {
   }, [])
 
   /** 带缓动的镜头移动（聚焦、适应画布、小地图跳转、按钮缩放） */
+  /** 带缓动的镜头移动（聚焦、适应画布、小地图跳转、按钮缩放） */
   const glideCam = (cam: { x: number; y: number; scale: number }) => {
     window.clearTimeout(glideTimerRef.current)
+    window.cancelAnimationFrame(glideRafRef.current ?? 0)
     setGlide(true)
-    setWfCam(cam)
-    glideTimerRef.current = window.setTimeout(() => setGlide(false), 480)
+    // 过渡属性先落地一帧再改相机：同一帧内同时加过渡和改值，浏览器可能直接跳到终点
+    glideRafRef.current = window.requestAnimationFrame(() => {
+      glideRafRef.current = undefined
+      setWfCam(cam)
+      glideTimerRef.current = window.setTimeout(() => setGlide(false), CAM_GLIDE_MS + 60)
+    })
   }
 
   const stopGlide = () => {
     window.clearTimeout(glideTimerRef.current)
+    window.cancelAnimationFrame(glideRafRef.current ?? 0)
+    glideRafRef.current = undefined
     setGlide(false)
   }
 
@@ -281,6 +392,8 @@ export default function WorkflowCanvasView() {
     const cam = useWorkflowStore.getState().wfCam
     const s = Number(clampScale(nextScale).toFixed(3))
     if (s === cam.scale) return
+    // 缩放过画布 → 激活底部工具坞
+    setHudArmed(true)
     const anchor = clientX != null && clientY != null ? layerPoint(clientX, clientY) : null
     const px = anchor ? anchor.x : layer.clientWidth / 2
     const py = anchor ? anchor.y : layer.clientHeight / 2
@@ -289,6 +402,46 @@ export default function WorkflowCanvasView() {
     const next = { scale: s, x: Math.round(px - wx * s), y: Math.round(py - wy * s) }
     if (smooth) glideCam(next)
     else setWfCam(next)
+  }
+
+  /** 以整张节点卡片（图像区 + 参数区，含上侧外置标题）为参考单位取景：完整可见并居中 */
+  const focusNodeView = (id: string) => {
+    const layer = layerRef.current
+    const st = useWorkflowStore.getState()
+    const node = st.wfNodes.find((n) => n.id === id)
+    if (!layer || !node) return
+    const el = document.getElementById(`wfnode_${id}`)
+    const fb = nodeFallbackSize(node)
+    const w = el?.offsetWidth || fb.w
+    // 节点高度按实际渲染量取：参数区完整铺开（不滚动），自定义高度只是下限
+    const h = Math.max(el?.offsetHeight || 0, fb.h)
+    const titleH = 24 // 标题在节点外部上侧，取景框要把标题一起算进去
+    const bw = Math.max(1, w)
+    const bh = Math.max(1, h + titleH)
+    const vw = layer.clientWidth || 1200
+    const vh = layer.clientHeight || 720
+    // 画布层顶部紧贴页头，底部被工具条占去约 58px，其余空间尽量给卡片
+    const leftInset = st.asideOpen ? 312 : 16
+    const topInset = 12
+    const availW = Math.max(240, vw - leftInset - 16)
+    const availH = Math.max(200, vh - topInset - 58)
+    // 可视区域 96% 给卡片：既完整呈现，又占满画面主体
+    const scale = Number(clampScale(Math.min((availW * 0.96) / bw, (availH * 0.96) / bh)).toFixed(3))
+    glideCam({
+      scale,
+      x: Math.round(leftInset + (availW - bw * scale) / 2 - node.x * scale),
+      y: Math.round(topInset + (availH - bh * scale) / 2 - (node.y - titleH) * scale),
+    })
+  }
+
+  /** 双击工具节点：展开参数面板（已展开则保持）并把视图聚焦到整张卡片 */
+  const expandAndFocus = (id: string) => {
+    if (!useWorkflowStore.getState().expandedWfNodeIds.includes(id)) toggleExpandedWfNode(id)
+    setSelectedWfNodeIds([id])
+    // 等参数面板渲染、节点长到最终高度后再按整卡尺寸取景
+    window.requestAnimationFrame(() =>
+      window.requestAnimationFrame(() => focusNodeView(id)),
+    )
   }
 
   // 聚焦并高亮目标节点
@@ -327,6 +480,10 @@ export default function WorkflowCanvasView() {
       const target = e.target as HTMLElement | null
       if (target && target.closest('input, textarea, select, [contenteditable]')) return
       if (e.key === 'Escape') {
+        if (multiSelectMode) {
+          setMultiSelectMode(false)
+          return
+        }
         if (addMenu || nodeMenu || filterOpen || spatialPaintNodeId) {
           setAddMenu(null)
           setNodeMenu(null)
@@ -375,7 +532,16 @@ export default function WorkflowCanvasView() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selectedWfNodeIds.length) {
         copySelectedWfNodes()
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
-        pasteWfNodes()
+        // 粘贴到光标处；还没移动过鼠标时退回画布中心
+        const layer = layerRef.current
+        const cam = useWorkflowStore.getState().wfCam
+        const at =
+          mouseWorldRef.current ||
+          ({
+            x: ((layer?.clientWidth || viewport.w) / 2 - cam.x) / cam.scale,
+            y: ((layer?.clientHeight || viewport.h) / 2 - cam.y) / cam.scale,
+          } as { x: number; y: number })
+        pasteWfNodes(at)
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedWfNodeIds.length) {
         e.preventDefault()
         deleteWfNodes(selectedWfNodeIds)
@@ -393,7 +559,7 @@ export default function WorkflowCanvasView() {
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
     }
-  }, [topMode, selectedWfNodeIds, addMenu, nodeMenu, filterOpen, spatialPaintNodeId])
+  }, [topMode, selectedWfNodeIds, addMenu, nodeMenu, filterOpen, spatialPaintNodeId, multiSelectMode])
 
   // 拖拽状态机（pan / nodes / wire / marquee）
   const dragRef = useRef<
@@ -401,7 +567,23 @@ export default function WorkflowCanvasView() {
     | { kind: 'pan'; sx: number; sy: number; ox: number; oy: number; moved: boolean }
     | { kind: 'nodes'; sx: number; sy: number; origins: Array<{ id: string; ox: number; oy: number }>; moved: boolean }
     | { kind: 'wire'; fromId: string; x1: number; y1: number }
+    /** 从下游输入端拖出已有连线：toId 为原终点，落到别处松手即断开 */
+    | { kind: 'detach'; fromId: string; toId: string; edgeId: string; x1: number; y1: number; sx: number; sy: number }
     | { kind: 'marquee'; sx: number; sy: number }
+    | {
+        kind: 'resize'
+        id: string
+        dir: ResizeDir
+        sx: number
+        sy: number
+        ow: number
+        oh: number
+        /** 拖拽开始时视口（图像区）的渲染高度，展开态下作为不可压缩的下限 */
+        vh: number
+        ox: number
+        oy: number
+        moved: boolean
+      }
   >(null)
 
   /** 直接改写草稿连线 SVG 属性（不经过 React），保证指针与线头同帧跟手 */
@@ -418,6 +600,14 @@ export default function WorkflowCanvasView() {
     }
   }
 
+  /** 收尾草稿连线：清除几何、草稿节点与被扯断连线的标记 */
+  const endDraftWire = () => {
+    draftWireGeoRef.current = null
+    setDraftWireFromId(null)
+    setDetachingEdgeId(null)
+    dragRef.current = null
+  }
+
   // 拖动期间若有其他状态引发重渲染，重绘一次草稿线，防止被 React 回写成旧几何
   useEffect(() => {
     if (draftWireFromId) paintDraftWire()
@@ -432,6 +622,8 @@ export default function WorkflowCanvasView() {
       if (d.kind === 'pan') {
         if (!d.moved && (Math.abs(e.clientX - d.sx) > 3 || Math.abs(e.clientY - d.sy) > 3)) {
           d.moved = true
+          // 拖动过画布背景 → 激活底部工具坞
+          setHudArmed(true)
         }
         setWfCam({ ...useWorkflowStore.getState().wfCam, x: d.ox + (e.clientX - d.sx) / lp.k, y: d.oy + (e.clientY - d.sy) / lp.k })
       } else if (d.kind === 'nodes') {
@@ -448,7 +640,7 @@ export default function WorkflowCanvasView() {
           d.origins.map((o) => ({ id: o.id, x: o.ox + dx, y: o.oy + dy })),
           firstMove,
         )
-      } else if (d.kind === 'wire' && layerRef.current) {
+      } else if ((d.kind === 'wire' || d.kind === 'detach') && layerRef.current) {
         const cam = useWorkflowStore.getState().wfCam
         const x2 = (lp.x - cam.x) / cam.scale
         const y2 = (lp.y - cam.y) / cam.scale
@@ -461,6 +653,71 @@ export default function WorkflowCanvasView() {
           w: toFixedCoord(Math.abs(e.clientX - d.sx)),
           h: toFixedCoord(Math.abs(e.clientY - d.sy)),
         })
+      } else if (d.kind === 'resize') {
+        const cam = useWorkflowStore.getState().wfCam
+        const dx = (e.clientX - d.sx) / (cam.scale * lp.k)
+        const dy = (e.clientY - d.sy) / (cam.scale * lp.k)
+        const west = d.dir.includes('w')
+        const north = d.dir.includes('n')
+        const east = d.dir.includes('e')
+        const south = d.dir.includes('s')
+        const patch: { x?: number; y?: number; w?: number; h?: number } = {}
+        const st = useWorkflowStore.getState()
+        const target = st.wfNodes.find((x) => x.id === d.id)
+        const isTool = target?.type === 'tool'
+        // 展开参数面板时最小尺寸放大到「视口原高度 + 参数区完整显示」所需大小，避免缩小后图像被挤压、参数被裁掉
+        const isExpanded = st.expandedWfNodeIds.includes(d.id)
+        const min = (isExpanded && expandedMinSize(d.id, d.vh)) || {
+          w: isTool ? TOOL_MIN_W : NODE_MIN_W,
+          h: NODE_MIN_H,
+        }
+        // 图像 / 视频生成：图像区高度由所选比例决定，节点只能等比例缩放（只写宽度，高度跟着比例走），
+        // 否则手动拉宽拉高会让卡片里多出图像区之外的空余（留白）
+        const lockedAspect = target && isMediaGenTool(target.toolId) ? mediaAspect(target.params?.ratio) : null
+        if (lockedAspect) {
+          // 横向位移直接改宽度；纵向位移按比例换算成宽度增量，取位移更大的那一轴
+          const dwX = west ? -dx : east ? dx : 0
+          const dwY = (north ? -dy : south ? dy : 0) * lockedAspect
+          const dw = Math.abs(dwX) >= Math.abs(dwY) ? dwX : dwY
+          const w = Math.max(min.w, d.ow + dw)
+          patch.w = w
+          // 左 / 上手柄拖拽时对边保持不动
+          if (west) patch.x = d.ox + (d.ow - w)
+          if (north) patch.y = d.oy - (w - d.ow) / lockedAspect
+        } else {
+          // 只写回被拖拽的那个维度，另一维保持内容自适应（展开态下不足最小尺寸时一并补齐）
+          if (east || west) {
+            const w = west ? d.ow - dx : d.ow + dx
+            if (w < min.w) {
+              patch.w = min.w
+              if (west) patch.x = d.ox + (d.ow - min.w)
+            } else {
+              patch.w = w
+              if (west) patch.x = d.ox + dx
+            }
+          } else if (d.ow < min.w) {
+            patch.w = min.w
+          }
+          if (south || north) {
+            const h = north ? d.oh - dy : d.oh + dy
+            if (h < min.h) {
+              patch.h = min.h
+              if (north) patch.y = d.oy + (d.oh - min.h)
+            } else {
+              patch.h = h
+              if (north) patch.y = d.oy + dy
+            }
+          } else if (d.oh < min.h) {
+            patch.h = min.h
+          }
+        }
+        const firstMove = !d.moved
+        if (firstMove) {
+          if (Math.abs(e.clientX - d.sx) < 2 && Math.abs(e.clientY - d.sy) < 2) return
+          d.moved = true
+          setResizingNodeId(d.id)
+        }
+        resizeWfNode(d.id, patch, firstMove)
       }
     }
 
@@ -471,8 +728,13 @@ export default function WorkflowCanvasView() {
         setSelectedWfNodeIds([])
         setExpandedWfNodeIds([])
       } else if (d.kind === 'wire') {
-        draftWireGeoRef.current = null
-        setDraftWireFromId(null)
+        endDraftWire()
+      } else if (d.kind === 'detach') {
+        // 拖出输入端后落在空白处 → 扯断；落在节点上（未命中合法目标）或原地松手 → 保留原连线
+        const moved = Math.abs(e.clientX - d.sx) > 3 || Math.abs(e.clientY - d.sy) > 3
+        const overNode = (e.target as HTMLElement | null)?.closest?.('.wf-node')
+        endDraftWire()
+        if (moved && !overNode) useWorkflowStore.getState().deleteWfEdge(d.edgeId)
       } else if (d.kind === 'marquee') {
         const left = Math.min(e.clientX, d.sx)
         const right = Math.max(e.clientX, d.sx)
@@ -495,6 +757,7 @@ export default function WorkflowCanvasView() {
       }
       setPanning(false)
       setNodeDragging(false)
+      setResizingNodeId(null)
       dragRef.current = null
     }
 
@@ -520,6 +783,7 @@ export default function WorkflowCanvasView() {
   const fitView = () => {
     const layer = layerRef.current
     if (!layer) return
+    setHudArmed(true)
     const st = useWorkflowStore.getState()
     const hidden = new Set<string>()
     st.wfGroups.forEach((g) => {
@@ -572,6 +836,7 @@ export default function WorkflowCanvasView() {
       if (e.shiftKey || horizontalSwipe) {
         const dx = horizontalSwipe ? e.deltaX : e.deltaY
         const dy = horizontalSwipe ? e.deltaY : 0
+        setHudArmed(true)
         setWfCam({ ...cam, x: Math.round(cam.x - dx), y: Math.round(cam.y - dy) })
         return
       }
@@ -638,7 +903,7 @@ export default function WorkflowCanvasView() {
     if (el) {
       return {
         x: side === 'out' ? el.offsetLeft + el.offsetWidth : el.offsetLeft,
-        y: el.offsetTop + 102,
+        y: el.offsetTop + el.offsetHeight / 2,
         collapsedGroup: null as string | null,
       }
     }
@@ -658,8 +923,8 @@ export default function WorkflowCanvasView() {
     }
     const n = wfNodes.find((x) => x.id === nodeId)
     if (!n) return null
-    const w = n.type === 'tool' ? 328 : 256
-    return { x: side === 'out' ? n.x + w : n.x, y: n.y + 102, collapsedGroup: null }
+    const { w, h } = nodeFallbackSize(n)
+    return { x: side === 'out' ? n.x + w : n.x, y: n.y + h / 2, collapsedGroup: null }
   }
 
   // 计算自由分组包围盒
@@ -776,6 +1041,7 @@ export default function WorkflowCanvasView() {
         spacePan ? 'is-space-pan' : '',
         draftWireFromId ? 'is-wiring' : '',
         nodeDragging ? 'is-node-dragging' : '',
+        multiSelectMode ? 'is-multiselect' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -814,6 +1080,34 @@ export default function WorkflowCanvasView() {
           setPanning(true)
         }
       }}
+      onMouseMove={(e) => {
+        const lp = layerPoint(e.clientX, e.clientY)
+        const cam0 = useWorkflowStore.getState().wfCam
+        mouseWorldRef.current = { x: (lp.x - cam0.x) / cam0.scale, y: (lp.y - cam0.y) / cam0.scale }
+        if (dragRef.current) return
+        const cam = useWorkflowStore.getState().wfCam
+        const wx = (lp.x - cam.x) / cam.scale
+        const wy = (lp.y - cam.y) / cam.scale
+        const layerW = layerRef.current?.clientWidth || viewport.w
+        const padV = 26 / cam.scale
+        let hit: string | null = null
+        for (const n of wfNodes) {
+          if (n.type !== 'tool') continue
+          const size = nodeSizeMap.get(n.id)
+          const w = size?.w || 328
+          const h = size?.h || 262
+          // 卡片周围 26px 内算悬浮；运行按钮所在一侧再多覆盖一段，保证鼠标能移到按钮上
+          const onLeft = cam.x + (n.x + w + 148) * cam.scale > layerW - 8
+          const padL = (onLeft ? 160 : 26) / cam.scale
+          const padR = (onLeft ? 26 : 160) / cam.scale
+          if (wx >= n.x - padL && wx <= n.x + w + padR && wy >= n.y - padV && wy <= n.y + h + padV) {
+            hit = n.id
+            break
+          }
+        }
+        setNearRunId((prev) => (prev === hit ? prev : hit))
+      }}
+      onMouseLeave={() => setNearRunId(null)}
       onDragOver={(e) => {
         if (draggingPickMat) e.preventDefault()
       }}
@@ -942,6 +1236,7 @@ export default function WorkflowCanvasView() {
             const p1 = getEdgeEndpoint(edge.from, 'out')
             const p2 = getEdgeEndpoint(edge.to, 'in')
             if (!p1 || !p2) return null
+            if (edge.id === detachingEdgeId) return null
             if (p1.collapsedGroup && p1.collapsedGroup === p2.collapsedGroup) return null
             const fromNode = wfNodes.find((n) => n.id === edge.from)
             const toNode = wfNodes.find((n) => n.id === edge.to)
@@ -1006,6 +1301,14 @@ export default function WorkflowCanvasView() {
             const toolDef = n.toolId ? findToolById(n.toolId) : undefined
             const catalogModels = toolDef?.catalogKey ? modelCatalog[toolDef.catalogKey] : []
             const enterDelay = initialMountRef.current ? `${Math.min(idx, 6) * 28}ms` : '0ms'
+            const hoverHint =
+              n.type === 'tool'
+                ? isMediaGenTool(n.toolId)
+                  ? '拖拽边角等比例缩放 · 双击展开并聚焦视图 · 右键更多操作'
+                  : '拖拽边角自由缩放 · 双击展开并聚焦视图 · 右键更多操作'
+                : n.type === 'scene3d'
+                  ? '拖拽边角自由缩放 · 右键更多操作'
+                  : '拖拽边角自由缩放 · 双击预览 · 右键更多操作'
 
             return (
               <div
@@ -1017,6 +1320,8 @@ export default function WorkflowCanvasView() {
                   isExp ? 'is-expanded' : '',
                   isSel ? 'is-selected' : '',
                   isSel && nodeDragging ? 'is-dragging' : '',
+                  n.h != null || (isMediaGenTool(n.toolId) && n.w != null) ? 'is-sized' : '',
+                  resizingNodeId === n.id ? 'is-resizing' : '',
                   n.status === 'running' ? 'is-running' : '',
                   n.status === 'error' ? 'is-error' : '',
                   pulseNodeId === n.id ? 'is-pulse' : '',
@@ -1028,6 +1333,15 @@ export default function WorkflowCanvasView() {
                 style={{
                   left: n.x,
                   top: n.y,
+                  // 图像 / 视频生成按宽高比自动定宽（用户手动缩放过的以自定义宽度为准）
+                  width: n.w ?? (isMediaGenTool(n.toolId) ? mediaNodeWidth(n.params?.ratio) : undefined),
+                  // 工具节点的自定义高度只作下限：参数区完整铺开不滚动，内容变高时节点跟着长；
+                  // 图像 / 视频生成的高度完全由「图像区比例 + 参数区」撑开，不吃自定义高度，卡片内不会留白
+                  ...(n.type !== 'tool'
+                    ? { height: n.h }
+                    : isMediaGenTool(n.toolId)
+                      ? {}
+                      : { minHeight: n.h }),
                   ['--node-accent' as string]: n.badgeColor || n.color,
                   ['--enter-delay' as string]: enterDelay,
                 }}
@@ -1035,14 +1349,14 @@ export default function WorkflowCanvasView() {
                   if (e.button !== 0 || spacePan) return
                   if (
                     (e.target as HTMLElement).closest(
-                      'button, textarea, select, input, label, video, .port-in, .port-out, .np-toggle-cell, .slot-well.is-clickable, .krea-compact-bar',
+                      'button, textarea, select, input, label, video, .port-in, .port-out, .np-toggle-cell, .wf-rs',
                     )
                   )
                     return
                   e.stopPropagation()
                   stopGlide()
                   let nextSel = selectedWfNodeIds
-                  const mod = e.shiftKey || e.ctrlKey || e.metaKey
+                  const mod = e.shiftKey || e.ctrlKey || e.metaKey || multiSelectMode
                   if (mod && selectedWfNodeIds.includes(n.id)) {
                     nextSel = selectedWfNodeIds.filter((id) => id !== n.id)
                     setSelectedWfNodeIds(nextSel)
@@ -1060,17 +1374,21 @@ export default function WorkflowCanvasView() {
                 }}
                 onMouseUp={(e) => {
                   const d = dragRef.current
-                  if (d && d.kind === 'wire' && n.type === 'tool' && d.fromId !== n.id) {
-                    e.stopPropagation()
-                    connectWfEdge(d.fromId, n.id)
-                    draftWireGeoRef.current = null
-                    setDraftWireFromId(null)
-                    dragRef.current = null
+                  if (!d || (d.kind !== 'wire' && d.kind !== 'detach')) return
+                  if (n.type !== 'tool' || d.fromId === n.id) return
+                  e.stopPropagation()
+                  // 拖回原终点节点视为取消，保持原连线
+                  if (d.kind === 'detach' && d.toId === n.id) {
+                    endDraftWire()
+                    return
                   }
+                  if (d.kind === 'detach') connectWfEdge(d.fromId, n.id, d.edgeId)
+                  else connectWfEdge(d.fromId, n.id)
+                  endDraftWire()
                 }}
                 onDoubleClick={(e) => {
-                  if ((e.target as HTMLElement).closest('button, textarea, select, input, .krea-params')) return
-                  if (n.type === 'tool') toggleExpandedWfNode(n.id)
+                  if ((e.target as HTMLElement).closest('button, textarea, select, input, .krea-params, .wf-rs, .wf-node-name')) return
+                  if (n.type === 'tool') expandAndFocus(n.id)
                   else if ((n.type === 'spec' || n.type === 'source') && n.materialNodeId) openPreviewModal(n.materialNodeId)
                 }}
                 onContextMenu={(e) => {
@@ -1091,15 +1409,43 @@ export default function WorkflowCanvasView() {
                   <div
                     className="port-in"
                     style={{ background: n.inColor || n.color }}
-                    title="输入端口"
+                    title="输入端口（按住拖出可断开连线，拖到别的节点可直接改接）"
+                    onMouseDown={(e) => {
+                      if (e.button !== 0) return
+                      // 只对有连线的输入端生效：按下即把这条线"拿起来"，松手落空则断开
+                      const incoming = wfEdges.filter((x) => x.to === n.id)
+                      const edge = incoming[incoming.length - 1]
+                      if (!edge) return
+                      e.stopPropagation()
+                      stopGlide()
+                      const p1 = getEdgeEndpoint(edge.from, 'out')
+                      if (!p1) return
+                      dragRef.current = {
+                        kind: 'detach',
+                        fromId: edge.from,
+                        toId: n.id,
+                        edgeId: edge.id,
+                        x1: p1.x,
+                        y1: p1.y,
+                        sx: e.clientX,
+                        sy: e.clientY,
+                      }
+                      draftWireGeoRef.current = { x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y }
+                      setDraftWireFromId(edge.from)
+                      setDetachingEdgeId(edge.id)
+                    }}
                     onMouseUp={(e) => {
                       const d = dragRef.current
-                      if (!d || d.kind !== 'wire' || d.fromId === n.id) return
+                      if (!d || (d.kind !== 'wire' && d.kind !== 'detach')) return
                       e.stopPropagation()
-                      connectWfEdge(d.fromId, n.id)
-                      draftWireGeoRef.current = null
-                      setDraftWireFromId(null)
-                      dragRef.current = null
+                      // 源节点自身输入口或原终点的输入口：视为取消
+                      if (d.fromId === n.id || (d.kind === 'detach' && d.toId === n.id)) {
+                        endDraftWire()
+                        return
+                      }
+                      if (d.kind === 'detach') connectWfEdge(d.fromId, n.id, d.edgeId)
+                      else connectWfEdge(d.fromId, n.id)
+                      endDraftWire()
                     }}
                   />
                 )}
@@ -1114,9 +1460,9 @@ export default function WorkflowCanvasView() {
                         e.stopPropagation()
                         stopGlide()
                         const el = document.getElementById(`wfnode_${n.id}`)
-                        const w = el?.offsetWidth || (n.type === 'tool' ? 328 : 256)
-                        const x1 = n.x + w
-                        const y1 = n.y + 102
+                        const fb = nodeFallbackSize(n)
+                        const x1 = n.x + (el?.offsetWidth || fb.w)
+                        const y1 = n.y + (el?.offsetHeight || fb.h) / 2
                         dragRef.current = { kind: 'wire', fromId: n.id, x1, y1 }
                         draftWireGeoRef.current = { x1, y1, x2: x1, y2: y1 }
                         setDraftWireFromId(n.id)
@@ -1133,17 +1479,45 @@ export default function WorkflowCanvasView() {
                   </>
                 )}
 
-                {/* 顶栏：极简降噪（色点 + 模型品牌标 + 名称 + ⚡积分） */}
+                {/* 节点标题：置于节点外部上侧（色点 + 模型品牌标 + 名称 + ⚡积分） */}
                 <div className="wf-node-head">
                   <div className="wf-node-title-wrap">
                     <span className="node-color-dot" style={{ background: n.badgeColor || n.color }} />
                     {n.type === 'tool' && n.params?.model && toolDef?.tier !== 'L0' && (
                       <ModelBrandIcon modelId={n.params.model} size={15} />
                     )}
-                    <span className="wf-node-name">{n.title}</span>
+                    <span
+                      className={`wf-node-name ${n.type === 'tool' ? 'is-clickable' : ''}`}
+                      onMouseDown={(e) => {
+                        nameDownRef.current = { x: e.clientX, y: e.clientY }
+                      }}
+                      onClick={(e) => {
+                        if (n.type !== 'tool') return
+                        e.stopPropagation()
+                        const d = nameDownRef.current
+                        nameDownRef.current = null
+                        // 按住名称拖动节点时不触发展开 / 收起
+                        if (d && (Math.abs(e.clientX - d.x) > 4 || Math.abs(e.clientY - d.y) > 4)) return
+                        // 延后执行：若紧接着触发双击则改为「展开并聚焦视图」
+                        window.clearTimeout(nameClickTimerRef.current)
+                        nameClickTimerRef.current = window.setTimeout(() => {
+                          nameClickTimerRef.current = undefined
+                          toggleExpandedWfNode(n.id)
+                        }, 200)
+                      }}
+                      onDoubleClick={(e) => {
+                        if (n.type !== 'tool') return
+                        e.stopPropagation()
+                        window.clearTimeout(nameClickTimerRef.current)
+                        nameClickTimerRef.current = undefined
+                        expandAndFocus(n.id)
+                      }}
+                    >
+                      {n.title}
+                    </span>
+                    {n.type === 'tool' && <span className="wf-name-tip">{isExp ? '点击收起参数' : '点击展开参数'}</span>}
                   </div>
                   <div className="wf-node-right">
-                    {n.liked && <span style={{ color: 'var(--c-green)', fontSize: 12 }} title="已喜欢">♥</span>}
                     {n.type === 'tool' && n.params && (
                       <span className="node-cu">
                         {toolDef?.tier === 'L0' ? '本地' : `⚡${n.params.cost}`}
@@ -1154,7 +1528,7 @@ export default function WorkflowCanvasView() {
 
                 {/* 节点正文 */}
                 {n.type === 'spec' && (
-                  <div style={{ padding: '0 11px 11px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div className="wf-node-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <div
                       style={{ fontSize: 11.5, color: 'var(--c-brown)', background: 'var(--c-brown-soft)', padding: '8px 10px', borderRadius: 10, lineHeight: 1.5, cursor: 'pointer' }}
                       onClick={(e) => {
@@ -1180,7 +1554,7 @@ export default function WorkflowCanvasView() {
                 )}
 
                 {n.type === 'scene3d' && (
-                  <div style={{ padding: '0 11px 11px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div className="wf-node-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <div style={{ fontSize: 11.5, color: 'var(--c-violet)', background: 'var(--c-violet-soft)', padding: '9px 10px', borderRadius: 10, lineHeight: 1.5 }}>
                       {n.excerpt || '进入 3D 导演分镜台摆机位与 14 关节姿态'}
                     </div>
@@ -1203,7 +1577,7 @@ export default function WorkflowCanvasView() {
 
                 {n.type === 'source' && (
                   n.kind === 'DOCUMENT' ? (
-                    <div style={{ margin: '0 10px 10px', padding: '9px 10px', borderRadius: 11, background: 'var(--bg-well)', fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.55 }}>
+                    <div className="wf-node-body" style={{ fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.55 }}>
                       {n.excerpt || '文档参考源'}
                     </div>
                   ) : (
@@ -1224,20 +1598,72 @@ export default function WorkflowCanvasView() {
                     isExpanded={isExp}
                     inSources={inSources}
                     backendModelIds={catalogModels}
-                    globalSpecInject={globalSpecInject}
-                    hasDownstream={wfEdges.some((e) => e.from === n.id)}
-                    onExpand={() => {
-                      if (!expandedWfNodeIds.includes(n.id)) toggleExpandedWfNode(n.id)
-                      setSelectedWfNodeIds([n.id])
-                    }}
                     onUpdateParams={(patch) => updateWfNodeParams(n.id, patch)}
                     onPickRefMaterial={(mat) => pickRefForToolNode(n.id, mat)}
-                    onToggleSettings={() => toggleWfNodeSettings(n.id)}
                     onOpenSpatialPaint={() => setSpatialPaintNodeId(n.id)}
                     onRun={() => requestRunWfToolNode(n.id)}
                     onCancel={() => void cancelWfToolNode(n.id)}
                   />
                 )}
+
+                {/* 运行按钮：悬浮在卡片及周围时出现在卡片外侧垂直中部；右侧越界则翻到左侧 */}
+                {n.type === 'tool' && (() => {
+                  const size = nodeSizeMap.get(n.id)
+                  const rightEdge = wfCam.x + (n.x + (size?.w || 328) + 148) * wfCam.scale
+                  const onLeft = rightEdge > viewport.w - 8
+                  return (
+                    <button
+                      type="button"
+                      className={`wf-run-fab ${onLeft ? 'is-left' : 'is-right'} ${nearRunId === n.id ? 'is-near' : ''}`}
+                      title={n.status === 'done' ? '重新运行' : '运行节点'}
+                      disabled={n.status === 'running'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        requestRunWfToolNode(n.id)
+                      }}
+                    >
+                      <Play size={11} />
+                      <span>{n.status === 'done' ? '重新运行' : '运行节点'}</span>
+                      <span className="tabular">⚡{n.params?.cost}</span>
+                    </button>
+                  )
+                })()}
+
+                {/* 八向缩放手柄：悬浮/选中时浮现，按住拖拽自由伸缩节点 */}
+                {RESIZE_DIRS.map((dir) => (
+                  <span
+                    key={dir}
+                    className={`wf-rs is-${dir}`}
+                    onMouseDown={(e) => {
+                      if (e.button !== 0) return
+                      e.preventDefault()
+                      e.stopPropagation()
+                      stopGlide()
+                      const el = document.getElementById(`wfnode_${n.id}`)
+                      const fb = nodeFallbackSize(n)
+                      const viewportEl = el?.querySelector('.krea-viewport') as HTMLElement | null
+                      dragRef.current = {
+                        kind: 'resize',
+                        id: n.id,
+                        dir,
+                        sx: e.clientX,
+                        sy: e.clientY,
+                        ow: el?.offsetWidth || fb.w,
+                        oh: el?.offsetHeight || fb.h,
+                        vh: viewportEl?.offsetHeight || VIEWPORT_MIN_H,
+                        ox: n.x,
+                        oy: n.y,
+                        moved: false,
+                      }
+                      setSelectedWfNodeIds([n.id])
+                    }}
+                  />
+                ))}
+
+                {/* 悬浮提示：说明缩放 / 展开 / 菜单的可用操作 */}
+                <div className="wf-node-hint" role="tooltip">
+                  {hoverHint}
+                </div>
               </div>
             )
           })}
@@ -1581,8 +2007,13 @@ export default function WorkflowCanvasView() {
         </div>
       )}
 
-      {/* 底部极简悬浮工作坞：添加节点 · 撤销/重做 · 缩放与适应画布 */}
-      <div className="wf-bottom-hud" onClick={(e) => e.stopPropagation()}>
+      {/* 底部极简悬浮工作坞：添加节点 · 撤销/重做 · 缩放与适应画布
+          只在平移 / 缩放过画布后出现，选中节点期间隐藏（避免遮挡节点下方的参数区） */}
+      <div
+        className={`wf-bottom-hud${hudArmed && !selectedWfNodeIds.length ? '' : ' is-away'}`}
+        aria-hidden={!(hudArmed && !selectedWfNodeIds.length)}
+        onClick={(e) => e.stopPropagation()}
+      >
         <button type="button" className="hud-btn is-dark" onClick={(e) => openAddMenuAt(e, null, null, 'hud')}>
           <Plus size={14} strokeWidth={2.3} />
           <span>添加节点</span>
@@ -2009,6 +2440,15 @@ export default function WorkflowCanvasView() {
               </>
             ) : (
               <>
+                {ctxNode.type === 'tool' && (
+                  <>
+                    <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); requestRunWfToolNode(ctxNode.id) }}>
+                      <span className="ctx-item-left"><Play size={14} /><span>{ctxNode.status === 'done' ? '重新运行' : '运行此节点'}</span></span>
+                      <span className="ctx-sub">⚡{ctxNode.params?.cost ?? 0}</span>
+                    </button>
+                    <div className="ctx-divider" />
+                  </>
+                )}
                 <button type="button" className="ctx-item" onClick={() => {
                   setNodeMenu(null)
                   if (ctxNode.materialNodeId) addNodesToChat([ctxNode.materialNodeId])
@@ -2025,23 +2465,22 @@ export default function WorkflowCanvasView() {
                   <span className="ctx-item-left"><MessageSquarePlus size={14} /><span>由此开启新会话</span></span>
                 </button>
                 <div className="ctx-divider" />
-                {ctxNode.type === 'tool' && (
-                  <>
-                    <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); toggleExpandedWfNode(ctxNode.id) }}>
-                      <span className="ctx-item-left"><Settings size={14} /><span>{expandedWfNodeIds.includes(ctxNode.id) ? '折叠参数面板' : '展开参数面板'}</span></span>
-                    </button>
-                    <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); requestRunWfToolNode(ctxNode.id) }}>
-                      <span className="ctx-item-left"><Play size={14} /><span>{ctxNode.status === 'done' ? '重新运行' : '运行此节点'}</span></span>
-                      <span className="ctx-sub">⚡{ctxNode.params?.cost ?? 0}</span>
-                    </button>
-                    <div className="ctx-divider" />
-                  </>
-                )}
                 <button type="button" className="ctx-item is-danger" onClick={() => { setNodeMenu(null); deleteWfNodes([ctxNode.id]) }}>
                   <span className="ctx-item-left"><Trash2 size={14} /><span>删除</span></span>
                 </button>
                 <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); duplicateWfNode(ctxNode.id, true); showToast(`已创建「${ctxNode.title}」分支副本`) }}>
                   <span className="ctx-item-left"><Copy size={14} /><span>创建分支副本</span></span>
+                </button>
+                <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); copyWfNode(ctxNode.id) }}>
+                  <span className="ctx-item-left"><CopyPlus size={14} /><span>复制</span></span>
+                </button>
+                <button type="button" className="ctx-item" onClick={() => {
+                  setNodeMenu(null)
+                  const next = !multiSelectMode
+                  setMultiSelectMode(next)
+                  showToast(next ? '多选模式已开启：点击节点增删选择，Esc 退出' : '已退出多选模式')
+                }}>
+                  <span className="ctx-item-left"><ListChecks size={14} /><span>{multiSelectMode ? '退出多选模式' : '多选模式'}</span></span>
                 </button>
                 <div className="ctx-divider" />
                 {ctxNode.outputUrl && (
@@ -2056,15 +2495,6 @@ export default function WorkflowCanvasView() {
                     <span className="ctx-item-left"><Download size={14} /><span>下载</span></span>
                   </button>
                 )}
-                <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); toggleWfNodeLiked(ctxNode.id) }}>
-                  <span className="ctx-item-left">
-                    <Heart size={14} fill={ctxNode.liked ? '#4bc068' : 'none'} style={{ color: ctxNode.liked ? '#4bc068' : 'currentColor' }} />
-                    <span>{ctxNode.liked ? '已喜欢' : '喜欢'}</span>
-                  </span>
-                </button>
-                <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); showToast('按住 Shift 点击或框选更多节点，按 Ctrl+G 成自由分组') }}>
-                  <span className="ctx-item-left"><ListChecks size={14} /><span>多选（Ctrl+G 成组）</span></span>
-                </button>
                 {ctxNode.materialNodeId && (
                   <button type="button" className="ctx-item" onClick={() => { setNodeMenu(null); locateMaterial(ctxNode.materialNodeId!) }}>
                     <span className="ctx-item-left"><ExternalLink size={14} /><span>在素材中定位</span></span>

@@ -8,6 +8,7 @@ import {
 } from './modelCatalog'
 import ModelSpecCard from './ModelSpecCard'
 import { getBodyZoom, getFixedViewport } from './menuPosition'
+import { nodePopover } from './nodePopovers'
 import { useWorkflowStore } from './workflowStore'
 
 /**
@@ -30,6 +31,17 @@ export default function ModelPickerPopover({
   const [open, setOpen] = useState(false)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [anchorRect, setAnchorRect] = useState<{ left: number; top: number; width: number; bottom: number } | null>(null)
+  /** 浮层实例 ID：与生成设置等其他二级浮层互斥 */
+  const popIdRef = useRef(`mp_${Math.random().toString(36).slice(2)}`)
+
+  useEffect(() => nodePopover.subscribe((cur) => {
+    if (cur !== popIdRef.current) setOpen(false)
+  }), [])
+
+  useEffect(() => {
+    if (open) nodePopover.open(popIdRef.current)
+    else nodePopover.close(popIdRef.current)
+  }, [open])
 
   const currentModel = useMemo(
     () => models.find((m) => m.id === value) || findModelCatalogItem(value) || models[0],
@@ -181,7 +193,7 @@ export default function ModelPickerPopover({
         <div className="nmt-left">
           <ModelBrandIcon vendor={currentModel?.vendor} modelId={value} size={20} />
           <div className="nmt-text">
-            <span className="nmt-name">{currentModel?.name || value}</span>
+            <span className="nmt-name">{currentModel?.shortName || currentModel?.name || value}</span>
             {currentModel && (
               <span className="nmt-meta">
                 {currentModel.eta} · {currentModel.multimodalSpec}
@@ -190,11 +202,7 @@ export default function ModelPickerPopover({
           </div>
         </div>
         <div className="nmt-right">
-          {currentModel?.backendReady ? (
-            <span className="nmt-live-dot" title="已接通后端可直接运行" />
-          ) : (
-            <span className="mp-plan-pill">待接入</span>
-          )}
+          {!currentModel?.backendReady && <span className="mp-plan-pill">待接入</span>}
           <ChevronDown
             size={13}
             style={{

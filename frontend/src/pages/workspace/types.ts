@@ -50,6 +50,9 @@ export interface WorkflowNode {
   spatial?: boolean
   x: number
   y: number
+  /** 用户拖拽缩放后的自定义尺寸（缺省 = 按内容自适应） */
+  w?: number
+  h?: number
   status?: 'idle' | 'running' | 'done' | 'error'
   progress?: number
   jobId?: number | null
@@ -57,9 +60,7 @@ export interface WorkflowNode {
   outputUrl?: string
   outputFileRef?: string
   excerpt?: string
-  liked?: boolean
   savedInLib?: boolean
-  settingsOpen?: boolean
   /** 3D 导演分镜跳转参数 */
   directorEpisodeId?: number | null
   /** 该节点由哪个工具节点通过 @图N 标记自动创建；手动连线/拖拽创建的节点没有此字段 */
@@ -76,6 +77,8 @@ export interface WorkflowNode {
     cost: number
     /** 提示词 @图N 标记 → 上游节点映射；n 为稳定编号（只增不复用） */
     refs?: Array<{ n: number; wfNodeId: string }>
+    /** 接入参数显式绑定：接入参数 key → 上游节点 ID 列表（参考图 / 视频 / 音频可接多个；未绑定的按模态顺序自动落位） */
+    inputs?: Record<string, string[]>
     /** 通过 / 挂载的技能；运行节点时把 externalId 交给后端预载技能正文 */
     skills?: Array<{ id: string; name: string }>
     /** 各工具专属扩展参数（生成张数、运镜、超分倍率、音色、语速、导出格式等） */

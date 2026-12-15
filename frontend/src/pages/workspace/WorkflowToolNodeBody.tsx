@@ -1,18 +1,21 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Box,
   Brush,
   Check,
   ChevronDown,
-  Dices,
+  ChevronLeft,
+  ChevronRight,
   FileText,
   Image as ImageIcon,
+  Library,
   Music,
-  Sparkles,
+  SlidersHorizontal,
+  Upload,
   Video,
 } from 'lucide-react'
-import { MODALITY_COLOR, findToolById, type AtomicToolDef } from './atomicTools'
+import { MODALITY_COLOR, MODALITY_LABEL, findToolById, type AtomicToolDef, type ModalityKind } from './atomicTools'
 import {
   ModelBrandIcon,
   findModelCatalogItem,
@@ -21,8 +24,13 @@ import {
 } from './modelCatalog'
 import ModelPickerPopover from './ModelPickerPopover'
 import { getBodyZoom, getFixedViewport } from './menuPosition'
+import MediaSettingsButton from './MediaSettingsPopover'
+import { isMediaGenTool, mediaAspectCss } from './mediaRatios'
 import { useWorkflowStore } from './workflowStore'
+import { useWorkspaceStore } from './workspaceStore'
 import ToolNodeComposer from './ToolNodeComposer'
+import { resolveInputBindings, type ToolInputParam } from './toolInputs'
+import { api } from '../../api/client'
 import type { WorkflowNode, WorkspaceNode } from './types'
 
 type ParamPatch = Partial<NonNullable<WorkflowNode['params']>>
@@ -32,59 +40,390 @@ interface Props {
   isExpanded: boolean
   inSources: WorkflowNode[]
   backendModelIds: string[]
-  globalSpecInject: boolean
-  hasDownstream: boolean
-  onExpand: () => void
   onUpdateParams: (patch: ParamPatch) => void
   onPickRefMaterial: (material: WorkspaceNode) => number | null
-  onToggleSettings: () => void
   onOpenSpatialPaint: () => void
   onRun: () => void
   onCancel: () => void
 }
 
-/** 渲染单个多模态输入槽位（有上游连线时显示缩略图+名称，未连线时显示清晰虚线引导） */
-function InputSlotCard({
-  label,
-  hint,
-  node,
-  accent,
-  onClick,
-  actionBadge,
+/** 接入参数行的素材缩略（上游节点有产物时给缩略图，否则给模态图标） */
+function InputThumb({ node }: { node: WorkflowNode }) {
+  if (node.outputUrl && node.kind === 'IMAGE') return <img src={node.outputUrl} alt="" />
+  if (node.outputUrl && node.kind === 'VIDEO') return <video src={node.outputUrl} muted playsInline preload="metadata" />
+  if (node.kind === 'AUDIO') return <Music size={11} />
+  if (node.kind === 'DOCUMENT') return <FileText size={11} />
+  if (node.kind === '3D') return <Box size={11} />
+  return <ImageIcon size={11} />
+}
+
+const ACCEPT_BY_MODALITY: Record<string, string> = {
+  IMAGE: 'image/*',
+  VIDEO: 'video/*',
+  AUDIO: 'audio/*',
+  DOCUMENT: '.txt,.md,.pdf,.doc,.docx,.srt',
+}
+
+/** 个人资产库素材条目（/api/library/assets 返回的 Asset 精简视图） */
+interface LibraryAssetLite {
+  id: number
+  name: string
+  category: string
+  fileRef: string
+  contentType?: string
+  thumbnailRef?: string | null
+}
+
+const ASSET_CATEGORY_LABEL: Record<string, string> = {
+  ROLE: '角色',
+  SCENE: '场景',
+  PROP: '道具',
+  OTHER: '其他',
+  WORK: '作品',
+  THREE_D_MODEL: '3D',
+  AUDIO: '音频',
+  VIDEO: '视频',
+  SUBTITLE: '字幕',
+}
+
+/** 资产库的类别只说明用途，真实模态要看文件本身 */
+function assetModality(a: LibraryAssetLite): ModalityKind {
+  const ct = (a.contentType || '').toLowerCase()
+  const ref = (a.fileRef || '').toLowerCase()
+  if (a.category === 'AUDIO' || ct.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac)$/.test(ref)) return 'AUDIO'
+  if (a.category === 'VIDEO' || a.category === 'WORK' || ct.startsWith('video/') || /\.(mp4|mov|webm|mkv|avi)$/.test(ref)) return 'VIDEO'
+  if (a.category === 'SUBTITLE' || /\.(srt|ass|vtt)$/.test(ref)) return 'DOCUMENT'
+  if (a.category === 'THREE_D_MODEL' || /\.(glb|gltf|obj|fbx)$/.test(ref)) return '3D'
+  return 'IMAGE'
+}
+
+function assetMatchesModality(a: LibraryAssetLite, modality: ModalityKind) {
+  const m = assetModality(a)
+  if (m === modality) return true
+  // 3D 模型可当作图像参考接入
+  return modality === 'IMAGE' && m === '3D'
+}
+
+/** 资产库列表缩略图：图片直接出图，3D 有预览图用预览图，其余用模态图标 */
+function LibraryAssetThumb({ asset }: { asset: LibraryAssetLite }) {
+  const m = assetModality(asset)
+  if (m === 'IMAGE') return <img src={`/api/files/${asset.fileRef}`} alt="" loading="lazy" />
+  if (m === '3D' && asset.thumbnailRef) return <img src={`/api/files/${asset.thumbnailRef}`} alt="" loading="lazy" />
+  if (m === 'VIDEO') return <Video size={14} />
+  if (m === 'AUDIO') return <Music size={14} />
+  if (m === 'DOCUMENT') return <FileText size={14} />
+  return <Box size={14} />
+}
+
+/**
+ * 接入参数选择浮层，两级：
+ * 一级「上传本地文件 / 从资产库导入」；二级按当前参数的模态列出个人资产库素材，
+ * 点选后导入项目素材并直接接到该参数。项目内素材走左侧素材区，这里不再重复提供。
+ */
+function InputPickerPopover({
+  param,
+  rect,
+  onPick,
+  onUpload,
+  onClose,
 }: {
-  label: string
-  hint: string
-  node?: WorkflowNode
-  accent?: string
-  onClick?: () => void
-  actionBadge?: string
+  param: ToolInputParam
+  rect: DOMRect
+  onPick: (material: WorkspaceNode) => void
+  onUpload: () => void
+  onClose: () => void
 }) {
-  return (
+  const [level, setLevel] = useState<'root' | 'library'>('root')
+  const [assets, setAssets] = useState<LibraryAssetLite[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [importingId, setImportingId] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (level !== 'library') return
+    let alive = true
+    setLoading(true)
+    api<LibraryAssetLite[]>('/api/library/assets')
+      .then((list) => {
+        if (alive) setAssets(Array.isArray(list) ? list : [])
+      })
+      .catch(() => {
+        if (alive) setAssets([])
+      })
+      .finally(() => {
+        if (alive) setLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [level])
+
+  const items = useMemo(
+    () => (assets || []).filter((a) => assetMatchesModality(a, param.modality)),
+    [assets, param.modality],
+  )
+
+  const pickAsset = async (asset: LibraryAssetLite) => {
+    if (importingId != null) return
+    // 项目里已有这份资产（此前从资产库导入过）就直接复用，不重复生成素材
+    const existing = useWorkspaceStore
+      .getState()
+      .nodes.find((n) => Number(n.content?.sourceLibraryAssetId) === asset.id)
+    if (existing) {
+      onPick(existing)
+      return
+    }
+    setImportingId(asset.id)
+    const created = await useWorkflowStore.getState().importLibraryAssets([asset.id])
+    setImportingId(null)
+    if (created[0]) onPick(created[0])
+  }
+
+  const z = getBodyZoom()
+  const vw = getFixedViewport().width
+  const width = level === 'library' ? 236 : 212
+  const left = Math.max(8, Math.min(rect.left / z, vw - width - 8))
+  const top = rect.bottom / z + 4
+  return createPortal(
     <div
-      className={`slot-well ${node ? 'is-filled' : ''} ${onClick ? 'is-clickable' : ''}`}
-      onClick={onClick}
-      title={node ? `${label}：${node.title}` : `${label}（${hint}）`}
+      className="ws-v4-root"
+      style={{ position: 'fixed', inset: 0, zIndex: 318 }}
+      onMouseDown={(e) => {
+        e.stopPropagation()
+        if (!(e.target as HTMLElement).closest('.kip-pop')) onClose()
+      }}
+      onMouseUp={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
     >
-      <div className="slot-well-thumb" style={!node && accent ? { color: accent } : undefined}>
-        {node?.outputUrl && node.kind === 'IMAGE' ? (
-          <img src={node.outputUrl} alt="" />
-        ) : node?.outputUrl && node.kind === 'VIDEO' ? (
-          <video src={node.outputUrl} muted playsInline preload="metadata" />
-        ) : node?.kind === 'AUDIO' ? (
-          <Music size={14} />
-        ) : node?.kind === 'DOCUMENT' ? (
-          <FileText size={14} />
-        ) : node?.kind === '3D' ? (
-          <Box size={14} />
+      <div className="kip-pop" style={{ position: 'fixed', left, top, width }}>
+        {level === 'root' ? (
+          <>
+            <button type="button" className="kip-upload" onClick={onUpload}>
+              <Upload size={12} />
+              <span>上传本地文件</span>
+            </button>
+            <button type="button" className="kip-entry" onClick={() => setLevel('library')}>
+              <Library size={12} />
+              <span>从资产库导入</span>
+              <ChevronRight size={12} className="kip-entry-arrow" />
+            </button>
+          </>
         ) : (
-          <span className="slot-plus">+</span>
+          <>
+            <div className="kip-head">
+              <button type="button" className="kip-back" onClick={() => setLevel('root')} aria-label="返回">
+                <ChevronLeft size={13} />
+              </button>
+              <span className="kip-title">从资产库导入</span>
+              <span className="kip-sub">{MODALITY_LABEL[param.modality]}</span>
+            </div>
+            <div className="kip-list">
+              {loading ? (
+                <div className="kip-empty">正在加载资产库…</div>
+              ) : !items.length ? (
+                <div className="kip-empty">资产库暂无匹配素材</div>
+              ) : (
+                items.map((a) => (
+                  <button
+                    type="button"
+                    key={a.id}
+                    className="kip-asset"
+                    disabled={importingId != null}
+                    title={a.name}
+                    onClick={() => void pickAsset(a)}
+                  >
+                    <span className="kip-asset-thumb">
+                      <LibraryAssetThumb asset={a} />
+                    </span>
+                    <span className="kip-asset-name">{a.name}</span>
+                    {importingId === a.id ? (
+                      <span className="kip-asset-busy">导入中…</span>
+                    ) : (
+                      <span className="kip-asset-cat">{ASSET_CATEGORY_LABEL[a.category] || a.category}</span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
+          </>
         )}
       </div>
-      <div className="slot-well-body">
-        <span className="slot-well-label">{label}</span>
-        <span className="slot-well-val">{node ? node.title : hint}</span>
+    </div>,
+    document.body,
+  )
+}
+
+/**
+ * 已接入素材的缩略图横排：圆角小预览图横向排列，超出宽度时用滚轮横向滑动浏览。
+ * 画布的缩放/平移是在画布元素上挂的原生 wheel 监听，React 的 stopPropagation 拦不住，
+ * 这里直接挂原生监听把它们截在前面。
+ */
+function InputSlots({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return
+      e.stopPropagation()
+      el.scrollLeft += e.deltaY + e.deltaX
+    }
+    el.addEventListener('wheel', onWheel)
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+  return <div ref={ref} className="krea-input-slots">{children}</div>
+}
+
+/**
+ * 接入参数二级菜单：收起态一行摘要，展开后把接到该节点的各参数逐项细分。
+ * 每行结构 = 端口色点 + 参数名 + 素材缩略图横排（溢出可横向滑动）+ 右侧接入按钮；
+ * 参考图 / 参考视频 / 参考音频允许接入多个输入，都摆在同一个缩略图行里。
+ * 展开动画走 grid-template-rows 0fr → 1fr，向下推开提示词区，节点底边随之下移。
+ */
+function InputParamsMenu({
+  node,
+  upstream,
+  onBind,
+  onUnbind,
+  onPaint,
+}: {
+  node: WorkflowNode
+  upstream: WorkflowNode[]
+  onBind: (key: string, material: WorkspaceNode) => void
+  onUnbind: (key: string, srcNodeId: string) => void
+  onPaint: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [picking, setPicking] = useState<{ param: ToolInputParam; rect: DOMRect } | null>(null)
+  const uploadParamRef = useRef<ToolInputParam | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const bindings = resolveInputBindings(node, upstream)
+  const filled = bindings.filter((b) => b.nodes.length).length
+
+  const startUpload = () => {
+    uploadParamRef.current = picking?.param || null
+    setPicking(null)
+    fileRef.current?.click()
+  }
+
+  /**
+   * 展开 / 收起接入参数：隐藏态下列表盒高被压成 0，scrollHeight 仍是完整内容高。
+   * 全部向上展开（展开时节点整体上移 Δ、底边不动、收起时下移 Δ），
+   * 这样展开后下面的参数区不会被顶出画面，收回去也不会有累积位移。
+   */
+  const toggleOpen = () => {
+    const el = listRef.current
+    const rowSum = el
+      ? Array.from(el.children).reduce((sum, c) => sum + (c as HTMLElement).offsetHeight, 0)
+      : 0
+    const delta = Math.max(el?.scrollHeight || 0, rowSum)
+    const st = useWorkflowStore.getState()
+    const cur = st.wfNodes.find((n) => n.id === node.id)
+    if (cur && delta > 0) {
+      st.moveWfNodes([{ id: cur.id, x: cur.x, y: Math.round(cur.y + (open ? delta : -delta)) }])
+    }
+    setOpen((v) => !v)
+  }
+
+  return (
+    <div className={`krea-inputs ${open ? 'is-open' : ''}`}>
+      <button
+        type="button"
+        className="krea-inputs-head"
+        onClick={(e) => {
+          e.stopPropagation()
+          toggleOpen()
+        }}
+      >
+        <SlidersHorizontal size={12} />
+        <strong>接入参数</strong>
+        <span>{filled ? `${filled}/${bindings.length} 已接入` : `${bindings.length} 项`}</span>
+        <ChevronDown size={13} className="krea-inputs-caret" />
+      </button>
+
+      <div className="krea-inputs-body">
+        <div className="krea-inputs-list" ref={listRef}>
+          {bindings.map((b) => (
+            <div key={b.param.key} className={`krea-input-row ${b.nodes.length ? 'is-filled' : ''}`}>
+              <span className="krea-input-port" style={{ background: MODALITY_COLOR[b.param.modality] }} />
+              <span className="krea-input-name">{b.param.label}</span>
+              <InputSlots>
+                {b.nodes.length ? (
+                  b.nodes.map((src) => (
+                    <span key={src.id} className="krea-input-thumb" title={src.title}>
+                      <InputThumb node={src} />
+                      <button
+                        type="button"
+                        className="krea-input-clear"
+                        title="解除接入"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onUnbind(b.param.key, src.id)
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))
+                ) : (
+                  <span className="krea-input-empty">未接入</span>
+                )}
+              </InputSlots>
+              {b.param.action === 'paint' ? (
+                <button
+                  type="button"
+                  className="krea-input-add"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onPaint()
+                  }}
+                >
+                  绘制
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="krea-input-add"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setPicking({ param: b.param, rect: e.currentTarget.getBoundingClientRect() })
+                  }}
+                >
+                  Add file
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
       </div>
-      {actionBadge && <span className="slot-action-tag">{actionBadge}</span>}
+
+      <input
+        ref={fileRef}
+        type="file"
+        hidden
+        accept={ACCEPT_BY_MODALITY[picking?.param.modality || uploadParamRef.current?.modality || 'IMAGE']}
+        onChange={async (e) => {
+          const file = e.target.files?.[0]
+          const param = uploadParamRef.current
+          e.target.value = ''
+          if (!file || !param) return
+          const created = await useWorkspaceStore.getState().uploadMediaFiles([file])
+          if (created?.[0]) onBind(param.key, created[0])
+        }}
+      />
+
+      {picking && (
+        <InputPickerPopover
+          param={picking.param}
+          rect={picking.rect}
+          onPick={(mat) => {
+            onBind(picking.param.key, mat)
+            setPicking(null)
+          }}
+          onUpload={startUpload}
+          onClose={() => setPicking(null)}
+        />
+      )}
     </div>
   )
 }
@@ -96,45 +435,6 @@ function estimateTextWidth(text: string, fontSize: number): number {
     w += /[\x00-\xff]/.test(ch) ? fontSize * 0.56 : fontSize
   }
   return Math.ceil(w)
-}
-
-/** 画幅比例可视化选择：按真实比例绘制取景框，比下拉文字更直观 */
-function RatioPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const options = ['16:9', '9:16', '1:1', '21:9']
-  const MAX_W = 30
-  const MAX_H = 20
-  return (
-    <div className="np-field">
-      <span className="np-label">画幅比例</span>
-      <div className="np-ratio-row" role="radiogroup" aria-label="画幅比例">
-        {options.map((opt) => {
-          const [rw, rh] = opt.split(':').map(Number)
-          const k = Math.min(MAX_W / rw, MAX_H / rh)
-          const active = opt === value
-          return (
-            <button
-              key={opt}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              title={opt}
-              className={`np-ratio-cell${active ? ' is-on' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation()
-                onChange(opt)
-              }}
-            >
-              <span
-                className="np-ratio-shape"
-                style={{ width: Math.max(8, Math.round(rw * k)), height: Math.max(6, Math.round(rh * k)) }}
-              />
-              <span className="np-ratio-text">{opt}</span>
-            </button>
-          )
-        })}
-      </div>
-    </div>
-  )
 }
 
 /** 整齐的属性下拉单元（标签在上、控件在下；下拉列表用自绘浮层，避免原生 select 的割裂样式） */
@@ -262,7 +562,7 @@ function PropSelect({
       }
 
   return (
-    <div className="np-field">
+    <div className="np-field is-chip">
       <span className="np-label">{label}</span>
       <button
         ref={btnRef}
@@ -270,6 +570,7 @@ function PropSelect({
         className={`np-select-wrap np-select-btn${open ? ' is-open' : ''}`}
         aria-haspopup="listbox"
         aria-expanded={open}
+        title={label}
         onClick={(e) => {
           e.stopPropagation()
           if (open) close()
@@ -461,12 +762,8 @@ export default function WorkflowToolNodeBody({
   isExpanded,
   inSources,
   backendModelIds,
-  globalSpecInject,
-  hasDownstream,
-  onExpand,
   onUpdateParams,
   onPickRefMaterial,
-  onToggleSettings,
   onOpenSpatialPaint,
   onRun,
   onCancel,
@@ -479,18 +776,17 @@ export default function WorkflowToolNodeBody({
   const models: ModelCatalogItem[] = getModelsForTool(toolId, backendModelIds)
   const currentModel = models.find((m) => m.id === params.model) || findModelCatalogItem(params.model)
   const isLocalUtility = toolDef?.tier === 'L0'
-  const canRunBackend = Boolean(
-    toolDef?.backendReady && (currentModel ? currentModel.backendReady !== false : true),
-  )
-
   const extra = params.extra || {}
   const setExtra = (key: string, val: string | number | boolean) =>
     onUpdateParams({ extra: { ...extra, [key]: val } })
 
-  const imgSources = inSources.filter((s) => s.kind === 'IMAGE' || s.kind === '3D')
-  const vidSources = inSources.filter((s) => s.kind === 'VIDEO' || s.kind === 'EDIT')
-  const audSources = inSources.filter((s) => s.kind === 'AUDIO')
-  const docSources = inSources.filter((s) => s.kind === 'DOCUMENT')
+  /** 接入参数：把素材接到指定参数上（复用或新建上游源节点并连线） */
+  const bindInput = (key: string, material: WorkspaceNode) => {
+    useWorkflowStore.getState().bindToolNodeInput(node.id, key, material)
+  }
+  const unbindInput = (key: string, srcNodeId: string) => {
+    useWorkflowStore.getState().unbindToolNodeInput(node.id, key, srcNodeId)
+  }
 
   /* ---------- 1. 模态化媒体预览视口 ---------- */
   const renderPlaceholder = () => {
@@ -552,209 +848,11 @@ export default function WorkflowToolNodeBody({
     )
   }
 
-  /* ---------- 2. 收起态摘要 ---------- */
-  const compactSummary = (() => {
-    if (toolId === 'video.generate') return `${params.ratio} · ${params.resolution} · ${params.durationSec || 5}s`
-    if (toolId === 'image.generate' || toolId === 'image.edit') return `${params.ratio} · ${params.resolution}`
-    if (toolId === 'media.extract_frames') return params.subMode || '首帧'
-    if (toolId === 'threed.generate') return `${String(extra.format || 'GLB')} · ${params.subMode || '图生 3D'}`
-    if (toolId === 'audio.tts') return `${String(extra.voice || '默认旁白')} · ${Number(extra.speed || 1).toFixed(1)}x`
-    if (toolId === 'audio.music' || toolId === 'audio.sfx') return `${params.durationSec || 30}s`
-    if (params.subMode) return params.subMode
-    return params.resolution || '参数已就绪'
-  })()
-
-  /* ---------- 3. 必需输入槽位（参考类输入已收进提示词输入框，用 @图N 标记引用） ---------- */
-  const renderMultimodalSlots = () => {
-    switch (toolId) {
-      case 'video.generate':
-      case 'image.generate':
-      case 'threed.generate':
-      case 'audio.tts':
-      case 'audio.music':
-      case 'audio.sfx':
-      case 'text.llm':
-        return null
-
-      case 'image.edit':
-        return (
-          <div className="np-section">
-            <div className="slot-grid-2">
-              <InputSlotCard
-                label="待编辑底图"
-                hint="连入源图像"
-                node={imgSources[0]}
-                accent={MODALITY_COLOR.IMAGE}
-              />
-              <InputSlotCard
-                label="空间涂抹蒙版"
-                hint="点击绘制 Mask"
-                accent={MODALITY_COLOR.IMAGE}
-                onClick={onOpenSpatialPaint}
-                actionBadge="绘制"
-              />
-            </div>
-          </div>
-        )
-
-      case 'video.edit':
-        return (
-          <div className="np-section">
-            <div className="slot-grid-2">
-              <InputSlotCard
-                label="源视频片段"
-                hint="连入源视频"
-                node={vidSources[0]}
-                accent={MODALITY_COLOR.VIDEO}
-              />
-              <InputSlotCard
-                label="区域蒙版 / 选区"
-                hint="点击涂抹区域"
-                accent={MODALITY_COLOR.VIDEO}
-                onClick={onOpenSpatialPaint}
-                actionBadge="绘制"
-              />
-            </div>
-          </div>
-        )
-
-      case 'video.lipsync':
-        return (
-          <div className="np-section">
-            <div className="slot-grid-2">
-              <InputSlotCard
-                label="人物视频"
-                hint="连入说话镜头"
-                node={vidSources[0]}
-                accent={MODALITY_COLOR.VIDEO}
-              />
-              <InputSlotCard
-                label="驱动音轨"
-                hint="连入配音/对白"
-                node={audSources[0]}
-                accent={MODALITY_COLOR.AUDIO}
-              />
-            </div>
-          </div>
-        )
-
-      case 'video.character_drive':
-        return (
-          <div className="np-section">
-            <InputSlotCard
-              label="表演驱动视频"
-              hint="连入动作参考"
-              node={vidSources[0]}
-              accent={MODALITY_COLOR.VIDEO}
-            />
-          </div>
-        )
-
-      case 'video.face_swap':
-        return (
-          <div className="np-section">
-            <div className="slot-grid-2">
-              <InputSlotCard
-                label="目标视频"
-                hint="连入被替换视频"
-                node={vidSources[0]}
-                accent={MODALITY_COLOR.VIDEO}
-              />
-              <InputSlotCard
-                label="人脸参考图"
-                hint="连入清晰正脸"
-                node={imgSources[0]}
-                accent={MODALITY_COLOR.IMAGE}
-              />
-            </div>
-          </div>
-        )
-
-      case 'video.subtitle':
-        return (
-          <div className="np-section">
-            <div className="slot-grid-2">
-              <InputSlotCard
-                label="源视频"
-                hint="连入视频"
-                node={vidSources[0]}
-                accent={MODALITY_COLOR.VIDEO}
-              />
-              <InputSlotCard
-                label="字幕文档"
-                hint="连入 SRT/文本"
-                node={docSources[0]}
-                accent={MODALITY_COLOR.DOCUMENT}
-              />
-            </div>
-          </div>
-        )
-
-      default:
-        return (
-          <div className="np-section">
-            <InputSlotCard
-              label="输入源素材"
-              hint={`从左侧端口连入${toolDef?.slots[0] || '源素材'}`}
-              node={inSources[0]}
-              accent={MODALITY_COLOR[node.kind]}
-            />
-          </div>
-        )
-    }
-  }
-
   /* ---------- 4. 分品类整齐参数网格（严格 2 列对齐） ---------- */
   const renderToolSpecificParams = () => {
     switch (toolId) {
       case 'image.generate':
-        return (
-          <div className="np-grid-2">
-            <PropSelect
-              label="画幅比例"
-              value={params.ratio || '16:9'}
-              options={[
-                { value: 'auto', label: '自动' },
-                { value: '16:9', label: '16:9 横屏' },
-                { value: '9:16', label: '9:16 竖屏' },
-                { value: '1:1', label: '1:1 方形' },
-                { value: '4:3', label: '4:3 影视' },
-                { value: '3:4', label: '3:4 竖版' },
-                { value: '21:9', label: '21:9 电影' },
-              ]}
-              onChange={(v) => onUpdateParams({ ratio: v })}
-            />
-            <PropSelect
-              label="分辨率"
-              value={params.resolution || '2K'}
-              options={[
-                { value: '1K', label: '1K 标准' },
-                { value: '2K', label: '2K 高清' },
-                { value: '4K', label: '4K 超清' },
-              ]}
-              onChange={(v) => onUpdateParams({ resolution: v })}
-            />
-            <PropSelect
-              label="生成张数"
-              value={String(extra.count || 1)}
-              options={[
-                { value: '1', label: '1 张' },
-                { value: '2', label: '2 张' },
-                { value: '4', label: '4 张' },
-              ]}
-              onChange={(v) => setExtra('count', Number(v))}
-            />
-            <PropSlider
-              label={imgSources.length > 0 ? '参考图权重' : '提示词引导'}
-              value={Number(extra.strength ?? 75)}
-              min={10}
-              max={100}
-              step={5}
-              display={`${Number(extra.strength ?? 75)}%`}
-              onChange={(v) => setExtra('strength', v)}
-            />
-          </div>
-        )
+        return <MediaSettingsButton kind="image" params={params} onUpdate={onUpdateParams} />
 
       case 'image.edit':
         return (
@@ -970,41 +1068,7 @@ export default function WorkflowToolNodeBody({
         )
 
       case 'video.generate':
-        return (
-          <div className="np-section">
-            <RatioPicker value={params.ratio || '16:9'} onChange={(v) => onUpdateParams({ ratio: v })} />
-            <div className="np-grid-3">
-              <PropSelect
-                label="清晰度"
-                value={params.resolution || '768P'}
-                options={[
-                  { value: '480P', label: '480P 极速' },
-                  { value: '768P', label: '768P 高清' },
-                  { value: '1080P', label: '1080P 全高清' },
-                ]}
-                onChange={(v) => onUpdateParams({ resolution: v })}
-              />
-              <PropSelect
-                label="视频时长"
-                value={String(params.durationSec || 5)}
-                options={[
-                  { value: '4', label: '4 秒' },
-                  { value: '5', label: '5 秒' },
-                  { value: '6', label: '6 秒' },
-                  { value: '8', label: '8 秒' },
-                  { value: '10', label: '10 秒' },
-                ]}
-                onChange={(v) => onUpdateParams({ durationSec: Number(v) })}
-              />
-              <PropToggle
-                label="同步音频"
-                checked={Boolean(params.audioOn ?? true)}
-                onChange={(v) => onUpdateParams({ audioOn: v })}
-                stateLabels={['有声', '无声']}
-              />
-            </div>
-          </div>
-        )
+        return <MediaSettingsButton kind="video" params={params} onUpdate={onUpdateParams} />
 
       case 'video.edit':
         return (
@@ -1506,8 +1570,11 @@ export default function WorkflowToolNodeBody({
 
   return (
     <>
-      {/* 顶部结果预览视口 */}
-      <div className="krea-viewport">
+      {/* 顶部结果预览视口：图像 / 视频生成按所选宽高比渲染 */}
+      <div
+        className={`krea-viewport${isMediaGenTool(toolId) ? ' is-media-ratio' : ''}`}
+        style={isMediaGenTool(toolId) ? { aspectRatio: mediaAspectCss(params.ratio) } : undefined}
+      >
         {node.status === 'running' ? (
           <div className="krea-running">
             <div className="krea-running-head">
@@ -1562,45 +1629,20 @@ export default function WorkflowToolNodeBody({
         )}
       </div>
 
-      {/* 收起态：带模型品牌图标的精致单行摘要条 */}
-      {!isExpanded ? (
-        <div
-          className="krea-compact-bar"
-          onClick={(e) => {
-            e.stopPropagation()
-            onExpand()
-          }}
-        >
-          <span className="kcb-left">
-            <ModelBrandIcon vendor={currentModel?.vendor} modelId={params.model} size={16} />
-            <span className="kcb-model">{currentModel?.shortName || params.model}</span>
-            <span className="kcb-dot">·</span>
-            <span className="kcb-spec tabular">{compactSummary}</span>
-          </span>
-          <span className="kcb-action">调参 <ChevronDown size={11} /></span>
-        </div>
-      ) : (
-        /* 展开态：Krea × Luma 分区结构化参数卡 */
+      {/* 参数面板：收起态不显示，仅通过点击节点名称 / 双击节点 / 右键菜单展开 */}
+      {isExpanded && (
         <div className="krea-params" onClick={(e) => e.stopPropagation()}>
-          {/* Zone A: 模型选择器（内置品牌图标 + 悬停 Krea 模型简介卡） */}
-          {!isLocalUtility && models.length > 0 && (
-            <ModelPickerPopover
-              value={params.model}
-              models={models}
-              onSelect={(m) =>
-                onUpdateParams({
-                  model: m.id,
-                  cost: m.cost,
-                })
-              }
-            />
-          )}
+          {/* 接入参数二级菜单：展开后把接到该节点的各参数细分展示 */}
+          <InputParamsMenu
+            node={node}
+            upstream={inSources}
+            onBind={bindInput}
+            onUnbind={unbindInput}
+            onPaint={onOpenSpatialPaint}
+          />
 
-          {/* Zone B: 多模态输入槽位（自动回显上游连线缩略图） */}
-          {renderMultimodalSlots()}
-
-          {/* Zone C: 提示词 / 台本 / 指令输入（仅适用工具展示） */}
-          {showPromptBox && (
+          {/* 提示词输入区：底部一行收模型选择与工具专属参数 */}
+          {showPromptBox ? (
             <div className="krea-prompt-box">
               {node.spatial && (
                 <div className="krea-prompt-head">
@@ -1624,91 +1666,39 @@ export default function WorkflowToolNodeBody({
                 onSkillsChange={(next) => onUpdateParams({ skills: next })}
                 onPickMaterial={onPickRefMaterial}
               />
+              <div className="krea-prompt-foot">
+                {!isLocalUtility && models.length > 0 && (
+                  <ModelPickerPopover
+                    value={params.model}
+                    models={models}
+                    onSelect={(m) =>
+                      onUpdateParams({
+                        model: m.id,
+                        cost: m.cost,
+                      })
+                    }
+                  />
+                )}
+                {renderToolSpecificParams()}
+              </div>
             </div>
-          )}
-
-          {/* Zone D: 工具专属整齐参数网格 */}
-          {renderToolSpecificParams()}
-
-          {/* Zone E: 高级参数折叠抽屉（Seed 随机种子 + 全局规范继承） */}
-          {!isLocalUtility && (
-            <div className="krea-settings-acc">
-              <button type="button" className="krea-settings-head" onClick={onToggleSettings}>
-                <span>
-                  <strong>高级设置</strong>
-                  <span>Seed · 全局规范</span>
-                </span>
-                <ChevronDown
-                  size={13}
-                  style={{
-                    transform: node.settingsOpen ? 'rotate(180deg)' : 'none',
-                    transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
-                  }}
+          ) : (
+            <div className="krea-prompt-foot is-solo">
+              {!isLocalUtility && models.length > 0 && (
+                <ModelPickerPopover
+                  value={params.model}
+                  models={models}
+                  onSelect={(m) =>
+                    onUpdateParams({
+                      model: m.id,
+                      cost: m.cost,
+                    })
+                  }
                 />
-              </button>
-              {node.settingsOpen && (
-                <div className="krea-settings-body">
-                  <div className="np-adv-row">
-                    <span className="np-label">随机种子 Seed</span>
-                    <div className="np-seed-wrap">
-                      <input
-                        type="text"
-                        value={params.seed || 'Auto'}
-                        onChange={(e) => onUpdateParams({ seed: e.target.value })}
-                      />
-                      <button
-                        type="button"
-                        className="np-seed-dice"
-                        title="随机生成 Seed"
-                        onClick={() =>
-                          onUpdateParams({
-                            seed: String(Math.floor(100000 + Math.random() * 899999)),
-                          })
-                        }
-                      >
-                        <Dices size={12} />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="np-adv-row">
-                    <span className="np-label">AGENTS.md 全局规范</span>
-                    <span className={`np-spec-pill ${globalSpecInject ? 'is-on' : ''}`}>
-                      <Sparkles size={10.5} />
-                      <span>{globalSpecInject ? '已自动注入' : '已暂停'}</span>
-                    </span>
-                  </div>
-                </div>
               )}
+              {renderToolSpecificParams()}
             </div>
           )}
-
-          {/* 底部执行栏 */}
-          <div className="krea-foot">
-            <span className="krea-foot-hint">
-              {!canRunBackend
-                ? '待接入后端执行（可先编排参数）'
-                : node.status === 'done'
-                  ? node.savedInLib || hasDownstream
-                    ? '重做将建议新建分支'
-                    : '原位覆盖当前结果'
-                  : '参数就绪，可运行'}
-            </span>
-            <button
-              type="button"
-              className={canRunBackend ? 'dark-cta' : 'pill-btn is-soft'}
-              style={{ height: 31, padding: '0 14px', fontSize: 12 }}
-              disabled={node.status === 'running'}
-              onClick={onRun}
-            >
-              {!canRunBackend ? (
-                '待接入'
-              ) : (
-                <>
-                  {node.status === 'done' ? '重新运行' : '运行节点'} · ⚡{params.cost}
-                </>
-              )}
-            </button>
-          </div>
         </div>
       )}
     </>

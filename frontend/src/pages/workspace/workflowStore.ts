@@ -11,6 +11,8 @@ import {
   type ModalityKind,
 } from './atomicTools'
 import { findModelCatalogItem } from './modelCatalog'
+import { isMediaGenTool } from './mediaRatios'
+import { getToolInputParams, inputBindingIds, resolveInputBindings } from './toolInputs'
 import {
   getNodeModality,
   getPrimaryTake,
@@ -139,17 +141,25 @@ interface WorkflowUIState {
   updateWfNodeParams: (wfNodeId: string, patch: Partial<NonNullable<WorkflowNode['params']>>) => void
   /** @ 选中素材：复用/创建上游 source 节点并连线，返回分配到的 @图N 编号 */
   pickRefForToolNode: (toolWfNodeId: string, material: WorkspaceNode) => number | null
+  /** 把素材接到工具节点的指定接入参数上（复用或新建上游源节点并连线；允许多输入的参数逐条追加） */
+  bindToolNodeInput: (toolWfNodeId: string, key: string, material: WorkspaceNode) => void
+  /** 从指定接入参数上摘掉一个上游节点（解除显式绑定并断开连线） */
+  unbindToolNodeInput: (toolWfNodeId: string, key: string, srcWfNodeId: string) => void
   /** 提示词 @图N 标记 ↔ 画布连线幂等同步（删除标记时回收自动创建的上游节点） */
   syncToolNodePromptRefs: (wfNodeId: string) => void
-  toggleWfNodeSettings: (wfNodeId: string) => void
-  toggleWfNodeLiked: (wfNodeId: string) => void
   moveWfNodes: (updates: Array<{ id: string; x: number; y: number }>, pushUndo?: boolean) => void
-  connectWfEdge: (fromId: string, toId: string) => boolean
+  /** 拖拽缩放节点：同时写回位置（左/上方向手柄会带动节点原点）与自定义尺寸 */
+  resizeWfNode: (wfNodeId: string, patch: { x?: number; y?: number; w?: number; h?: number }, pushUndo?: boolean) => void
+  /** moveEdgeId：把已有连线的终点改接到 toId（拖拽输入端扯断后改接），一步完成且只记一次撤销 */
+  connectWfEdge: (fromId: string, toId: string, moveEdgeId?: string) => boolean
   deleteWfEdge: (edgeId: string) => void
   duplicateWfNode: (wfNodeId: string, withIncomingEdges?: boolean) => string | null
   deleteWfNodes: (wfNodeIds: string[]) => void
   copySelectedWfNodes: () => void
-  pasteWfNodes: () => void
+  /** 复制单个节点到剪贴板（右键菜单用），之后 Ctrl+V 粘贴到鼠标位置 */
+  copyWfNode: (wfNodeId: string) => void
+  /** 粘贴剪贴板节点：给了落点则把外框左上角对到该画布坐标，否则相对原位置偏移 */
+  pasteWfNodes: (at?: { x: number; y: number }) => void
 
   // 自由分组（单层扁平）
   groupSelectedWfNodes: (label?: string) => void
@@ -693,7 +703,6 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       y: pos ? pos.y : src ? src.y + 12 : 240,
       status: 'idle',
       savedInLib: false,
-      settingsOpen: false,
       params: {
         subMode: defaultSubMode,
         model: defaultModel,
@@ -802,7 +811,6 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       outputUrl: take?.url || '',
       outputFileRef: take?.fileRef || '',
       savedInLib: true,
-      settingsOpen: false,
       params: {
         model: snap.model || 'Qwen-Image',
         ratio: snap.ratio || '16:9',
@@ -834,10 +842,19 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
   },
 
   updateWfNodeParams: (wfNodeId, patch) => {
+    const target = get().wfNodes.find((n) => n.id === wfNodeId)
+    // 图像 / 视频生成切换宽高比：清掉旧的拖拽尺寸，让节点宽度与图像区高度重新由比例决定
+    const resetSize = 'ratio' in patch && isMediaGenTool(target?.toolId)
     set((s) => ({
-      wfNodes: s.wfNodes.map((n) =>
-        n.id === wfNodeId && n.params ? { ...n, params: { ...n.params, ...patch } } : n,
-      ),
+      wfNodes: s.wfNodes.map((n) => {
+        if (n.id !== wfNodeId || !n.params) return n
+        const next = { ...n, params: { ...n.params, ...patch } }
+        if (resetSize) {
+          next.w = undefined
+          next.h = undefined
+        }
+        return next
+      }),
     }))
     get().persistWorkflowGraph()
     if ('prompt' in patch) {
@@ -884,6 +901,62 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     return n
   },
 
+  bindToolNodeInput: (toolWfNodeId, key, material) => {
+    const { wfNodes, wfEdges } = get()
+    const tool = wfNodes.find((n) => n.id === toolWfNodeId)
+    if (!tool || tool.type !== 'tool' || !tool.params) return
+
+    const upstreamIds = wfEdges.filter((e) => e.to === toolWfNodeId).map((e) => e.from)
+    const existing = wfNodes.find(
+      (n) => upstreamIds.includes(n.id) && n.materialNodeId === material.id && n.type !== 'tool',
+    )
+
+    let srcId = existing?.id
+    if (!srcId) {
+      srcId = get().addSourceNodeFromMaterial(material, {
+        x: Math.max(24, tool.x - 340),
+        y: tool.y + upstreamIds.length * 150,
+      })
+      get().connectWfEdge(srcId, toolWfNodeId)
+      set((s) => ({
+        wfNodes: s.wfNodes.map((n) => (n.id === srcId ? { ...n, autoRefOf: toolWfNodeId } : n)),
+      }))
+    }
+
+    const multi = getToolInputParams(tool).find((x) => x.key === key)?.multiple
+    set((s) => ({
+      wfNodes: s.wfNodes.map((n) => {
+        if (n.id !== toolWfNodeId || !n.params) return n
+        // 同一份素材只保留在一行接入参数上：先从其他行摘掉，再写到目标行
+        const inputs: Record<string, string[]> = {}
+        for (const [k, v] of Object.entries(n.params.inputs || {})) {
+          const list = inputBindingIds(v).filter((id) => id !== srcId)
+          if (list.length) inputs[k] = list
+        }
+        const prev = inputs[key] || []
+        inputs[key] = multi ? (prev.includes(srcId!) ? prev : [...prev, srcId!]) : [srcId!]
+        return { ...n, params: { ...n.params, inputs } }
+      }),
+    }))
+    get().persistWorkflowGraph()
+  },
+
+  unbindToolNodeInput: (toolWfNodeId, key, srcWfNodeId) => {
+    set((s) => ({
+      wfNodes: s.wfNodes.map((n) => {
+        if (n.id !== toolWfNodeId || !n.params) return n
+        const rest = inputBindingIds(n.params.inputs?.[key]).filter((id) => id !== srcWfNodeId)
+        const inputs = { ...(n.params.inputs || {}) }
+        if (rest.length) inputs[key] = rest
+        else delete inputs[key]
+        return { ...n, params: { ...n.params, inputs } }
+      }),
+      // 断开这条上游连线，否则下一帧又会被「按模态自动落位」放回这一行
+      wfEdges: s.wfEdges.filter((e) => !(e.from === srcWfNodeId && e.to === toolWfNodeId)),
+    }))
+    get().persistWorkflowGraph()
+  },
+
   syncToolNodePromptRefs: (wfNodeId) => {
     const { wfNodes, wfEdges, wfGroups } = get()
     const tool = wfNodes.find((n) => n.id === wfNodeId)
@@ -928,19 +1001,6 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     get().persistWorkflowGraph()
   },
 
-  toggleWfNodeSettings: (wfNodeId) => {
-    set((s) => ({
-      wfNodes: s.wfNodes.map((n) => (n.id === wfNodeId ? { ...n, settingsOpen: !n.settingsOpen } : n)),
-    }))
-  },
-
-  toggleWfNodeLiked: (wfNodeId) => {
-    set((s) => ({
-      wfNodes: s.wfNodes.map((n) => (n.id === wfNodeId ? { ...n, liked: !n.liked } : n)),
-    }))
-    get().persistWorkflowGraph()
-  },
-
   moveWfNodes: (updates, pushUndo = false) => {
     if (pushUndo) get().pushWfUndo()
     const map = new Map(updates.map((u) => [u.id, u]))
@@ -953,7 +1013,25 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     get().persistWorkflowGraph()
   },
 
-  connectWfEdge: (fromId, toId) => {
+  resizeWfNode: (wfNodeId, patch, pushUndo = false) => {
+    if (pushUndo) get().pushWfUndo()
+    set((s) => ({
+      wfNodes: s.wfNodes.map((n) =>
+        n.id === wfNodeId
+          ? {
+              ...n,
+              x: patch.x != null ? Math.round(patch.x) : n.x,
+              y: patch.y != null ? Math.round(patch.y) : n.y,
+              w: patch.w != null ? Math.round(patch.w) : n.w,
+              h: patch.h != null ? Math.round(patch.h) : n.h,
+            }
+          : n,
+      ),
+    }))
+    get().persistWorkflowGraph()
+  },
+
+  connectWfEdge: (fromId, toId, moveEdgeId) => {
     if (fromId === toId) return false
     const { wfEdges, wfNodes } = get()
     const fromNode = wfNodes.find((n) => n.id === fromId)
@@ -961,7 +1039,7 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     if (!fromNode || !toNode || toNode.type === 'spec' || toNode.type === 'source' || toNode.type === 'scene3d') {
       return false
     }
-    if (wfEdges.some((e) => e.from === fromId && e.to === toId)) return false
+    if (wfEdges.some((e) => e.from === fromId && e.to === toId && e.id !== moveEdgeId)) return false
 
     // 防环检查：禁止形成 DAG 循环
     const visited = new Set<string>([toId])
@@ -983,11 +1061,19 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     }
 
     get().pushWfUndo()
-    set({
-      wfEdges: [...wfEdges, { id: `e_${Date.now().toString(36)}`, from: fromId, to: toId, status: 'pending' }],
-    })
+    if (moveEdgeId) {
+      const target = wfEdges.find((e) => e.id === moveEdgeId)
+      if (!target) return false
+      set({
+        wfEdges: wfEdges.map((e) => (e.id === moveEdgeId ? { ...e, to: toId, status: 'pending' } : e)),
+      })
+    } else {
+      set({
+        wfEdges: [...wfEdges, { id: `e_${Date.now().toString(36)}`, from: fromId, to: toId, status: 'pending' }],
+      })
+    }
     get().persistWorkflowGraph()
-    get().showToast('已连接节点数据流（双击连线可断开）')
+    get().showToast(moveEdgeId ? '已改接连线' : '已连接节点数据流（双击连线或拖出输入端可断开）')
     return true
   },
 
@@ -1065,16 +1151,26 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     get().showToast(`已复制 ${picked.length} 个画布节点`)
   },
 
-  pasteWfNodes: () => {
+  copyWfNode: (wfNodeId) => {
+    const node = get().wfNodes.find((n) => n.id === wfNodeId && n.type !== 'spec')
+    if (!node) return
+    set({ clipboard: JSON.parse(JSON.stringify([node])) })
+    get().showToast(`已复制「${node.title}」，Ctrl+V 粘贴到鼠标位置`)
+  },
+
+  pasteWfNodes: (at) => {
     const { clipboard } = get()
     if (!clipboard.length) return
     get().pushWfUndo()
+    // 有落点时把剪贴板内容的外框左上角对到光标处，实现粘贴到任意位置
+    const dx = at ? at.x - Math.min(...clipboard.map((c) => c.x)) : 44
+    const dy = at ? at.y - Math.min(...clipboard.map((c) => c.y)) : 44
     const newIds: string[] = []
     const copies = clipboard.map((src, idx) => {
       const c: WorkflowNode = JSON.parse(JSON.stringify(src))
       c.id = `n_cp_${Date.now().toString(36)}_${idx}`
-      c.x += 44
-      c.y += 44
+      c.x += dx
+      c.y += dy
       c.materialNodeId = null
       c.savedInLib = false
       c.jobId = null
@@ -1232,18 +1328,23 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       .map((e) => wfNodes.find((x) => x.id === e.from))
       .filter((x): x is WorkflowNode => Boolean(x))
 
-    // 参考顺序：有 @图N 标记的按编号升序在前，无标记的手动参考按连线顺序追加在后
+    // 参考顺序：按接入参数的行序（首帧 / 尾帧 / 参考图 …），未落入任何参数的上游按连线顺序追加在后；
+    // 标签沿用提示词里的 @图N 标记，未标记的参考直接给出接入参数名，不让模型自行判断角色
+    const bindings = resolveInputBindings(node, upstreamNodes)
+    const boundNodes = bindings.flatMap((b) => b.nodes)
+    const boundIds = new Set(boundNodes.map((u) => u.id))
+    const paramLabelById = new Map<string, string>()
+    for (const b of bindings) for (const u of b.nodes) paramLabelById.set(u.id, b.param.label)
+    const orderedUpstreams = [...boundNodes, ...upstreamNodes.filter((u) => !boundIds.has(u.id))]
     const refNByNodeId = new Map((node.params.refs || []).map((r) => [r.wfNodeId, r.n]))
-    const marked: Array<{ n: number; fileRef: string; label: string }> = []
-    const unmarked: Array<{ fileRef: string; label: string }> = []
+    const orderedRefs: Array<{ fileRef: string; label: string }> = []
     const pushRef = (up: WorkflowNode, fileRef: string) => {
       const n = refNByNodeId.get(up.id)
-      if (n != null) marked.push({ n, fileRef, label: `@图${n}` })
-      else unmarked.push({ fileRef, label: '' })
+      orderedRefs.push({ fileRef, label: n != null ? `@图${n}` : paramLabelById.get(up.id) || '' })
     }
 
     let docContext = ''
-    for (const up of upstreamNodes) {
+    for (const up of orderedUpstreams) {
       if (up.outputFileRef) pushRef(up, up.outputFileRef)
       else if (up.materialNodeId) {
         const mat = useWorkspaceStore.getState().nodes.find((m) => m.id === up.materialNodeId)
@@ -1254,8 +1355,6 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
         }
       }
     }
-    marked.sort((a, b) => a.n - b.n)
-    const orderedRefs = [...marked, ...unmarked]
     const refFileRefs = orderedRefs.map((r) => r.fileRef)
     const referenceLabels = orderedRefs.map((r) => r.label)
 
