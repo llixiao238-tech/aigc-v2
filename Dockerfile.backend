@@ -1,0 +1,50 @@
+# ============================================================================
+# AIGC Platform Backend — Multi-stage Dockerfile (China-friendly Maven mirror)
+# Build: docker compose build backend
+# ============================================================================
+
+FROM maven:3.9.9-eclipse-temurin-17 AS builder
+WORKDIR /build
+
+ARG MAVEN_MIRROR_URL=https://maven.aliyun.com/repository/public
+
+# 使用阿里云 Maven 镜像加速国内构建（如需官方源可将构建参数置空）
+RUN if [ -n "$MAVEN_MIRROR_URL" ]; then \
+      mkdir -p /root/.m2 && \
+      printf '<settings><mirrors><mirror><id>cn-mirror</id><mirrorOf>*</mirrorOf><url>%s</url></mirror></mirrors></settings>\n' "$MAVEN_MIRROR_URL" > /root/.m2/settings.xml; \
+    fi
+
+COPY pom.xml ./
+RUN mvn -B -q dependency:go-offline
+
+COPY src ./src
+RUN mvn -B -DskipTests clean package
+
+# ----------------------------------------------------------------------------
+FROM eclipse-temurin:17-jre-jammy AS runtime
+WORKDIR /opt/aigc
+
+ENV TZ=Asia/Shanghai \
+    JAVA_OPTS="-Xms512m -Xmx2048m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
+    SPRING_PROFILES_ACTIVE=prod \
+    AIGC_SKILLS_SEED=/opt/aigc/skills/skills-catalog.json
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends tzdata curl fontconfig fonts-noto-cjk && \
+    ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone && \
+    rm -rf /var/lib/apt/lists/*
+
+# 创建数据、日志、配置、技能种子目录
+RUN mkdir -p /opt/aigc/data /opt/aigc/logs /opt/aigc/config /opt/aigc/skills
+
+COPY --from=builder /build/target/*.jar /opt/aigc/app.jar
+COPY src/main/resources/skills/skills-catalog.json /opt/aigc/skills/skills-catalog.json
+
+EXPOSE 8080
+
+VOLUME ["/opt/aigc/data", "/opt/aigc/logs"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8080/actuator/health || curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/api/workshop/projects | grep -qE "^(200|401|403)$"
+
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /opt/aigc/app.jar"]

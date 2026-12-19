@@ -1,0 +1,66 @@
+# ============================================================================
+# AIGC Platform — 生产环境 Docker Compose（国内云单机起步 · 动静分离就绪）
+# 用法：
+#   1. cp .env.example .env 并填好密钥与环境变量
+#   2. 可选：node scripts/audit-and-pack-landing.mjs 生成 ./release/landing/
+#   3. docker compose up -d --build
+# ============================================================================
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        MAVEN_MIRROR_URL: ${MAVEN_MIRROR_URL:-https://maven.aliyun.com/repository/public}
+    image: aigc-backend:latest
+    container_name: aigc-backend
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      AIGC_MAX_CONCURRENT_JOBS: ${AIGC_MAX_CONCURRENT_JOBS:-8}
+      JAVA_OPTS: ${JAVA_OPTS:--Xms512m -Xmx2048m -XX:+UseG1GC -Dfile.encoding=UTF-8}
+      # 模型与安全密钥（也可改用 ./config/secrets.properties 挂载）
+      APP_SECURITY_API_KEY_AES_SECRET: ${APP_SECURITY_API_KEY_AES_SECRET:-}
+      TOKENGINE_API_KEY: ${TOKENGINE_API_KEY:-}
+      ARK_API_KEY: ${ARK_API_KEY:-}
+      COMPSHARE_API_KEY: ${COMPSHARE_API_KEY:-}
+      HUNYUAN_API_KEY: ${HUNYUAN_API_KEY:-}
+      VISUAL_REF_MODE: ${VISUAL_REF_MODE:-draft}
+      VISUAL_REF_VLM_ENABLED: ${VISUAL_REF_VLM_ENABLED:-true}
+    volumes:
+      # SQLite 数据库与生成素材持久化目录
+      - ./data:/opt/aigc/data
+      - ./logs:/opt/aigc/logs
+      # 如使用 secrets.properties 文件管理密钥，取消下行注释：
+      # - ./config/secrets.properties:/opt/aigc/config/secrets.properties:ro
+    networks:
+      - aigc-net
+
+  nginx:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+    image: aigc-nginx:latest
+    container_name: aigc-nginx
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      # 启用 HTTPS 后取消下行注释：
+      # - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # 落地页精简发布包（由 scripts/audit-and-pack-landing.mjs 生成）
+      - ./release/landing:/usr/share/nginx/landing:ro
+      # 启用 HTTPS 后挂载证书目录：
+      # - ./ssl:/etc/nginx/ssl:ro
+    networks:
+      - aigc-net
+
+networks:
+  aigc-net:
+    driver: bridge

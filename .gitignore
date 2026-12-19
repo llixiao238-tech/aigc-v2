@@ -27,6 +27,11 @@ frontend/dist/
 
 # Secrets (model API keys)
 config/secrets.properties
+.env
+.env.local
+
+# Release bundles
+release/
 
 # Local scratch
 .trae/tmp/

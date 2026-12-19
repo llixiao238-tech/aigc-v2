@@ -1,0 +1,24 @@
+# Build contexts & runtime caches
+.git
+.gitignore
+.idea
+.vscode
+.env
+data/
+logs/
+target/
+config/secrets.properties
+
+# Frontend build outputs & deps
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+
+# Local docs / heavy prototypes / scratch
+docs/
+release/
+cli/node_modules/
+*.log
+*.zip
+*.tar.gz
+*.jar
