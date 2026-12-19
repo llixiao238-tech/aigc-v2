@@ -1,0 +1,1175 @@
+/* ============================================================================
+   flow Projects Library (/workshop) — Monochrome Cinema Contact-Sheet
+   1:1 对齐首页与落地页（voice-paradigm-prototype.html）视觉 DNA：
+   - 100% 纯黑白光学暗房（#060606 基底 × #FFFFFF 反白主操作），仅项目封面承载色彩
+   - 极简单行粘性顶栏：标题计数 + 内联状态切换 | 可折叠搜索 + 更多管理 + 纯白「新建项目」
+   - 无框 16:9 影院画幅卡 + 建筑感暗房场记板空封面 + 静谧两行元数据
+   ============================================================================ */
+
+.wp-root,
+.wp-portal-root {
+  --wp-void: #060606;
+  --wp-surface: #111111;
+  --wp-elevated: #18181b;
+  --wp-hover: #222226;
+
+  --wp-ink-1: #ffffff;
+  --wp-ink-2: #a8a8a8;
+  --wp-ink-3: #787878;
+
+  --wp-inv-bg: #ffffff;
+  --wp-inv-ink: #060606;
+
+  --wp-danger: #f87171;
+  --wp-danger-bg: rgba(248, 113, 113, 0.12);
+
+  --wp-bd-hair: rgba(255, 255, 255, 0.09);
+  --wp-bd-mid: rgba(255, 255, 255, 0.18);
+  --wp-bd-strong: rgba(255, 255, 255, 0.42);
+
+  --wp-font-brand: 'Outfit', 'Syne', 'PingFang SC', 'Noto Sans SC', -apple-system, sans-serif;
+  --wp-font-sans: 'Noto Sans SC', 'PingFang SC', 'HarmonyOS Sans SC', -apple-system, 'Microsoft YaHei', sans-serif;
+  --wp-font-mono: 'Google Sans Code', 'JetBrains Mono', ui-monospace, Consolas, monospace;
+
+  --wp-ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --wp-ease-silk: cubic-bezier(0.19, 1, 0.22, 1);
+  --wp-ease-snap: cubic-bezier(0.22, 1, 0.36, 1);
+
+  font-family: var(--wp-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.wp-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--wp-void);
+  color: var(--wp-ink-1);
+  font-size: 13px;
+  line-height: 1.5;
+  isolation: isolate;
+}
+
+/* 零权重按钮复位，避免覆盖纯白主操作等具体样式 */
+:where(.wp-root, .wp-portal-root) :where(button) {
+  font-family: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.wp-root button:focus-visible,
+.wp-portal-root button:focus-visible,
+.wp-root input:focus-visible,
+.wp-portal-root input:focus-visible {
+  outline: 1.5px solid rgba(255, 255, 255, 0.72);
+  outline-offset: 2px;
+}
+
+.wp-tabular {
+  font-family: var(--wp-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 强制新建项目弹窗（StylePickerModal）在项目库内保持 100% 纯黑白暗房色调（覆盖 light 主题权重） */
+html .spm-root.wp-spm-darkroom,
+html[data-theme='light'] .spm-root.wp-spm-darkroom,
+html[data-theme='dark'] .spm-root.wp-spm-darkroom {
+  --spm-bg: #0e0e10;
+  --spm-overlay: rgba(4, 4, 5, 0.78);
+  --spm-text: #ffffff;
+  --spm-text-80: rgba(255, 255, 255, 0.84);
+  --spm-text-60: rgba(255, 255, 255, 0.62);
+  --spm-text-50: rgba(255, 255, 255, 0.48);
+  --spm-text-40: rgba(255, 255, 255, 0.38);
+  --spm-text-30: rgba(255, 255, 255, 0.28);
+  --spm-border: rgba(255, 255, 255, 0.09);
+  --spm-border-strong: rgba(255, 255, 255, 0.18);
+  --spm-panel: rgba(255, 255, 255, 0.03);
+  --spm-chip: rgba(255, 255, 255, 0.07);
+  --spm-hover: rgba(255, 255, 255, 0.06);
+  --spm-pill: #ffffff;
+  --spm-pill-text: #060606;
+  --spm-option-bg: #161619;
+  --spm-ring: rgba(255, 255, 255, 0.16);
+  --spm-shadow: 0 42px 110px rgba(0, 0, 0, 0.82);
+  --spm-cta-bg: #ffffff;
+  --spm-cta-ink: #060606;
+}
+
+/* ============================================================================
+   1. 内部平滑滚屏容器
+   ============================================================================ */
+
+.wp-scroll {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+
+.wp-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.wp-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.wp-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+.wp-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* ============================================================================
+   2. 极简粘性顶栏（单行紧凑 · 去演示案例 · 仅保留核心直达动作）
+   ============================================================================ */
+
+.wp-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(6, 6, 6, 0.82);
+  backdrop-filter: blur(18px) saturate(125%);
+  -webkit-backdrop-filter: blur(18px) saturate(125%);
+  border-bottom: 1px solid transparent;
+  transition: border-color 220ms ease, background-color 220ms ease;
+}
+
+.wp-header.is-scrolled {
+  background: rgba(6, 6, 6, 0.92);
+  border-bottom-color: var(--wp-bd-hair);
+}
+
+.wp-header-inner {
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 18px clamp(16px, 2.4vw, 32px) 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.wp-head-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.wp-title-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.wp-title {
+  margin: 0;
+  font-family: var(--wp-font-brand);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--wp-ink-1);
+}
+
+.wp-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--wp-ink-3);
+  letter-spacing: 0.01em;
+}
+
+.wp-vsep {
+  width: 1px;
+  height: 14px;
+  background: rgba(255, 255, 255, 0.13);
+  flex-shrink: 0;
+}
+
+/* 内联极简状态分段（取代冗余状态下拉按钮） */
+.wp-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.wp-tab {
+  position: relative;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--wp-ink-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  transition: color 160ms ease;
+}
+
+.wp-tab:hover {
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.wp-tab.is-active {
+  color: var(--wp-ink-1);
+  font-weight: 600;
+}
+
+.wp-tab-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  z-index: 0;
+}
+
+.wp-tab-label {
+  position: relative;
+  z-index: 1;
+}
+
+/* 右侧极简操作组：折叠搜索 + 更多管理 + 纯白新建项目 */
+.wp-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.wp-search-shell {
+  position: relative;
+  height: 34px;
+  width: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--wp-bd-hair);
+  background: rgba(255, 255, 255, 0.03);
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  transition: width 260ms var(--wp-ease-expo), border-color 180ms ease, background-color 180ms ease;
+}
+
+.wp-search-shell:hover {
+  border-color: var(--wp-bd-mid);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.wp-search-shell.is-open {
+  width: 224px;
+  background: var(--wp-surface);
+  border-color: var(--wp-bd-mid);
+}
+
+.wp-search-shell.is-open:focus-within {
+  border-color: var(--wp-bd-strong);
+}
+
+.wp-search-trigger {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--wp-ink-2);
+  transition: color 150ms ease;
+}
+
+.wp-search-shell:hover .wp-search-trigger,
+.wp-search-shell.is-open .wp-search-trigger {
+  color: var(--wp-ink-1);
+}
+
+.wp-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
+  border: none;
+  color: var(--wp-ink-1);
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 0 28px 0 2px;
+}
+
+.wp-search-input:focus,
+.wp-search-input:focus-visible {
+  outline-style: solid;
+  outline-color: transparent;
+}
+
+.wp-search-input::placeholder {
+  color: var(--wp-ink-3);
+}
+
+.wp-search-clear {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: var(--wp-ink-3);
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.wp-search-clear:hover {
+  color: var(--wp-ink-1);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.wp-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--wp-bd-hair);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--wp-ink-2);
+  display: grid;
+  place-items: center;
+  transition: color 150ms ease, border-color 160ms ease, background-color 160ms ease;
+}
+
+.wp-icon-btn:hover,
+.wp-icon-btn.is-active {
+  color: var(--wp-ink-1);
+  border-color: var(--wp-bd-mid);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* 唯一高反差纯白主按钮：新建项目 */
+.wp-primary-btn {
+  height: 34px;
+  padding: 0 15px 0 12px;
+  border-radius: 999px;
+  background: var(--wp-inv-bg);
+  color: var(--wp-inv-ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
+  transition: transform 180ms var(--wp-ease-expo), opacity 160ms ease, box-shadow 200ms ease;
+}
+
+.wp-primary-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 24px rgba(255, 255, 255, 0.14);
+}
+
+.wp-primary-btn:active {
+  transform: scale(0.97);
+}
+
+.wp-primary-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.wp-secondary-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--wp-bd-mid);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--wp-ink-1);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.wp-secondary-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--wp-bd-strong);
+}
+
+.wp-danger-btn {
+  height: 34px;
+  padding: 0 15px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.34);
+  background: rgba(248, 113, 113, 0.14);
+  color: var(--wp-danger);
+  font-size: 12.5px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+}
+
+.wp-danger-btn:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.22);
+  border-color: rgba(248, 113, 113, 0.56);
+}
+
+.wp-danger-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+/* ============================================================================
+   3. 项目影院画幅网格（3 列无框画幅 + 静谧两行脚注）
+   ============================================================================ */
+
+.wp-content {
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 12px clamp(16px, 2.4vw, 32px) 108px;
+}
+
+.wp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 26px 14px;
+}
+
+@media (max-width: 1060px) {
+  .wp-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 660px) {
+  .wp-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+
+  .wp-header-inner {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+
+  .wp-vsep {
+    display: none;
+  }
+
+  .wp-search-shell.is-open {
+    width: 168px;
+  }
+}
+
+.wp-breath-item {
+  will-change: transform, opacity;
+  transform-origin: center center;
+}
+
+.wp-card {
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  user-select: none;
+  min-width: 0;
+}
+
+/* 16:9 影院画幅容器 */
+.wp-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0d0d0f;
+  border: 1px solid var(--wp-bd-hair);
+  transition: border-color 240ms var(--wp-ease-expo), box-shadow 300ms var(--wp-ease-expo), transform 260ms var(--wp-ease-expo);
+}
+
+.wp-card:hover .wp-frame {
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.62);
+}
+
+.wp-card.is-selected .wp-frame {
+  border-color: var(--wp-ink-1);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8), 0 18px 42px rgba(0, 0, 0, 0.72);
+}
+
+.wp-cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transform: scale(1.001);
+  transition: transform 420ms var(--wp-ease-silk);
+  will-change: transform;
+}
+
+.wp-card:hover .wp-cover {
+  transform: scale(1.036);
+}
+
+/* 轻微底角光学压暗：衬托右下角画幅标记与悬停态微距深度 */
+.wp-frame-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 6, 6, 0.14) 0%,
+    rgba(6, 6, 6, 0) 34%,
+    rgba(6, 6, 6, 0) 68%,
+    rgba(6, 6, 6, 0.56) 100%
+  );
+  opacity: 0.75;
+  transition: opacity 240ms ease;
+}
+
+.wp-card:hover .wp-frame-vignette {
+  opacity: 1;
+}
+
+/* 无封面时的暗房场记板（纯黑白建筑取景框，告别廉价渐变方块） */
+.wp-slate {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 100% at 50% 0%, #17171b 0%, #0b0b0d 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.wp-slate-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+  background-size: 36px 36px;
+  mask-image: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0.9) 0%, transparent 78%);
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0.9) 0%, transparent 78%);
+  pointer-events: none;
+}
+
+.wp-slate-corner {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border-color: rgba(255, 255, 255, 0.16);
+  border-style: solid;
+  pointer-events: none;
+  transition: border-color 220ms ease;
+}
+
+.wp-card:hover .wp-slate-corner {
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.wp-slate-corner.tl { top: 13px; left: 13px; border-width: 1px 0 0 1px; }
+.wp-slate-corner.tr { top: 13px; right: 13px; border-width: 1px 1px 0 0; }
+.wp-slate-corner.bl { bottom: 13px; left: 13px; border-width: 0 0 1px 1px; }
+.wp-slate-corner.br { bottom: 13px; right: 13px; border-width: 0 1px 1px 0; }
+
+.wp-slate-glyph {
+  position: relative;
+  z-index: 1;
+  font-family: var(--wp-font-brand);
+  font-size: 30px;
+  font-weight: 500;
+  letter-spacing: -0.04em;
+  color: rgba(255, 255, 255, 0.18);
+  line-height: 1;
+  transition: color 240ms ease, transform 320ms var(--wp-ease-expo);
+}
+
+.wp-card:hover .wp-slate-glyph {
+  color: rgba(255, 255, 255, 0.32);
+  transform: scale(1.05);
+}
+
+.wp-slate-sub {
+  position: relative;
+  z-index: 1;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.24);
+}
+
+/* 画幅右下角极淡光学刻字（如 16:9 / 9:16） */
+.wp-ratio-stamp {
+  position: absolute;
+  right: 11px;
+  bottom: 9px;
+  z-index: 2;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.66);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+}
+
+/* 视频封面静默指示点 */
+.wp-video-pill {
+  position: absolute;
+  left: 11px;
+  bottom: 10px;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: rgba(8, 8, 10, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--wp-ink-1);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+.wp-card:hover .wp-video-pill.is-playing {
+  opacity: 0;
+  transform: scale(0.88);
+}
+
+/* 右上角卡片操作按钮（仅悬停/聚焦/菜单打开时显现） */
+.wp-more-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: rgba(8, 8, 10, 0.66);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.9);
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 160ms ease, transform 180ms var(--wp-ease-expo), background-color 140ms ease, border-color 140ms ease;
+}
+
+.wp-card:hover .wp-more-btn,
+.wp-card:focus-within .wp-more-btn,
+.wp-more-btn.is-open {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.wp-more-btn:hover,
+.wp-more-btn.is-open {
+  background: rgba(20, 20, 24, 0.92);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: var(--wp-ink-1);
+}
+
+@media (hover: none) {
+  .wp-more-btn {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 批量模式选择圆圈 */
+.wp-select-check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(8, 8, 10, 0.54);
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  color: var(--wp-inv-ink);
+  transition: background-color 150ms ease, border-color 150ms ease, transform 160ms var(--wp-ease-expo);
+}
+
+.wp-select-check.is-selected {
+  background: var(--wp-inv-bg);
+  border-color: var(--wp-inv-bg);
+  transform: scale(1.04);
+}
+
+/* 无框画幅下方静谧两行脚注 */
+.wp-meta {
+  padding: 10px 2px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.wp-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wp-name {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: rgba(255, 255, 255, 0.92);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 150ms ease;
+}
+
+.wp-card:hover .wp-name {
+  color: var(--wp-ink-1);
+}
+
+.wp-time {
+  font-size: 11.5px;
+  color: var(--wp-ink-3);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wp-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--wp-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wp-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--wp-ink-2);
+  flex-shrink: 0;
+}
+
+.wp-status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.86);
+  flex-shrink: 0;
+}
+
+.wp-status-dot.is-draft {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+}
+
+.wp-dot-sep {
+  opacity: 0.4;
+}
+
+/* ============================================================================
+   4. Portal 悬浮菜单（严格兼容 body zoom，零裁切）
+   ============================================================================ */
+
+.wp-popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1090;
+}
+
+.wp-popover {
+  position: fixed;
+  z-index: 1100;
+  min-width: 156px;
+  padding: 5px;
+  border-radius: 13px;
+  background: rgba(16, 16, 19, 0.96);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.78);
+  color: var(--wp-ink-1);
+  animation: wpPopIn 150ms var(--wp-ease-expo) both;
+}
+
+@keyframes wpPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.wp-pop-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.88);
+  text-align: left;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.wp-pop-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--wp-ink-1);
+}
+
+.wp-pop-item:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.wp-pop-item.is-danger {
+  color: var(--wp-danger);
+}
+
+.wp-pop-item.is-danger:hover:not(:disabled) {
+  background: var(--wp-danger-bg);
+  color: var(--wp-danger);
+}
+
+.wp-pop-badge {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--wp-ink-3);
+}
+
+.wp-pop-sep {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 4px 6px;
+}
+
+/* ============================================================================
+   5. 暗房弹窗（重命名 / 回收站）与底部批量悬浮坞
+   ============================================================================ */
+
+.wp-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(4, 4, 5, 0.76);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.wp-modal {
+  width: min(440px, 100%);
+  border-radius: 18px;
+  background: #101012;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 0 32px 84px rgba(0, 0, 0, 0.82);
+  padding: 20px;
+  color: var(--wp-ink-1);
+}
+
+.wp-modal.is-wide {
+  width: min(560px, 100%);
+}
+
+.wp-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.wp-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--wp-ink-1);
+}
+
+.wp-modal-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--wp-ink-3);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.wp-modal-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--wp-ink-1);
+}
+
+.wp-modal-desc {
+  margin: -6px 0 14px;
+  font-size: 12px;
+  color: var(--wp-ink-3);
+}
+
+.wp-text-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 13px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--wp-bd-mid);
+  color: var(--wp-ink-1);
+  font-family: inherit;
+  font-size: 13.5px;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.wp-text-input:focus,
+.wp-text-input:focus-visible {
+  border-color: var(--wp-bd-strong);
+  background: rgba(255, 255, 255, 0.06);
+  outline-style: solid;
+  outline-color: transparent;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12);
+}
+
+.wp-text-input::placeholder {
+  color: var(--wp-ink-3);
+}
+
+.wp-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.wp-trash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.wp-trash-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--wp-bd-hair);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.wp-trash-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wp-trash-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--wp-ink-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wp-trash-time {
+  font-size: 11.5px;
+  color: var(--wp-ink-3);
+}
+
+.wp-trash-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wp-trash-empty {
+  padding: 36px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--wp-ink-3);
+}
+
+/* 底部批量操作浮动胶囊 */
+.wp-batch-dock {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 12px 9px 16px;
+  border-radius: 999px;
+  background: rgba(14, 14, 16, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+}
+
+.wp-batch-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--wp-ink-2);
+  transition: color 140ms ease;
+}
+
+.wp-batch-all:hover {
+  color: var(--wp-ink-1);
+}
+
+.wp-batch-box {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.5px solid rgba(255, 255, 255, 0.42);
+  display: grid;
+  place-items: center;
+  color: var(--wp-inv-ink);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.wp-batch-box.is-checked {
+  background: var(--wp-inv-bg);
+  border-color: var(--wp-inv-bg);
+}
+
+.wp-batch-count {
+  font-size: 12.5px;
+  color: var(--wp-ink-3);
+}
+
+.wp-batch-count strong {
+  color: var(--wp-ink-1);
+  font-weight: 650;
+}
+
+/* ============================================================================
+   6. 空态与暗房骨架屏
+   ============================================================================ */
+
+.wp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 112px 24px 96px;
+  text-align: center;
+}
+
+.wp-empty-frame {
+  position: relative;
+  width: 96px;
+  height: 60px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.025);
+  display: grid;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.56);
+  margin-bottom: 20px;
+}
+
+.wp-empty-title {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--wp-ink-1);
+  margin-bottom: 6px;
+}
+
+.wp-empty-sub {
+  font-size: 13px;
+  color: var(--wp-ink-3);
+  margin-bottom: 22px;
+  max-width: 340px;
+}
+
+.wp-skel-frame {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.035) 0%,
+    rgba(255, 255, 255, 0.075) 50%,
+    rgba(255, 255, 255, 0.035) 100%
+  );
+  background-size: 200% 100%;
+  animation: wpShimmer 1.6s ease-in-out infinite;
+  border: 1px solid var(--wp-bd-hair);
+}
+
+.wp-skel-line {
+  height: 13px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.055);
+}
+
+@keyframes wpShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wp-root *,
+  .wp-portal-root * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

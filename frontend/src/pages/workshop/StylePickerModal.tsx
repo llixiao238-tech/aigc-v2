@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
 import { AnimatePresence, motion, type Variants } from 'motion/react'
 import { BookOpen, Check, ChevronDown, Clock, Film, Sparkles, X } from 'lucide-react'
@@ -69,9 +70,9 @@ interface ProjectMeta {
 
 /* ============================ Constants ============================ */
 
-const FALLBACK_GRADIENT = 'linear-gradient(135deg,#2f2f38 0%,#6d5ea8 55%,#b8a3e8 100%)'
-const AUTO_GRADIENT = 'radial-gradient(circle at 32% 26%,#3d3d46 0%,#2a2a2e 45%,#191919 100%)'
-const AUTO_DOT = 'conic-gradient(from 210deg,#8b5cf6,#22d3ee,#8b5cf6)'
+const FALLBACK_GRADIENT = 'linear-gradient(135deg,#242428 0%,#52525b 55%,#d4d4d8 100%)'
+const AUTO_GRADIENT = 'radial-gradient(circle at 32% 26%,#3a3a40 0%,#232326 48%,#111113 100%)'
+const AUTO_DOT = 'conic-gradient(from 210deg,#ffffff,#71717a,#ffffff)'
 
 interface StyleFamily {
   key: string
@@ -321,17 +322,27 @@ export default function StylePickerModal({
     })
   }
 
+  // Escape 键快速关闭弹窗
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, onCancel])
+
   if (!open) return null
 
-  return (
+  return createPortal(
     <div
-      className="spm-root"
+      className="spm-root wp-spm-darkroom"
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: 1200,
-        background: 'var(--spm-overlay)',
-        backdropFilter: 'blur(10px)',
+        background: 'rgba(4, 4, 5, 0.78)',
+        backdropFilter: 'blur(12px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -340,13 +351,16 @@ export default function StylePickerModal({
       onClick={(e) => e.target === e.currentTarget && onCancel()}
     >
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-label={isCreate ? '创建项目' : '画风与项目信息'}
         initial={{ opacity: 0, scale: 0.965, y: 14 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ type: 'spring', damping: 28, stiffness: 320 }}
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: 'min(1060px, 95vw)',
-          height: 'min(686px, 94vh)',
+          width: 'min(960px, 100%)',
+          height: 'min(640px, 100%)',
           background: 'var(--spm-bg)',
           color: 'var(--spm-text)',
           borderRadius: 24,
@@ -358,16 +372,16 @@ export default function StylePickerModal({
           position: 'relative',
         }}
       >
-        {/* 环境光 */}
+        {/* 暗房光学柔光（纯黑白，零色偏） */}
         <div
           style={{
             position: 'absolute',
-            width: 620,
-            height: 620,
-            right: -160,
+            width: 560,
+            height: 560,
+            right: -180,
             top: -260,
             borderRadius: '50%',
-            background: 'radial-gradient(circle, rgba(139,92,246,0.15) 0%, transparent 66%)',
+            background: 'radial-gradient(circle, rgba(255,255,255,0.06) 0%, transparent 66%)',
             pointerEvents: 'none',
           }}
         />
@@ -379,7 +393,7 @@ export default function StylePickerModal({
             left: -180,
             bottom: -220,
             borderRadius: '50%',
-            background: 'radial-gradient(circle, rgba(34,211,238,0.07) 0%, transparent 70%)',
+            background: 'radial-gradient(circle, rgba(255,255,255,0.035) 0%, transparent 70%)',
             pointerEvents: 'none',
           }}
         />
@@ -498,7 +512,7 @@ export default function StylePickerModal({
                 gap: 2,
                 paddingRight: 2,
                 scrollbarWidth: 'thin',
-                scrollbarColor: 'rgba(167,139,250,0.35) transparent',
+                scrollbarColor: 'rgba(255,255,255,0.22) transparent',
                 maskImage: 'linear-gradient(180deg,#000 0%,#000 92%,transparent 100%)',
                 WebkitMaskImage: 'linear-gradient(180deg,#000 0%,#000 92%,transparent 100%)',
               }}
@@ -532,13 +546,22 @@ export default function StylePickerModal({
                     height: 48px;
                     padding: 0 18px;
                     border: none;
+                    border-bottom: 1px solid transparent;
                     background: transparent;
-                    outline: none;
+                    outline-style: solid;
+                    outline-color: transparent;
                     color: var(--spm-text);
                     font-size: 23px;
                     font-weight: 700;
                     letter-spacing: -0.015em;
                     text-align: center;
+                    transition: border-color 180ms ease;
+                  }
+                  .spm-name input:focus,
+                  .spm-name input:focus-visible {
+                    outline-style: solid;
+                    outline-color: transparent;
+                    border-bottom-color: rgba(255, 255, 255, 0.16);
                   }
                   .spm-name input::placeholder { color: transparent; }
                   /* 空值时用自绘光标，避免和原生光标重叠 */
@@ -562,7 +585,7 @@ export default function StylePickerModal({
                     width: 2px;
                     height: 23px;
                     border-radius: 2px;
-                    background: var(--accent);
+                    background: var(--spm-text);
                     animation: spm-caret-blink 1.1s steps(1, end) infinite;
                   }
                   @keyframes spm-caret-blink {
@@ -618,7 +641,7 @@ export default function StylePickerModal({
                 flexShrink: 0,
               }}
             >
-              {/* 旋转光环 */}
+              {/* 旋转光环（纯白光学暗房微光） */}
               <motion.div
                 animate={{ rotate: 360 }}
                 transition={{ duration: 26, repeat: Infinity, ease: 'linear' }}
@@ -627,8 +650,8 @@ export default function StylePickerModal({
                   inset: -14,
                   borderRadius: '50%',
                   background:
-                    'conic-gradient(from 0deg, rgba(167,139,250,0) 0deg, rgba(167,139,250,0.5) 70deg, rgba(103,232,249,0.35) 150deg, rgba(167,139,250,0) 260deg, rgba(167,139,250,0.35) 330deg, rgba(167,139,250,0) 360deg)',
-                  filter: 'blur(8px)',
+                    'conic-gradient(from 0deg, rgba(255,255,255,0) 0deg, rgba(255,255,255,0.38) 70deg, rgba(255,255,255,0.18) 150deg, rgba(255,255,255,0) 260deg, rgba(255,255,255,0.22) 330deg, rgba(255,255,255,0) 360deg)',
+                  filter: 'blur(9px)',
                 }}
               />
               {/* 轨道光点 */}
@@ -646,8 +669,8 @@ export default function StylePickerModal({
                     height: 5,
                     marginLeft: -2.5,
                     borderRadius: '50%',
-                    background: '#e9d5ff',
-                    boxShadow: '0 0 14px 3px rgba(167,139,250,0.7)',
+                    background: '#ffffff',
+                    boxShadow: '0 0 12px 2px rgba(255,255,255,0.65)',
                   }}
                 />
               </motion.div>
@@ -840,24 +863,25 @@ export default function StylePickerModal({
               disabled={submitting}
               style={{
                 height: 40,
-                padding: '0 30px',
-                borderRadius: 11,
+                padding: '0 28px',
+                borderRadius: 9999,
                 border: 'none',
-                background: 'linear-gradient(135deg,#8b5cf6 0%,#a855f7 100%)',
-                color: '#fff',
+                background: 'var(--spm-cta-bg, #ffffff)',
+                color: 'var(--spm-cta-ink, #060606)',
                 fontSize: 13,
                 fontWeight: 700,
                 cursor: submitting ? 'default' : 'pointer',
                 opacity: submitting ? 0.7 : 1,
-                boxShadow: '0 10px 30px rgba(139,92,246,0.38)',
+                boxShadow: '0 10px 28px rgba(0,0,0,0.45)',
               }}
             >
-              {submitting ? (isCreate ? '创建中…' : '保存中…') : isCreate ? '创建并写剧本' : '保存'}
+              {submitting ? (isCreate ? '创建中…' : '保存中…') : isCreate ? '创建项目' : '保存'}
             </motion.button>
           </div>
         </div>
       </motion.div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -989,8 +1013,8 @@ function OutlookCard({
             width: 20,
             height: 20,
             borderRadius: 7,
-            background: 'rgba(167,139,250,0.14)',
-            color: '#c4b5fd',
+            background: 'rgba(255,255,255,0.09)',
+            color: 'rgba(255,255,255,0.88)',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -1119,7 +1143,7 @@ function OutlookCard({
                   }}
                 >
                   <span>{opt}</span>
-                  {active && <Check size={13} style={{ color: '#a78bfa', flexShrink: 0 }} />}
+                  {active && <Check size={13} style={{ color: '#ffffff', flexShrink: 0 }} />}
                 </button>
               )
             })}
@@ -1199,8 +1223,8 @@ function SliderCard({
             width: 20,
             height: 20,
             borderRadius: 7,
-            background: 'rgba(167,139,250,0.14)',
-            color: '#c4b5fd',
+            background: 'rgba(255,255,255,0.09)',
+            color: 'rgba(255,255,255,0.88)',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -1301,7 +1325,7 @@ function SliderCard({
               onChange={(e) => onChange(Number(e.target.value))}
               style={{
                 width: '100%',
-                accentColor: '#a78bfa',
+                accentColor: '#ffffff',
                 cursor: unlimited ? 'default' : 'pointer',
                 opacity: unlimited ? 0.35 : 1,
               }}
@@ -1331,9 +1355,9 @@ function SliderCard({
                   width: '100%',
                   height: 30,
                   borderRadius: 9,
-                  border: `1px solid ${unlimited ? '#a78bfa' : 'var(--spm-border)'}`,
-                  background: unlimited ? 'rgba(167,139,250,0.16)' : 'var(--spm-chip)',
-                  color: unlimited ? '#c4b5fd' : 'var(--spm-text-60)',
+                  border: `1px solid ${unlimited ? 'rgba(255,255,255,0.68)' : 'var(--spm-border)'}`,
+                  background: unlimited ? 'rgba(255,255,255,0.14)' : 'var(--spm-chip)',
+                  color: unlimited ? '#ffffff' : 'var(--spm-text-60)',
                   fontSize: 12,
                   fontWeight: 600,
                   cursor: 'pointer',

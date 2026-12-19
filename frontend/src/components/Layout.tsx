@@ -26,7 +26,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     location.pathname.includes('/episodes/') ||
     location.pathname.includes('/workspace')
 
-  const isCinema = location.pathname === '/home' || location.pathname === '/'
+  const isCinema =
+    location.pathname === '/home' ||
+    location.pathname === '/' ||
+    location.pathname === '/workshop' ||
+    location.pathname === '/workshop/'
 
   return (
     <div className="app-shell">

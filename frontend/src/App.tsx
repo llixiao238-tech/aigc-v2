@@ -94,7 +94,15 @@ function AnimatedRoutes() {
         animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0, y: -4 }}
         transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-        style={{ height: '100%', overflow: location.pathname === '/home' ? 'hidden' : 'auto' }}
+        style={{
+          height: '100%',
+          overflow:
+            location.pathname === '/home' ||
+            location.pathname === '/workshop' ||
+            location.pathname === '/workshop/'
+              ? 'hidden'
+              : 'auto',
+        }}
       >
         <Suspense fallback={<PageLoading />}>
           <Routes location={location}>

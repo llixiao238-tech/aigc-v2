@@ -1,694 +1,506 @@
 /* ============================================================================
-   AIGC Studio Home — 模板轮播与导演参数配置数据
-   对齐平台 v4 统一模态色系与真实模型目录（MODEL_CATALOG）
+   flow Home — 精选 Hero × 双态交互瀑布流 × 双向参考体系数据
+   - 仅作品影像与参考素材承载色彩，UI 骨架保持纯黑白暗房灯箱美学
+   - 每项均对应平台真实模型目录（MODEL_CATALOG）与真实成套参考/成片素材
    ============================================================================ */
 
-export type TemplateCategory =
-  | 'all'
-  | 'film'
-  | 'drama'
-  | 'ad'
-  | 'mv'
-  | 'concept'
+export type AgentRefGroupKey = 'style' | 'camera' | 'lens' | 'color' | 'light'
 
-export interface TemplateCategoryItem {
-  id: TemplateCategory
+export interface AgentRefPreset {
+  id: string
+  group: AgentRefGroupKey
+  groupLabel: string
   label: string
+  /** 色彩 / 光影 / 美学双色光学色标（用于右侧 Agent 参考胶囊的精致视觉锚点） */
+  swatch?: [string, string]
 }
 
-export const TEMPLATE_CATEGORIES: TemplateCategoryItem[] = [
-  { id: 'all', label: '全部灵感' },
-  { id: 'film', label: '影视大片' },
-  { id: 'drama', label: '短剧漫剧' },
-  { id: 'ad', label: '商业广告' },
-  { id: 'mv', label: '音乐 MV' },
-  { id: 'concept', label: '概念美学' },
-]
-
-export type DirectorSlotKey =
-  | 'cast'
-  | 'style'
-  | 'camera'
-  | 'lens'
-  | 'color'
-  | 'light'
-  | 'location'
-  | 'sound'
-
-export type AspectRatioOption = 'AUTO' | '16:9' | '9:16' | '1:1' | '21:9' | '4:3' | '3:4'
-export type QualityOption = '720p' | '1080p' | '2K' | '4K'
-export type ReferenceMode = 'references' | 'frames' | 'text'
-
-export interface VideoTypePreset {
+export interface HomeUserRef {
   id: string
-  label: string
-  shortLabel: string
-  ratio: AspectRatioOption
-  duration: number
-  modality: 'VIDEO' | 'IMAGE'
-  styleKey: string | null
-  desc: string
-  accent: string
+  url: string
+  kind: 'image' | 'video'
+  name: string
+  isLocalObjectUrl?: boolean
 }
 
-export const VIDEO_TYPE_PRESETS: VideoTypePreset[] = [
-  {
-    id: 'cinema-film',
-    label: '影视短片',
-    shortLabel: '影视短片',
-    ratio: '16:9',
-    duration: 10,
-    modality: 'VIDEO',
-    styleKey: 'realistic',
-    desc: '16:9 宽银幕电影叙事 · 10s',
-    accent: '#4bb8a9',
-  },
-  {
-    id: 'short-drama',
-    label: '竖屏短剧',
-    shortLabel: '竖屏短剧',
-    ratio: '9:16',
-    duration: 10,
-    modality: 'VIDEO',
-    styleKey: 'urban',
-    desc: '9:16 强冲突人物特写 · 10s',
-    accent: '#eb4d98',
-  },
-  {
-    id: 'guofeng-anime',
-    label: '动漫漫剧',
-    shortLabel: '动漫漫剧',
-    ratio: '16:9',
-    duration: 10,
-    modality: 'VIDEO',
-    styleKey: 'guofeng',
-    desc: '16:9 院线级动画分镜 · 10s',
-    accent: '#3a82f6',
-  },
-  {
-    id: 'commercial-ad',
-    label: '商业广告',
-    shortLabel: '商业广告',
-    ratio: '16:9',
-    duration: 8,
-    modality: 'VIDEO',
-    styleKey: 'realistic',
-    desc: '高定产品质感与棚拍打光 · 8s',
-    accent: '#f59e0b',
-  },
-  {
-    id: 'music-video',
-    label: '音乐 MV',
-    shortLabel: '音乐 MV',
-    ratio: '21:9',
-    duration: 10,
-    modality: 'VIDEO',
-    styleKey: 'hk-film',
-    desc: '21:9 节奏卡点与氛围光影 · 10s',
-    accent: '#4bc068',
-  },
-  {
-    id: 'concept-still',
-    label: '概念静帧',
-    shortLabel: '概念静帧',
-    ratio: '3:4',
-    duration: 5,
-    modality: 'IMAGE',
-    styleKey: 'realistic',
-    desc: '高精影视美术设定与定妆照',
-    accent: '#7c5cff',
-  },
-]
-
-export interface ShowcaseReelItem {
-  id: string
-  title: string
-  category: Exclude<TemplateCategory, 'all'>
-  categoryLabel: string
-  image: string
-  /** 可选真实 MP4/WebM 视频地址；存在时在当前聚焦/悬停卡片挂载单个 <video data-wall-clip="true"> 播放 */
-  videoSrc?: string
-  aspect: 'portrait' | 'landscape' | 'tall' | 'editorial'
-  duration: string
-  hasAudio: boolean
-  featured?: boolean
+export interface HomeComposerSeed {
   prompt: string
   modelId: string
-  videoTypeId: string
-  ratio: AspectRatioOption
+  ratio: string
+  resolution: string
   durationSec: number
-  directorTags: Partial<Record<DirectorSlotKey, string>>
+  audioOn: boolean
+  userRefs: HomeUserRef[]
+  agentRefIds: string[]
 }
 
-export const SHOWCASE_REELS: ShowcaseReelItem[] = [
-  {
-    id: 'mirror-steps',
-    title: '镜中石阶',
-    category: 'drama',
-    categoryLabel: '短剧漫剧',
-    image: '/home-reels/reel-mirror-steps.jpg',
-    aspect: 'tall',
-    duration: '10s',
-    hasAudio: true,
-    featured: true,
-    prompt:
-      '两名身着剪裁利落绛红西装的演员沿着海滨白色石阶缓缓下行，抬着一面极简金框落地镜，镜面完整映出清透的蓝绿海平线与流动云影，35mm 胶片颗粒，跟拍推进',
-    modelId: 'doubao-seedance-2-0-260128',
-    videoTypeId: 'short-drama',
-    ratio: '9:16',
-    durationSec: 10,
-    directorTags: {
-      style: '胶片实拍',
-      camera: '低角度跟拍',
-      lens: '35mm 纪实',
-      color: '柯达 Portra',
-      light: '自然斜阳',
-    },
-  },
-  {
-    id: 'rain-harbor',
-    title: '雨夜霓虹港',
-    category: 'film',
-    categoryLabel: '影视大片',
-    image: '/home-reels/reel-rain-harbor.jpg',
-    aspect: 'landscape',
-    duration: '10s',
-    hasAudio: true,
-    featured: true,
-    prompt:
-      '暮色细雨浸湿港城石板长巷，身着深炭色风衣的旅人驻足在暖琥珀与薄荷青玻璃雨棚下，地面水洼倒映柔和光斑，镜头从远景缓慢推近人物侧脸',
-    modelId: 'MiniMax-H3',
-    videoTypeId: 'cinema-film',
-    ratio: '16:9',
-    durationSec: 10,
-    directorTags: {
-      style: '写实电影',
-      camera: '缓推中景',
-      lens: '50mm 标准',
-      color: '王家卫青橙',
-      light: '雨夜柔光',
-      location: '雨夜街巷',
-    },
-  },
-  {
-    id: 'sleeper-train',
-    title: '雪原卧铺列车',
-    category: 'film',
-    categoryLabel: '影视大片',
-    image: '/home-reels/reel-sleeper-train.jpg',
-    aspect: 'landscape',
-    duration: '10s',
-    hasAudio: true,
-    featured: true,
-    prompt:
-      '复古红木卧铺列车穿行于蓝调暮色雪松林间，车厢过道黄铜壁灯洒下暖橘柔光，丝绒门帘微晃，一道旅客剪影静立在发光包厢门口，对称构图缓推',
-    modelId: 'MiniMax-H3',
-    videoTypeId: 'cinema-film',
-    ratio: '16:9',
-    durationSec: 10,
-    directorTags: {
-      style: '写实电影',
-      camera: '对称推轨',
-      lens: '35mm 纪实',
-      color: '温暖琥珀',
-      light: '钨丝暖灯',
-      location: '雪山列车',
-    },
-  },
-  {
-    id: 'night-station',
-    title: '午夜加油站',
-    category: 'film',
-    categoryLabel: '影视大片',
-    image: '/home-reels/reel-night-station.jpg',
-    aspect: 'landscape',
-    duration: '10s',
-    hasAudio: true,
-    prompt:
-      '深夜空旷的公路加油站，顶棚冷白荧光灯与远处暖黄路灯交错照亮湿润柏油路面，远处警灯微弱闪烁，广角对称固定机位缓缓推进，强烈悬疑氛围',
-    modelId: 'MiniMax-H3',
-    videoTypeId: 'cinema-film',
-    ratio: '16:9',
-    durationSec: 10,
-    directorTags: {
-      style: '悬疑暗调',
-      camera: '对称构图',
-      lens: '24mm 广角',
-      color: '青橙对比',
-      light: '雨夜柔光',
-      sound: '雨声街噪',
-    },
-  },
-  {
-    id: 'moon-bridge',
-    title: '月夜跨海桥',
-    category: 'mv',
-    categoryLabel: '音乐 MV',
-    image: '/home-reels/reel-moon-bridge.jpg',
-    aspect: 'landscape',
-    duration: '10s',
-    hasAudio: true,
-    featured: true,
-    prompt:
-      '满月悬于深蓝夜空，低角度贴地高速穿行在空旷跨海大桥双黄线中央，远处城市天际线泛着暖金光晕，海面浮起细碎月光波纹，电影宽银幕动态感',
-    modelId: 'doubao-seedance-2-0-260128',
-    videoTypeId: 'music-video',
-    ratio: '21:9',
-    durationSec: 10,
-    directorTags: {
-      style: '港风胶片',
-      camera: '一镜到底',
-      lens: '变形宽银幕',
-      color: '蓝调夜色',
-      light: '晴空自然光',
-      sound: '音乐 + 音效',
-    },
-  },
-  {
-    id: 'vintage-radio',
-    title: '旧频段收音机',
-    category: 'ad',
-    categoryLabel: '商业广告',
-    image: '/home-reels/reel-vintage-radio.jpg',
-    aspect: 'portrait',
-    duration: '8s',
-    hasAudio: true,
-    prompt:
-      '深橄榄绿复古便携收音机棚拍微距镜头，编织扬声器网布与泛黄刻度盘呈现细腻磨损纹理，金属旋钮轻转发出清脆阻尼咔哒声，柔光慢速环绕',
-    modelId: 'MiniMax-H3',
-    videoTypeId: 'commercial-ad',
-    ratio: '3:4',
-    durationSec: 8,
-    directorTags: {
-      style: '棚拍商业',
-      camera: '极近微距',
-      lens: '100mm 微距',
-      color: '莫兰迪浅暖',
-      light: '自然斜阳',
-      location: '极简影棚',
-    },
-  },
-  {
-    id: 'night-store',
-    title: '深夜便利店',
-    category: 'drama',
-    categoryLabel: '短剧漫剧',
-    image: '/home-reels/reel-night-store.jpg',
-    aspect: 'landscape',
-    duration: '10s',
-    hasAudio: true,
-    prompt:
-      '雨夜旧街便利店内部，顶灯冷青荧光照在斑驳收银台与绿色老式收音机上，玻璃门外雨雾中路灯泛出暖橙光晕，缓慢横移长镜头酝酿戏剧张力',
-    modelId: 'doubao-seedance-2-0-260128',
-    videoTypeId: 'cinema-film',
-    ratio: '16:9',
-    durationSec: 10,
-    directorTags: {
-      style: '悬疑暗调',
-      camera: '中景叙事',
-      lens: '35mm 纪实',
-      color: '王家卫青橙',
-      light: '雨夜柔光',
-      location: '复古餐车',
-    },
-  },
-  {
-    id: 'actor-portrait',
-    title: '老陈情绪特写',
-    category: 'drama',
-    categoryLabel: '短剧漫剧',
-    image: '/home-reels/reel-actor-portrait.jpg',
-    aspect: 'portrait',
-    duration: '6s',
-    hasAudio: true,
-    prompt:
-      '电影人像特写，身着深灰粗针毛衣的中年男子眼神克制地抬起头，喉结微动欲言又止，85mm 浅景深精准保留皮肤质感与细微眼神光',
-    modelId: 'MiniMax-H3',
-    videoTypeId: 'short-drama',
-    ratio: '3:4',
-    durationSec: 6,
-    directorTags: {
-      cast: '独白旁白者',
-      style: '胶片实拍',
-      camera: '近景特写',
-      lens: '85mm 人像',
-      color: '莫兰迪浅暖',
-      sound: '人物对白同步',
-    },
-  },
-  {
-    id: 'editorial-closeup',
-    title: '海岸定妆肖像',
-    category: 'ad',
-    categoryLabel: '商业广告',
-    image: '/home-reels/reel-editorial-closeup.jpg',
-    aspect: 'portrait',
-    duration: '6s',
-    hasAudio: false,
-    prompt:
-      '高定美妆与人物定妆测试镜头，细腻自然皮肤光泽与金色耳环微动，人物轻轻转头直视镜头，棚拍柔光箱勾勒干净面部明暗过渡',
-    modelId: 'doubao-seedream-5-0-pro-260628',
-    videoTypeId: 'concept-still',
-    ratio: '3:4',
-    durationSec: 6,
-    directorTags: {
-      style: '棚拍商业',
-      camera: '近景特写',
-      lens: '85mm 人像',
-      color: '柯达 Portra',
-      light: '自然斜阳',
-    },
-  },
-  {
-    id: 'director-filmstrip',
-    title: '胶片导演台',
-    category: 'concept',
-    categoryLabel: '概念美学',
-    image: '/skill-covers/e2868b61a94e52f5a48b0b18973a4154.webp',
-    aspect: 'landscape',
-    duration: '8s',
-    hasAudio: true,
-    prompt:
-      '昏暗剪辑室桌面台灯泛起暖金柔光，一卷 35mm 发光胶片悬浮掠过手写分镜剧本，每一帧格内依次流转奇幻雪山与古堡动态画面，微距穿行推近',
-    modelId: 'wan3.0-video-prime',
-    videoTypeId: 'guofeng-anime',
-    ratio: '16:9',
-    durationSec: 8,
-    directorTags: {
-      style: '写实电影',
-      camera: '缓推中景',
-      lens: '50mm 标准',
-      color: '温暖琥珀',
-      light: '钨丝暖灯',
-    },
-  },
-  {
-    id: 'trench-portrait',
-    title: '风衣定妆试镜',
-    category: 'drama',
-    categoryLabel: '短剧漫剧',
-    image: '/home-reels/reel-trench-portrait.jpg',
-    aspect: 'editorial',
-    duration: '6s',
-    hasAudio: true,
-    prompt:
-      '短发卡其风衣女主角试镜中近景，轻微呼吸与目光流转，极简中性灰影棚背景下呈现干净真实的院线级东方人像质感',
-    modelId: 'MiniMax-H3',
-    videoTypeId: 'cinema-film',
-    ratio: '4:3',
-    durationSec: 6,
-    directorTags: {
-      cast: '都市女主',
-      style: '写实电影',
-      camera: '近景特写',
-      lens: '50mm 标准',
-      color: '莫兰迪浅暖',
-    },
-  },
-  {
-    id: 'obsidian-silk',
-    title: '黑曜石流体雕塑',
-    category: 'concept',
-    categoryLabel: '概念美学',
-    image: '/craft-assets/obsidian-metallic-silk.jpg',
-    aspect: 'editorial',
-    duration: '8s',
-    hasAudio: false,
-    prompt:
-      '暗调棚拍微距镜头，如液态黑曜石般的金属丝绸曲面在柔和冷白轮廓光下缓慢起伏折射，丝滑高定材质流体动效',
-    modelId: 'MiniMax-H3',
-    videoTypeId: 'commercial-ad',
-    ratio: '16:9',
-    durationSec: 8,
-    directorTags: {
-      style: '棚拍商业',
-      camera: '固定机位',
-      lens: '100mm 微距',
-      color: '极简冷调',
-      light: '轮廓逆光',
-    },
-  },
-  {
-    id: 'wabi-shadow',
-    title: '和纸斜阳静物',
-    category: 'concept',
-    categoryLabel: '概念美学',
-    image: '/craft-assets/wabi-architecture-light.jpg',
-    aspect: 'editorial',
-    duration: '6s',
-    hasAudio: false,
-    prompt:
-      '极简建筑素水泥墙面与洞石长台，一道锋利的几何斜阳随时间缓缓移动，陶土红圆球投下干净拉长的静谧影线，固定机位延时摄影质感',
-    modelId: 'doubao-seedream-5-0-pro-260628',
-    videoTypeId: 'concept-still',
-    ratio: '16:9',
-    durationSec: 6,
-    directorTags: {
-      style: '极简建筑',
-      camera: '固定机位',
-      lens: '50mm 标准',
-      color: '莫兰迪浅暖',
-      light: '自然斜阳',
-    },
-  },
-]
-
-/* ===================== 导演 8 维参数面板配置 ===================== */
-
-export interface DirectorSlotMeta {
-  key: DirectorSlotKey
-  label: string
-  tileLabel: string
-  subtitle: string
-  accent: string
-  groups: {
-    title: string
-    options: {
-      label: string
-      hint?: string
-      swatch?: [string, string]
-    }[]
-  }[]
+export interface HomeHeroItem {
+  id: string
+  mediaKind: 'image' | 'video'
+  image: string
+  videoSrc?: string
+  /** 右侧与 16:9 主画幅严格等高的参考素材列（3~4 张） */
+  references: HomeUserRef[]
+  prompt: string
+  modelId: string
+  /** 左下角极淡淡小字 `created by flow · ${modelDisplay}` */
+  modelDisplay: string
+  ratio: string
+  resolution: string
+  durationSec?: number
+  audioOn?: boolean
+  agentRefIds: string[]
+  eager?: boolean
 }
 
-export const DIRECTOR_SLOTS: DirectorSlotMeta[] = [
-  {
-    key: 'cast',
-    label: '角色',
-    tileLabel: '添加角色',
-    subtitle: '快速指定出镜人物原型，或在输入框中输入 @ 引用项目资产库角色',
-    accent: '#f59e0b',
-    groups: [
-      {
-        title: '常用角色原型',
-        options: [
-          { label: '风衣侦探', hint: '沉稳冷峻 · 写实男主' },
-          { label: '国风剑客', hint: '青墨长袍 · 少年侠气' },
-          { label: '都市女主', hint: '驼色风衣 · 细腻微表情' },
-          { label: '未来机师', hint: '极简机能 · 动画主角' },
-          { label: '双人对手戏', hint: '强戏剧张力构图' },
-          { label: '独白旁白者', hint: '安静克制 · 情绪特写' },
-        ],
-      },
-    ],
-  },
-  {
-    key: 'style',
-    label: '画风',
-    tileLabel: '添加画风',
-    subtitle: '匹配平台内置影视与动漫美术风格体系',
-    accent: '#3a82f6',
-    groups: [
-      {
-        title: '实拍影视',
-        options: [
-          { label: '写实电影', hint: '35mm 院线摄影质感' },
-          { label: '港风胶片', hint: '潮湿夜色 · 柔和晕影' },
-          { label: '悬疑暗调', hint: '高反差影调 · 紧张氛围' },
-          { label: '棚拍商业', hint: '干净焦散 · 高定质感' },
-          { label: '纪实手持', hint: '自然抓拍 · 临场呼吸感' },
-          { label: '胶片实拍', hint: 'A24 文艺细腻颗粒' },
-        ],
-      },
-      {
-        title: '动漫与风格化',
-        options: [
-          { label: '国风动漫', hint: '东方意境 · 院线级光影' },
-          { label: '日系赛璐璐', hint: '清透色彩 · 细腻云层' },
-          { label: '水墨丹青', hint: '写意留白 · 流动墨韵' },
-          { label: '皮克斯 3D', hint: '次表面散射 · 灵动表演' },
-          { label: '赛博朋克', hint: '雨夜霓虹 · 机械细节' },
-          { label: '极简建筑', hint: '克制留白 · 几何秩序' },
-        ],
-      },
-    ],
-  },
-  {
-    key: 'camera',
-    label: '运镜',
-    tileLabel: '添加运镜',
-    subtitle: '精准控制景别、机位角度与电影摄影机轨迹',
-    accent: '#4bb8a9',
-    groups: [
-      {
-        title: '景别 Framing',
-        options: [
-          { label: '大远景', hint: '交待宏大空间环境' },
-          { label: '全景定场', hint: '完整呈现人物与环境' },
-          { label: '中景叙事', hint: '对白与肢体动作核心' },
-          { label: '近景特写', hint: '放大微表情与眼神光' },
-          { label: '极近微距', hint: '质感与道具细节冲击' },
-          { label: '对称构图', hint: '建筑感秩序镜头' },
-        ],
-      },
-      {
-        title: '机位运动 Motion',
-        options: [
-          { label: '固定机位', hint: '克制沉稳 · 突出画面内部动势' },
-          { label: '缓推中景', hint: 'Dolly In · 聚焦情绪升温' },
-          { label: '低角度跟拍', hint: '赋予人物压迫与气场' },
-          { label: '对称推轨', hint: '纵深走廊稳定前推' },
-          { label: '环绕运镜', hint: '360° 空间张力与高潮时刻' },
-          { label: '航拍拉升', hint: '无人机宏大收尾/开场' },
-          { label: '滑动变焦', hint: '希区柯克式眩晕冲击' },
-          { label: '一镜到底', hint: '连续空间调度穿行' },
-        ],
-      },
-    ],
-  },
-  {
-    key: 'lens',
-    label: '镜头',
-    tileLabel: '添加镜头',
-    subtitle: '选择焦段与光学特性，塑造空间透视与景深虚化',
-    accent: '#7c5cff',
-    groups: [
-      {
-        title: '电影镜头焦段',
-        options: [
-          { label: '24mm 广角', hint: '开阔空间与环境纵深' },
-          { label: '35mm 纪实', hint: '经典叙事黄金焦段' },
-          { label: '50mm 标准', hint: '贴近人眼自然透视' },
-          { label: '85mm 人像', hint: '奶油虚化 · 人物肖像' },
-          { label: '变形宽银幕', hint: '椭圆形焦外与横向拉丝眩光' },
-          { label: '100mm 微距', hint: '极致产品与皮肤纹理细节' },
-        ],
-      },
-    ],
-  },
-  {
-    key: 'color',
-    label: '调色',
-    tileLabel: '添加调色',
-    subtitle: '锁定成片色彩科学、胶片 LUT 与冷暖倾向',
-    accent: '#eb4d98',
-    groups: [
-      {
-        title: '影视色彩风格',
-        options: [
-          { label: '柯达 Portra', hint: '温润肤色 · 经典胶片', swatch: ['#e6b89c', '#5b7b7a'] },
-          { label: '王家卫青橙', hint: '浓郁翡翠青与琥珀暖', swatch: ['#227c70', '#e58e3d'] },
-          { label: '温暖琥珀', hint: '黄昏金调 · 柔和怀旧', swatch: ['#d98a3c', '#5c341d'] },
-          { label: '蓝调夜色', hint: '静谧暮蓝 · 都市孤独感', swatch: ['#243b6b', '#7fa1c3'] },
-          { label: '莫兰迪浅暖', hint: '低饱和哑光高级灰', swatch: ['#c7beb0', '#8d8b84'] },
-          { label: '极简冷调', hint: '冷银黑曜 · 科技感', swatch: ['#1e222a', '#94a3b8'] },
-          { label: '青橙对比', hint: '商业大片高对比色彩', swatch: ['#0ea5a4', '#f97316'] },
-          { label: '高反差黑白', hint: '经典黑白胶片银盐质感', swatch: ['#18181b', '#e4e4e7'] },
-        ],
-      },
-    ],
-  },
-  {
-    key: 'light',
-    label: '灯光',
-    tileLabel: '添加灯光',
-    subtitle: '定义主光方向、色温反差与空气体积光氛围',
-    accent: '#f59e0b',
-    groups: [
-      {
-        title: '布光方案',
-        options: [
-          { label: '黄金时刻', hint: '低角度暖金逆光与长影' },
-          { label: '自然斜阳', hint: '干净建筑几何明暗切线' },
-          { label: '窗影斜阳', hint: '百叶窗/树影柔斑焦散' },
-          { label: '雨夜柔光', hint: '潮湿漫反射与微弱霓虹' },
-          { label: '钨丝暖灯', hint: '室内 3200K 温馨氛围光' },
-          { label: '霓虹逆光', hint: '双色冷暖轮廓边缘勾光' },
-          { label: '轮廓逆光', hint: '高级棚拍暗调雕塑感' },
-          { label: '晴空自然光', hint: '通透明亮 · 柔和天光' },
-        ],
-      },
-    ],
-  },
-  {
-    key: 'location',
-    label: '场景',
-    tileLabel: '添加场景',
-    subtitle: '快速设定故事发生的空间基底与环境细节',
-    accent: '#8b5e3c',
-    groups: [
-      {
-        title: '影视场景预设',
-        options: [
-          { label: '雨夜街巷', hint: '湿润石板路与霓虹倒影' },
-          { label: '海滨石阶', hint: '地中海白墙与辽阔海面' },
-          { label: '公路夜站', hint: '霓虹加油站与湿润柏油路' },
-          { label: '复古餐车', hint: '冷荧光柜台 · 雨窗夜色' },
-          { label: '雪山列车', hint: '红木车厢 · 暮色松雪' },
-          { label: '极简影棚', hint: '纯净无影墙与洞石台面' },
-        ],
-      },
-    ],
-  },
-  {
-    key: 'sound',
-    label: '声音',
-    tileLabel: '添加声音',
-    subtitle: '原生音画同步配乐、拟音与环境声场设定',
-    accent: '#4bc068',
-    groups: [
-      {
-        title: '原生音轨风格',
-        options: [
-          { label: '音乐 + 音效', hint: '完整电影配乐叠加环境拟音' },
-          { label: '电影配乐', hint: '弦乐/钢琴情绪铺底' },
-          { label: '海风环境声', hint: '纯粹空间白噪音与风声' },
-          { label: '雨声街噪', hint: '细腻雨滴与远景城市声' },
-          { label: '人物对白同步', hint: '自然人声口型与空间混响' },
-          { label: '静音纯画面', hint: '仅输出高纯净视频画面' },
-        ],
-      },
-    ],
-  },
+export interface ScrubFrameItem {
+  url: string
+  /** 仅悬停扫览时的极简帧角色提示（如「参考 1」「成片」） */
+  tag: string
+  isFinal?: boolean
+}
+
+export interface HomeWaterfallItem {
+  id: string
+  /** edit = 悬停垂直分隔线 Before/After 实时对比；generate = 悬停横向扫览多张参考图与成片 */
+  mode: 'edit' | 'generate'
+  /** 12 列精编栅格跨度（确保每行左右齐平、卡片宽大有呼吸感） */
+  span: 3 | 4 | 5
+  modelId: string
+  modelDisplay: string
+  prompt: string
+  ratio: string
+  resolution: string
+  durationSec?: number
+  audioOn?: boolean
+  /** 偏编辑类：底图 / 编辑后成片（支持纯图或同步双视频实时分屏） */
+  beforeImage?: string
+  afterImage?: string
+  beforeVideoSrc?: string
+  afterVideoSrc?: string
+  /** 偏生成类：主图、可选动态视频与 Horizontal Scrub Strip 序列（参考图... + 成品） */
+  image?: string
+  videoSrc?: string
+  scrubFrames?: ScrubFrameItem[]
+  /** 点击该卡片后自动载入底部输入框的左侧用户参考 + 右侧 Agent 参考 */
+  userRefs: HomeUserRef[]
+  agentRefIds: string[]
+}
+
+export type HomeFeedBlock =
+  | { type: 'hero'; item: HomeHeroItem }
+  | { type: 'waterfall'; id: string; items: HomeWaterfallItem[] }
+
+/* ===================== Agent 标准参考库（右侧参考轨） ===================== */
+
+export const AGENT_REF_GROUPS: Array<{ key: AgentRefGroupKey; label: string }> = [
+  { key: 'style', label: '风格' },
+  { key: 'camera', label: '运镜' },
+  { key: 'lens', label: '镜头' },
+  { key: 'color', label: '色彩' },
+  { key: 'light', label: '光影' },
 ]
 
-export const ASPECT_RATIO_OPTIONS: { id: AspectRatioOption; label: string; w: number; h: number }[] = [
-  { id: 'AUTO', label: '自动', w: 16, h: 12 },
-  { id: '16:9', label: '16:9', w: 18, h: 10 },
-  { id: '9:16', label: '9:16', w: 10, h: 18 },
-  { id: '1:1', label: '1:1', w: 14, h: 14 },
-  { id: '21:9', label: '21:9', w: 20, h: 9 },
-  { id: '4:3', label: '4:3', w: 16, h: 12 },
-  { id: '3:4', label: '3:4', w: 12, h: 16 },
+export const AGENT_REF_PRESETS: AgentRefPreset[] = [
+  // 风格
+  { id: 'style-wes', group: 'style', groupLabel: '风格', label: '韦斯·安德森对称', swatch: ['#b93126', '#7eb6a6'] },
+  { id: 'style-kodak5219', group: 'style', groupLabel: '风格', label: '柯达 5219 胶片', swatch: ['#1e3533', '#d99a4e'] },
+  { id: 'style-koreeda', group: 'style', groupLabel: '风格', label: '35mm 日系实拍', swatch: ['#8bb5d6', '#e8dfd1'] },
+  { id: 'style-hopper', group: 'style', groupLabel: '风格', label: '霍珀夜间油画', swatch: ['#142834', '#f2bd4e'] },
+  { id: 'style-cel90', group: 'style', groupLabel: '风格', label: '90s 赛璐璐', swatch: ['#686aa8', '#f5b79c'] },
+  { id: 'style-studio', group: 'style', groupLabel: '风格', label: '暗房棚拍白模', swatch: ['#18181b', '#d4d4d8'] },
+
+  // 运镜
+  { id: 'cam-static', group: 'camera', groupLabel: '运镜', label: '正面平视锁定' },
+  { id: 'cam-onetake', group: 'camera', groupLabel: '运镜', label: '一镜到底跟拍' },
+  { id: 'cam-dolly-back', group: 'camera', groupLabel: '运镜', label: '轨道缓速后拉' },
+  { id: 'cam-low-track', group: 'camera', groupLabel: '运镜', label: '低机位推进' },
+  { id: 'cam-orbit', group: 'camera', groupLabel: '运镜', label: '慢速环绕' },
+
+  // 镜头
+  { id: 'lens-35', group: 'lens', groupLabel: '镜头', label: '35mm 纪实' },
+  { id: 'lens-50', group: 'lens', groupLabel: '镜头', label: '50mm 标准' },
+  { id: 'lens-85', group: 'lens', groupLabel: '镜头', label: '85mm 浅景深' },
+  { id: 'lens-24', group: 'lens', groupLabel: '镜头', label: '24mm 建筑广角' },
+  { id: 'lens-anamorphic', group: 'lens', groupLabel: '镜头', label: '变形宽银幕' },
+
+  // 色彩
+  { id: 'color-crimson-mint', group: 'color', groupLabel: '色彩', label: '猩红 · 薄荷撞色', swatch: ['#b82924', '#72b6a4'] },
+  { id: 'color-teal-amber', group: 'color', groupLabel: '色彩', label: '青暗 · 暖琥珀', swatch: ['#194644', '#e0923b'] },
+  { id: 'color-summer-blue', group: 'color', groupLabel: '色彩', label: '湘南海盐蓝', swatch: ['#3876ad', '#f4ead8'] },
+  { id: 'color-silver-bw', group: 'color', groupLabel: '色彩', label: '高反差银盐黑白', swatch: ['#111113', '#ededed'] },
+  { id: 'color-pastel', group: 'color', groupLabel: '色彩', label: '霍克尼粉蓝', swatch: ['#e8909c', '#2095c9'] },
+
+  // 光影
+  { id: 'light-hard-55', group: 'light', groupLabel: '光影', label: '55° 午后硬影', swatch: ['#6e1d16', '#f1c799'] },
+  { id: 'light-seaside', group: 'light', groupLabel: '光影', label: '通透海滨日光', swatch: ['#99c5e8', '#fff5de'] },
+  { id: 'light-tungsten', group: 'light', groupLabel: '光影', label: '餐馆暖钨丝灯', swatch: ['#3c2214', '#f6ba5c'] },
+  { id: 'light-godray', group: 'light', groupLabel: '光影', label: '体积丁达尔光束', swatch: ['#1f1f22', '#e8e8e6'] },
+  { id: 'light-rain-neon', group: 'light', groupLabel: '光影', label: '雨窗霓虹散焦', swatch: ['#1c2738', '#e24646'] },
 ]
 
-export const QUALITY_OPTIONS: { id: QualityOption; label: string; sub: string }[] = [
-  { id: '720p', label: '720p', sub: '快速出片' },
-  { id: '1080p', label: '1080p', sub: '标准高清' },
-  { id: '2K', label: '2K', sub: '影院细腻' },
-  { id: '4K', label: '4K', sub: '母带精修' },
-]
+export const AGENT_REF_MAP = new Map(AGENT_REF_PRESETS.map((item) => [item.id, item]))
 
-export const REFERENCE_MODE_OPTIONS: { id: ReferenceMode; label: string; desc: string }[] = [
-  { id: 'references', label: '多图参考', desc: '同时锁定角色、场景与画风参考' },
-  { id: 'frames', label: '首尾帧', desc: '指定首帧与尾帧精准过渡运镜' },
-  { id: 'text', label: '纯文生', desc: '仅依据导演提示词与参数创作' },
-]
+/* ===================== 交替节律作品流（Hero ↔ 精致瀑布流，相邻区块零重复视觉） ===================== */
 
-export const MENTION_SUGGESTIONS = [
-  { id: 'char-chen', name: '老陈（沉稳中年）', type: '角色', color: '#f59e0b' },
-  { id: 'char-lin', name: '林小雨（风衣女主）', type: '角色', color: '#f59e0b' },
-  { id: 'scene-harbor', name: '雨夜霓虹港长巷', type: '场景', color: '#8b5e3c' },
-  { id: 'prop-radio', name: '旧频段绿色收音机', type: '道具', color: '#3a82f6' },
-  { id: 'style-portra', name: '柯达 35mm 胶片设定', type: '画风', color: '#4bb8a9' },
+export const HOME_FEED_BLOCKS: HomeFeedBlock[] = [
+  /* ---------- Hero 1：多参考融合电影静帧（韦斯·安德森猩红立面） ---------- */
+  {
+    type: 'hero',
+    item: {
+      id: 'hero-crimson-house',
+      mediaKind: 'image',
+      image: '/home-showcase/p1-crimson-final.jpg',
+      eager: true,
+      references: [
+        { id: 'h1-ref-1', url: '/home-showcase/p1-house-base.jpg', kind: 'image', name: '素白立面构图' },
+        { id: 'h1-ref-2', url: '/home-showcase/p1-style-crimson.jpg', kind: 'image', name: '猩红风格与斜影' },
+        { id: 'h1-ref-3', url: '/home-showcase/p1-man-mint.jpg', kind: 'image', name: '薄荷西装人物设定' },
+        { id: 'h1-ref-4', url: '/home-showcase/p1-car-cutout.jpg', kind: 'image', name: '复古奶油白车主体' },
+      ],
+      prompt:
+        '35mm 柯达复古胶片摄影，完全正面平视、零透视畸变的极简对称几何构图。严格遵循图 1 建筑外墙比例与中上部单一方形深凹窗口骨架，迁移图 2 哑光猩红灰泥墙面与 55° 午后斜切硬阴影；窗口内伫立图 3 穿薄荷绿精纺羊毛西装、戴黑框眼镜的男士；墙底人行道水平停放图 4 复古奶油白双门小轿车，阳光精准斜切过车头与车尾。',
+      modelId: 'doubao-seedream-5-5-261028',
+      modelDisplay: 'Seedream 5.5',
+      ratio: '16:9',
+      resolution: '2K',
+      agentRefIds: ['style-wes', 'color-crimson-mint', 'light-hard-55'],
+    },
+  },
+
+  /* ---------- Waterfall 1（6 张大卡 · 紧缝 10px · 全新影像世界，与 Hero 1 零视觉重复） ---------- */
+  {
+    type: 'waterfall',
+    id: 'wf-block-1',
+    items: [
+      {
+        id: 'wf-v2v-door-swap',
+        mode: 'edit',
+        span: 5,
+        modelId: 'doubao-seedance-2-5-260628',
+        modelDisplay: 'Seedance 2.5',
+        beforeImage: '/home-showcase/p2-s03-old.jpg',
+        afterImage: '/home-showcase/p2-szgirl-3view.jpg',
+        beforeVideoSrc: '/home-showcase/p2-v03-old.mp4',
+        afterVideoSrc: '/home-showcase/p2-v03-new.mp4',
+        prompt:
+          '严格锁定参考视频的轨道缓速后拉运镜轨迹、餐馆玻璃门、暖黄吊灯与所有背景元素原样不动，仅将推门步入的明黄紧身衣人物无损替换为参考图中的蓝白校服短发少女，自然衔接手部推门动作与环境冷暖反光。',
+        ratio: '16:9',
+        resolution: '1080P',
+        durationSec: 5,
+        audioOn: false,
+        userRefs: [
+          { id: 'wf1-r1', url: '/home-showcase/p2-s03-old.jpg', kind: 'image', name: '原镜头底片' },
+          { id: 'wf1-r2', url: '/home-showcase/p2-szgirl-3view.jpg', kind: 'image', name: '替换主角三视图' },
+        ],
+        agentRefIds: ['style-kodak5219', 'cam-dolly-back', 'color-teal-amber'],
+      },
+      {
+        id: 'wf-hopper-night',
+        mode: 'generate',
+        span: 4,
+        modelId: 'qwen-image',
+        modelDisplay: 'Qwen-Image',
+        image: '/home-showcase/p1-hopper-night.jpg',
+        scrubFrames: [
+          { url: '/home-showcase/p1-fanho-bw.jpg', tag: '光影构图' },
+          { url: '/home-showcase/p1-saulleiter-rain.jpg', tag: '雨夜色调' },
+          { url: '/home-showcase/p2-diner-ext.jpg', tag: '街角空间' },
+          { url: '/home-showcase/p1-hopper-night.jpg', tag: '成片', isFinal: true },
+        ],
+        prompt:
+          '爱德华·霍珀绘画美学与电影摄影融合：午夜寂静街角的弧形大玻璃咖啡馆倾泻浓郁琥珀暖光，斜照在青蓝湿润街道与深红砖墙上，冷暖强对比、细腻油画笔触与胶片暗部层次。',
+        ratio: '16:9',
+        resolution: '2K',
+        userRefs: [
+          { id: 'wf6-r1', url: '/home-showcase/p1-fanho-bw.jpg', kind: 'image', name: '明暗光影参考' },
+          { id: 'wf6-r2', url: '/home-showcase/p1-saulleiter-rain.jpg', kind: 'image', name: '雨夜色温参考' },
+          { id: 'wf6-r3', url: '/home-showcase/p2-diner-ext.jpg', kind: 'image', name: '深夜街角空间' },
+        ],
+        agentRefIds: ['style-hopper', 'color-teal-amber', 'light-tungsten'],
+      },
+      {
+        id: 'wf-fanho-alley',
+        mode: 'generate',
+        span: 3,
+        modelId: 'flux-kontext-pro',
+        modelDisplay: 'FLUX Kontext',
+        image: '/home-showcase/p1-fanho-bw.jpg',
+        scrubFrames: [
+          { url: '/home-showcase/p1-dechirico-arcade.jpg', tag: '纵深透视' },
+          { url: '/home-showcase/p1-saulleiter-rain.jpg', tag: '街头氛围' },
+          { url: '/home-showcase/p1-fanho-bw.jpg', tag: '成片', isFinal: true },
+        ],
+        prompt:
+          '何藩黄金时代香港黑白银盐摄影：窄巷高阶梯纵深透视，一道极具戏剧张力的炽烈逆光丁达尔光束斜穿薄雾洒满石阶，孤身行人的剪影拾级而上，极致高反差黑白影调。',
+        ratio: '16:9',
+        resolution: '2K',
+        userRefs: [
+          { id: 'wf11-r1', url: '/home-showcase/p1-dechirico-arcade.jpg', kind: 'image', name: '阴影几何参考' },
+          { id: 'wf11-r2', url: '/home-showcase/p1-saulleiter-rain.jpg', kind: 'image', name: '街头纪实参考' },
+        ],
+        agentRefIds: ['color-silver-bw', 'light-godray', 'lens-35'],
+      },
+      {
+        id: 'wf-clay-motion',
+        mode: 'generate',
+        span: 3,
+        modelId: 'doubao-seedance-2-5-260628',
+        modelDisplay: 'Seedance 2.5',
+        image: '/home-showcase/p3-clay-ref.jpg',
+        videoSrc: '/home-showcase/p3-clay-motion.mp4',
+        scrubFrames: [
+          { url: '/home-showcase/p3-webcam-ref.jpg', tag: '动作源' },
+          { url: '/home-showcase/p3-boy-cast.jpg', tag: '角色比例' },
+          { url: '/home-showcase/p3-clay-ref.jpg', tag: '成片', isFinal: true },
+        ],
+        prompt:
+          '深炭灰纯色暗房棚底下的 3D 哑光石膏白模关节人偶动作复刻：完整迁移实拍摄像头中怀抱并轻柔左右摇晃逗宠的肢体韵律与重心起伏，保持清晰雕塑光影与零界面元素。',
+        ratio: '16:9',
+        resolution: '1080P',
+        durationSec: 5,
+        audioOn: false,
+        userRefs: [
+          { id: 'wf5-r1', url: '/home-showcase/p3-webcam-ref.jpg', kind: 'image', name: '真人动作参考' },
+          { id: 'wf5-r2', url: '/home-showcase/p3-clay-ref.jpg', kind: 'image', name: '3D 白模首帧' },
+        ],
+        agentRefIds: ['style-studio', 'cam-static', 'lens-50'],
+      },
+      {
+        id: 'wf-v2v-bar-swap',
+        mode: 'edit',
+        span: 4,
+        modelId: 'doubao-seedance-2-5-260628',
+        modelDisplay: 'Seedance 2.5',
+        beforeImage: '/home-showcase/p2-diner-waitress.jpg',
+        afterImage: '/home-showcase/p2-szgirl-3view.jpg',
+        beforeVideoSrc: '/home-showcase/p2-v04-old.mp4',
+        afterVideoSrc: '/home-showcase/p2-v04-new.mp4',
+        prompt:
+          '保留复古餐馆吧台镜头的机位推进、白色瓷杯蒸汽与红皮卡座暗部层次，将吧台前人物精准替换为蓝白校服女主，精准同步指尖轻触杯沿与侧头回望的表演神态。',
+        ratio: '16:9',
+        resolution: '1080P',
+        durationSec: 5,
+        audioOn: false,
+        userRefs: [
+          { id: 'wf7-r1', url: '/home-showcase/p2-szgirl-3view.jpg', kind: 'image', name: '角色三视图' },
+          { id: 'wf7-r2', url: '/home-showcase/p2-diner-waitress.jpg', kind: 'image', name: '餐馆吧台光影' },
+        ],
+        agentRefIds: ['style-kodak5219', 'lens-85', 'light-tungsten'],
+      },
+      {
+        id: 'wf-briefcase-glow',
+        mode: 'generate',
+        span: 5,
+        modelId: 'MiniMax-H3',
+        modelDisplay: 'MiniMax H3',
+        image: '/home-showcase/p2-briefcase-glow.jpg',
+        scrubFrames: [
+          { url: '/home-showcase/p2-booth-briefcase.jpg', tag: '参考 1' },
+          { url: '/home-showcase/p2-suitmen-alert.jpg', tag: '参考 2' },
+          { url: '/home-showcase/p2-diner-waitress.jpg', tag: '参考 3' },
+          { url: '/home-showcase/p2-briefcase-glow.jpg', tag: '成片', isFinal: true },
+        ],
+        prompt:
+          '1990 年代犯罪悬疑电影 35mm 胶片特写：红皮卡座木桌上哑光黑色密码箱被缓缓掀开一条缝隙，炽热神秘的金光瞬间涌出照亮黑西装男子震惊专注的面庞，浅景深烘托剧烈戏剧张力。',
+        ratio: '16:9',
+        resolution: '1080P',
+        durationSec: 6,
+        audioOn: true,
+        userRefs: [
+          { id: 'wf8-r1', url: '/home-showcase/p2-booth-briefcase.jpg', kind: 'image', name: '卡座对峙场景' },
+          { id: 'wf8-r2', url: '/home-showcase/p2-suitmen-alert.jpg', kind: 'image', name: '主角面容锚点' },
+        ],
+        agentRefIds: ['style-kodak5219', 'lens-85', 'light-tungsten'],
+      },
+    ],
+  },
+
+  /* ---------- Hero 2：35mm 日本海滨一镜到底视频（实拍感 + 3D 动作精控） ---------- */
+  {
+    type: 'hero',
+    item: {
+      id: 'hero-seaside-dog',
+      mediaKind: 'video',
+      image: '/home-showcase/p3-dog-start.jpg',
+      videoSrc: '/home-showcase/p3-dog-final.mp4',
+      references: [
+        { id: 'h2-ref-1', url: '/home-showcase/p3-dog-start.jpg', kind: 'image', name: '海滨斜坡首帧' },
+        { id: 'h2-ref-2', url: '/home-showcase/p3-boy-cast.jpg', kind: 'image', name: '海边少年定妆' },
+        { id: 'h2-ref-3', url: '/home-showcase/p3-clay-ref.jpg', kind: 'image', name: '3D 抱宠动作指导' },
+      ],
+      prompt:
+        '35mm 日本海边小镇夏日胶片实拍一镜到底长镜头，温暖通透的自然海滨日光与轻微胶片颗粒。紧接路口斑马线画面，少年弯腰温柔托起系暗红项圈的黑白斑点狗，严格复刻 3D 白模动作参考中的胸前轻摇逗宠节奏，随即笑着抱着小狗向画面右侧步出，留下 3 秒闪耀蔚蓝大海的静谧空镜。',
+      modelId: 'doubao-seedance-2-5-260628',
+      modelDisplay: 'Seedance 2.5',
+      ratio: '16:9',
+      resolution: '1080P',
+      durationSec: 10,
+      audioOn: true,
+      agentRefIds: ['style-koreeda', 'cam-onetake', 'light-seaside'],
+    },
+  },
+
+  /* ---------- Waterfall 2（6 张大卡 · 紧缝 10px · 色彩/重绘/抠图/氛围多元调剂） ---------- */
+  {
+    type: 'waterfall',
+    id: 'wf-block-2',
+    items: [
+      {
+        id: 'wf-house-restyle',
+        mode: 'edit',
+        span: 4,
+        modelId: 'doubao-seedream-5-5-261028',
+        modelDisplay: 'Seedream 5.5',
+        beforeImage: '/home-showcase/p1-house-base.jpg',
+        afterImage: '/home-showcase/p1-crimson-final.jpg',
+        prompt:
+          '保留原建筑外墙比例、平视正立面几何与中心方形窗框结构，重绘为高饱和哑光猩红灰泥墙面，叠加 55° 午后斜切硬阴影，在窗口与路沿精准植入人物与复古奶油白汽车。',
+        ratio: '16:9',
+        resolution: '2K',
+        userRefs: [
+          { id: 'wf4-r1', url: '/home-showcase/p1-house-base.jpg', kind: 'image', name: '极简建筑底图' },
+          { id: 'wf4-r2', url: '/home-showcase/p1-style-crimson.jpg', kind: 'image', name: '猩红风格源' },
+        ],
+        agentRefIds: ['style-wes', 'color-crimson-mint', 'light-hard-55'],
+      },
+      {
+        id: 'wf-hockney-pool',
+        mode: 'generate',
+        span: 5,
+        modelId: 'qwen-image',
+        modelDisplay: 'Qwen-Image',
+        image: '/home-showcase/p1-hockney-pool.jpg',
+        scrubFrames: [
+          { url: '/home-showcase/p1-cel-anime.jpg', tag: '笔触参考' },
+          { url: '/home-showcase/p1-dechirico-arcade.jpg', tag: '建筑几何' },
+          { url: '/home-showcase/p1-hockney-pool.jpg', tag: '成片', isFinal: true },
+        ],
+        prompt:
+          '大卫·霍克尼加州泳池美学启发的现代建筑静帧：纯粹湛蓝晴空、粉白现代主义平顶玻璃别墅与几何波纹泳池，锐利晴日建筑阴影、饱满平坦的色彩块面。',
+        ratio: '16:9',
+        resolution: '2K',
+        userRefs: [
+          { id: 'wf9-r1', url: '/home-showcase/p1-cel-anime.jpg', kind: 'image', name: '色彩笔触参考' },
+          { id: 'wf9-r2', url: '/home-showcase/p1-dechirico-arcade.jpg', kind: 'image', name: '建筑影调参考' },
+        ],
+        agentRefIds: ['color-pastel', 'lens-24', 'cam-static'],
+      },
+      {
+        id: 'wf-swatch-turnaround',
+        mode: 'generate',
+        span: 3,
+        modelId: 'doubao-seedream-5-5-261028',
+        modelDisplay: 'Seedream 5.5',
+        image: '/home-showcase/p1-man-mint.jpg',
+        scrubFrames: [
+          { url: '/home-showcase/p1-swatch-mint.jpg', tag: '参考 1' },
+          { url: '/home-showcase/p1-swatch-forest.jpg', tag: '参考 2' },
+          { url: '/home-showcase/p1-swatch-emerald.jpg', tag: '参考 3' },
+          { url: '/home-showcase/p1-man-mint.jpg', tag: '成片', isFinal: true },
+        ],
+        prompt:
+          '电影级人物三视图定妆照（正面、纯侧面、背面等比例并排），柔和中性灰无影棚背景。严格提取面料色卡中的低饱和薄荷绿精纺羊毛织物肌理裁剪为修身复古西装，搭配浅米白衬衫、细黑领带与黑框方镜。',
+        ratio: '16:9',
+        resolution: '2K',
+        userRefs: [
+          { id: 'wf2-r1', url: '/home-showcase/p1-swatch-mint.jpg', kind: 'image', name: '薄荷绿面料色卡' },
+          { id: 'wf2-r2', url: '/home-showcase/p1-swatch-forest.jpg', kind: 'image', name: '森绿质感参考' },
+          { id: 'wf2-r3', url: '/home-showcase/p1-swatch-emerald.jpg', kind: 'image', name: '祖母绿织纹参考' },
+        ],
+        agentRefIds: ['style-wes', 'lens-50'],
+      },
+      {
+        id: 'wf-mirror-steps',
+        mode: 'generate',
+        span: 3,
+        modelId: 'doubao-seedance-2-0-260128',
+        modelDisplay: 'Seedance 2.0',
+        image: '/home-reels/reel-mirror-steps.jpg',
+        scrubFrames: [
+          { url: '/home-reels/reel-editorial-closeup.jpg', tag: '人像质感' },
+          { url: '/home-reels/reel-trench-portrait.jpg', tag: '服装色调' },
+          { url: '/home-reels/reel-mirror-steps.jpg', tag: '成片', isFinal: true },
+        ],
+        prompt:
+          '两名身着利落绛红西装的演员沿地中海白色石阶缓缓下行，抬着一面极简金框落地镜，镜面清澈映出蓝绿海平线与流动云影，35mm 胶片颗粒、低角度平滑跟拍。',
+        ratio: '9:16',
+        resolution: '1080P',
+        durationSec: 8,
+        audioOn: true,
+        userRefs: [
+          { id: 'wf10-r1', url: '/home-reels/reel-editorial-closeup.jpg', kind: 'image', name: '人像妆造参考' },
+          { id: 'wf10-r2', url: '/home-reels/reel-trench-portrait.jpg', kind: 'image', name: '银幕表演参考' },
+        ],
+        agentRefIds: ['cam-low-track', 'lens-35', 'light-seaside'],
+      },
+      {
+        id: 'wf-car-matting',
+        mode: 'edit',
+        span: 4,
+        modelId: 'birefnet-hr',
+        modelDisplay: 'BiRefNet HR',
+        beforeImage: '/home-showcase/p1-car-cutout.jpg',
+        afterImage: '/home-showcase/p1-car-street.jpg',
+        prompt:
+          '精准分离街景中的 1970 年代复古奶油白双门小轿车主体，完整保留镀铬保险杠高光、白边轮胎与玻璃窗透射层次，输出干净纯白底棚拍资产供下游多镜合成复用。',
+        ratio: '16:9',
+        resolution: '2K',
+        userRefs: [
+          { id: 'wf3-r1', url: '/home-showcase/p1-car-street.jpg', kind: 'image', name: '欧洲老城街拍原图' },
+        ],
+        agentRefIds: ['cam-static'],
+      },
+      {
+        id: 'wf-rain-harbor',
+        mode: 'generate',
+        span: 5,
+        modelId: 'MiniMax-H3',
+        modelDisplay: 'MiniMax H3',
+        image: '/home-reels/reel-rain-harbor.jpg',
+        scrubFrames: [
+          { url: '/home-reels/reel-night-store.jpg', tag: '雨夜街灯' },
+          { url: '/home-reels/reel-night-station.jpg', tag: '冷暖反差' },
+          { url: '/home-showcase/p1-saulleiter-rain.jpg', tag: '雨雾景深' },
+          { url: '/home-reels/reel-rain-harbor.jpg', tag: '成片', isFinal: true },
+        ],
+        prompt:
+          '暮色细雨浸湿港城石板长巷，身着深炭色风衣的旅人驻足在暖琥珀与薄荷青玻璃雨棚下，地面水洼倒映柔和光斑，镜头从远景缓慢推近人物侧脸，电影级雨夜氛围。',
+        ratio: '16:9',
+        resolution: '1080P',
+        durationSec: 10,
+        audioOn: true,
+        userRefs: [
+          { id: 'wf12-r1', url: '/home-reels/reel-night-store.jpg', kind: 'image', name: '雨夜便利店光色' },
+          { id: 'wf12-r2', url: '/home-reels/reel-night-station.jpg', kind: 'image', name: '深夜公路灯光' },
+        ],
+        agentRefIds: ['color-teal-amber', 'light-rain-neon', 'lens-anamorphic'],
+      },
+    ],
+  },
+
+  /* ---------- Hero 3：1990s 深夜复古餐馆 V2V 轨道长镜头 ---------- */
+  {
+    type: 'hero',
+    item: {
+      id: 'hero-pulp-diner',
+      mediaKind: 'video',
+      image: '/home-showcase/p2-s03-old.jpg',
+      videoSrc: '/home-showcase/p2-v03-new.mp4',
+      references: [
+        { id: 'h3-ref-1', url: '/home-showcase/p2-s03-old.jpg', kind: 'image', name: '原片推门运镜' },
+        { id: 'h3-ref-2', url: '/home-showcase/p2-szgirl-3view.jpg', kind: 'image', name: '新女主三视图' },
+        { id: 'h3-ref-3', url: '/home-showcase/p2-diner-ext.jpg', kind: 'image', name: '深夜霓虹餐馆外景' },
+      ],
+      prompt:
+        '1990 年代美国独立电影 35mm 柯达 5219 胶片实拍质感，平稳克制的电影轨道缓速后拉跟拍。保留原片餐馆玻璃门、铜铃微晃、红皮卡座与暖黄彩绘吊灯光晕，无缝替换主角为穿深蓝白拼色校服、高马尾的少女，手推玻璃门沉稳步入深夜餐馆。',
+      modelId: 'doubao-seedance-2-5-260628',
+      modelDisplay: 'Seedance 2.5',
+      ratio: '16:9',
+      resolution: '1080P',
+      durationSec: 5,
+      audioOn: true,
+      agentRefIds: ['style-kodak5219', 'cam-dolly-back', 'light-tungsten'],
+    },
+  },
 ]

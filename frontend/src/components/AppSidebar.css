@@ -63,6 +63,23 @@
   user-select: none;
 }
 
+/* 首页暗房纯黑白影院态：与 flow 首页 #060606 光学暗房无缝融为一体 */
+.as-rail.is-cinema {
+  --as-bg: #060606;
+  --as-border: rgba(255, 255, 255, 0.08);
+  --as-ink-1: #ffffff;
+  --as-ink-2: #7e7e86;
+  --as-hover-bg: rgba(255, 255, 255, 0.07);
+  --as-active-bg: #ffffff;
+  --as-active-ink: #060606;
+  --as-divider: rgba(255, 255, 255, 0.08);
+  --as-tip-bg: #141416;
+  --as-tip-border: rgba(255, 255, 255, 0.14);
+  --as-tip-ink: #ffffff;
+  --as-menu-bg: rgba(14, 14, 16, 0.96);
+  --as-menu-border: rgba(255, 255, 255, 0.14);
+}
+
 /* 白天模式下的常规业务页（项目/资产/设置等）：自动呈现 Pika 标志性纯净浅色纸感侧边栏 */
 html[data-theme='light'] .as-rail:not(.is-cinema) {
   --as-bg: #ffffff;
