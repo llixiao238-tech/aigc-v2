@@ -19,9 +19,10 @@ public final class SystemApiSlots {
     public static final String THREED = "threed";
     public static final String ZEALMAN = "zealman";
     public static final String WAN = "wan";
+    public static final String VISUAL_SEARCH = "visual_search";
 
     /** 页面展示顺序 */
-    public static final List<String> ORDER = List.of(TEXT, IMAGE, VIDEO, WAN, THREED, ZEALMAN);
+    public static final List<String> ORDER = List.of(TEXT, IMAGE, VIDEO, WAN, THREED, ZEALMAN, VISUAL_SEARCH);
 
     /**
      * 槽位元信息
@@ -47,12 +48,14 @@ public final class SystemApiSlots {
                     "volcengine", "ark-image", true, true, false),
             new SlotMeta(VIDEO, "视频生成 / 优云图像", "优云智算 MiniMax H3 视频与 Qwen-Image 生图凭据（同一积分账户）",
                     "compshare-minimax", "compshare-minimax", true, true, false),
-            new SlotMeta(WAN, "万相视频 / Tokengine", "Tokengine AI 网关的万相 3.0 视频（文生 / 首帧图生，480P-1080P）",
+            new SlotMeta(WAN, "Tokengine 网关（视频 / 图像）", "Tokengine AI 网关的万相 3.0 / Seedance / MiniMax 视频与 Seedream 5.5 图像凭据",
                     "tokengine-video", "tokengine-video", true, true, false),
             new SlotMeta(THREED, "3D 生成", "腾讯混元图生 3D 凭据",
                     "hunyuan", "hunyuan", true, true, false),
             new SlotMeta(ZEALMAN, "MiniMax 视频", "自建或租用的云端工作流地址（无 Key）",
-                    "zealman", "zealman", false, false, false)
+                    "zealman", "zealman", false, false, false),
+            new SlotMeta(VISUAL_SEARCH, "视觉参考检索（可选）", "留空默认启用平台图库 + 必应零积分图搜；填入 Serper（Google 图片）/ Pexels / Unsplash Key 可升级检索精度（模型栏填 serper / pexels / unsplash）",
+                    "visual-search", "visual-search", true, true, true)
     );
 
     public static SlotMeta of(String slot) {

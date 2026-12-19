@@ -53,7 +53,7 @@ public class ApiKeyResolver {
             @Value("${app.model.text.provider-key:deepseek}") String textProvider,
             @Value("${app.model.text.api-key:}") String textApiKey,
             @Value("${app.model.text.base-url:}") String textBaseUrl,
-            @Value("${app.model.text.model:doubao-seed-2-0-mini-260428}") String textModel,
+            @Value("${app.model.text.model:deepseek-v4.1-flash}") String textModel,
             @Value("${app.model.image.provider-key:volcengine}") String imageProvider,
             @Value("${app.model.image.api-key:}") String imageApiKey,
             @Value("${app.model.image.base-url:}") String imageBaseUrl,
@@ -97,6 +97,8 @@ public class ApiKeyResolver {
         platform.put("compshare-audio", new String[]{nz(videoApiKey), nz(videoBaseUrl)});
         // Tokengine 万相视频：独立网关与独立 Key
         platform.put(wanProvider, new String[]{nz(wanApiKey), nz(wanBaseUrl)});
+        // Tokengine 图像与文本共用同一网关凭据，复用万相槽位，避免同一把 Key 填多遍
+        platform.put("tokengine-image", new String[]{nz(wanApiKey), nz(wanBaseUrl)});
         this.platformByProvider = Map.copyOf(platform);
     }
 
@@ -178,8 +180,9 @@ public class ApiKeyResolver {
         if ("volcengine".equalsIgnoreCase(providerKey)) {
             return SystemApiSlots.IMAGE;
         }
-        // 万相走独立的 Tokengine 槽位，不能落到优云的视频槽
-        if ("tokengine-video".equalsIgnoreCase(providerKey)) {
+        // 万相 / Tokengine 图像走独立的 Tokengine 槽位，不能落到优云的视频槽
+        if ("tokengine-video".equalsIgnoreCase(providerKey)
+                || "tokengine-image".equalsIgnoreCase(providerKey)) {
             return SystemApiSlots.WAN;
         }
         // 优云图像与视频共用一个积分账户，凭据统一取视频槽

@@ -316,7 +316,7 @@ export function SystemConfigTab() {
                       type="text"
                       value={draft.modelId}
                       onChange={(e) => patchDraft(s.slot, s, { modelId: e.target.value })}
-                      placeholder="例如 doubao-seed-2-0-mini-260428"
+                      placeholder="例如 deepseek-v4.1-flash"
                       style={MONO}
                     />
                   ) : (

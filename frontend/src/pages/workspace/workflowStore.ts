@@ -7,12 +7,23 @@ import { api } from '../../api/client'
 import {
   MODALITY_COLOR,
   findToolById,
+  isDefaultProcessTitle,
+  isProcessTool,
+  resolveProcessSubTool,
   type AtomicToolDef,
   type ModalityKind,
+  type ProcessSubToolDef,
 } from './atomicTools'
 import { findModelCatalogItem } from './modelCatalog'
 import { isMediaGenTool } from './mediaRatios'
-import { getToolInputParams, inputBindingIds, resolveInputBindings } from './toolInputs'
+import {
+  getAllowedRefModalities,
+  getToolInputParams,
+  inputBindingIds,
+  materialMatchesModalities,
+  resolveInputBindings,
+} from './toolInputs'
+import { renderCroppedImageBlob } from './cropMath'
 import {
   getNodeModality,
   getPrimaryTake,
@@ -24,6 +35,7 @@ import {
   type WorkflowFreeGroup,
   type WorkflowGraphData,
   type WorkflowNode,
+  type WorkflowPromptRef,
   type WorkspaceNode,
   type WorkspaceTopMode,
 } from './types'
@@ -70,6 +82,7 @@ interface WorkflowUIState {
   asideTab: 'outline' | 'pick'
   recentContainerIds: number[]
   previewModalNodeId: number | null
+  previewModalTakeId: string | null
   previewRecentIds: number[]
   credits: number | null
   toastMsg: string | null
@@ -106,7 +119,7 @@ interface WorkflowUIState {
   setAsideOpen: (open: boolean) => void
   setAsideTab: (tab: 'outline' | 'pick') => void
   markContainerViewed: (containerId: number) => void
-  openPreviewModal: (nodeId: number | null) => void
+  openPreviewModal: (nodeId: number | null, takeId?: string) => void
   locateMaterial: (nodeId: number) => void
   refreshCredits: () => Promise<void>
   showToast: (msg: string) => void
@@ -143,8 +156,10 @@ interface WorkflowUIState {
   openMaterialOnCanvas: (material: WorkspaceNode) => void
   rebuildMaterialSnapshotOnCanvas: (material: WorkspaceNode) => string | null
   updateWfNodeParams: (wfNodeId: string, patch: Partial<NonNullable<WorkflowNode['params']>>) => void
-  /** @ 选中素材：复用/创建上游 source 节点并连线，返回分配到的 @图N 编号 */
-  pickRefForToolNode: (toolWfNodeId: string, material: WorkspaceNode) => number | null
+  /** 处理节点切换二级工具：同步 subTool、默认模型、积分、spatial 与无前缀节点标题 */
+  selectProcessSubTool: (wfNodeId: string, sub: ProcessSubToolDef) => void
+  /** @ 选中素材：校验模态兼容性，复用/创建上游 source 节点并连线，返回以素材名称标识的引用对象 */
+  pickRefForToolNode: (toolWfNodeId: string, material: WorkspaceNode) => WorkflowPromptRef | null
   /** 把素材接到工具节点的指定接入参数上（复用或新建上游源节点并连线；允许多输入的参数逐条追加） */
   bindToolNodeInput: (toolWfNodeId: string, key: string, material: WorkspaceNode) => void
   /** 从指定接入参数上摘掉一个上游节点（解除显式绑定并断开连线） */
@@ -157,7 +172,7 @@ interface WorkflowUIState {
   bindWfInputSource: (toolWfNodeId: string, key: string, srcWfNodeId: string) => void
   /** 只摘掉某个接入参数上的显式绑定、保留连线：改接到别的节点时用（连线由 connectWfEdge 挪走） */
   unbindWfInputSource: (toolWfNodeId: string, key: string, srcWfNodeId: string) => void
-  /** 提示词 @图N 标记 ↔ 画布连线幂等同步（删除标记时回收自动创建的上游节点） */
+  /** 提示词 @素材名 引用 ↔ 画布连线幂等同步（删除标记时回收自动创建的上游节点） */
   syncToolNodePromptRefs: (wfNodeId: string) => void
   moveWfNodes: (updates: Array<{ id: string; x: number; y: number }>, pushUndo?: boolean) => void
   /** 拖拽缩放节点：同时写回位置（左/上方向手柄会带动节点原点）与自定义尺寸 */
@@ -195,8 +210,14 @@ let toastTimer: number | null = null
 const activePollTimers = new Map<string, number>()
 const refSyncTimers = new Map<string, number>()
 
-/** 解析提示词里出现的 @图N 标记编号（按首次出现顺序去重） */
-function extractMarkerNs(prompt: string): number[] {
+/** 清洗素材名作为提示词 @ 引用标签（去换行与 @ 符，保证可稳定匹配与序列化） */
+function sanitizeRefTitle(raw?: string): string {
+  const cleaned = (raw || '').trim().replace(/[\r\n@]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return cleaned || '未命名素材'
+}
+
+/** 兼容历史提示词中可能残留的 @图N 编号 */
+function extractLegacyMarkerNs(prompt: string): number[] {
   const out: number[] = []
   const re = /@图(\d+)/g
   let m: RegExpExecArray | null
@@ -299,6 +320,7 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
   asideTab: 'outline',
   recentContainerIds: [],
   previewModalNodeId: null,
+  previewModalTakeId: null,
   previewRecentIds: [],
   credits: null,
   toastMsg: null,
@@ -364,9 +386,10 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       recentContainerIds: [containerId, ...s.recentContainerIds.filter((id) => id !== containerId)].slice(0, 5),
     })),
 
-  openPreviewModal: (nodeId) =>
+  openPreviewModal: (nodeId, takeId) =>
     set((s) => ({
       previewModalNodeId: nodeId,
+      previewModalTakeId: nodeId == null ? null : (takeId ?? null),
       previewRecentIds:
         nodeId != null
           ? [nodeId, ...s.previewRecentIds.filter((id) => id !== nodeId)].slice(0, 12)
@@ -692,8 +715,12 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     const { wfNodes, wfEdges, wfGroups } = get()
     const src = sourceWfNodeId ? wfNodes.find((n) => n.id === sourceWfNodeId) : null
     const id = `n_tool_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
-    const defaultModel = override?.model || tool.defaultModel || (
-      tool.kind === 'VIDEO'
+    const procSub = isProcessTool(tool.id) ? resolveProcessSubTool(tool.id) : undefined
+    const defaultModel =
+      override?.model ||
+      procSub?.defaultModel ||
+      tool.defaultModel ||
+      (tool.kind === 'VIDEO'
         ? 'MiniMax-H3'
         : tool.kind === '3D'
           ? 'hy-3d-3.1'
@@ -701,20 +728,20 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
             ? 'minimax-speech-02'
             : tool.kind === 'DOCUMENT'
               ? 'deepseek-v4.1-flash'
-              : 'qwen-image'
-    )
+              : 'qwen-image')
     // 生成模式由后端 Agent 轻量判断，前端不再持有 subMode
     const defaultSubMode = tool.presets?.[0] || ''
     const newNode: WorkflowNode = {
       id,
       type: 'tool',
       materialNodeId: null,
-      title: tool.label,
+      // 处理节点默认选中第一个二级工具，且标题直接展示具体工具名，不带「图像处理」前缀
+      title: procSub ? procSub.label : tool.label,
       toolId: tool.id,
       kind: tool.kind,
       color: MODALITY_COLOR[tool.kind] || MODALITY_COLOR.IMAGE,
       inColor: src ? src.color : srcKind ? MODALITY_COLOR[srcKind] : MODALITY_COLOR[tool.kind],
-      spatial: Boolean(tool.spatial),
+      spatial: Boolean(procSub ? procSub.spatial : tool.spatial),
       x: pos ? pos.x : src ? src.x + 340 : 420,
       y: pos ? pos.y : src ? src.y + 12 : 240,
       status: 'idle',
@@ -722,13 +749,14 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       params: {
         subMode: defaultSubMode,
         model: defaultModel,
-        ratio: '16:9',
+        ratio: src?.params?.ratio || '16:9',
         resolution: tool.kind === 'VIDEO' ? '768P' : '2K',
         durationSec: 5,
         audioOn: true,
         seed: 'Auto',
         prompt: '',
-        cost: override?.cost ?? tool.cost,
+        cost: override?.cost ?? (procSub ? procSub.cost : tool.cost),
+        ...(procSub ? { extra: { subTool: procSub.id } } : {}),
       },
     }
 
@@ -878,10 +906,49 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     }
   },
 
+  selectProcessSubTool: (wfNodeId, sub) => {
+    set((s) => ({
+      wfNodes: s.wfNodes.map((n) => {
+        if (n.id !== wfNodeId || !n.params) return n
+        const prevExtra = (n.params.extra || {}) as Record<string, unknown>
+        const prevSubId = resolveProcessSubTool(n.toolId, prevExtra.subTool)?.id || 'edit'
+        if (prevSubId === sub.id) return n
+        const prevMap =
+          prevExtra.subPrompts && typeof prevExtra.subPrompts === 'object'
+            ? (prevExtra.subPrompts as Record<string, string>)
+            : {}
+        const nextSubPrompts: Record<string, string> = {
+          ...prevMap,
+          [prevSubId]: n.params.prompt || '',
+        }
+        const restoredPrompt = typeof nextSubPrompts[sub.id] === 'string' ? nextSubPrompts[sub.id] : ''
+        return {
+          ...n,
+          title: isDefaultProcessTitle(n.title) ? sub.label : n.title,
+          spatial: Boolean(sub.spatial),
+          params: {
+            ...n.params,
+            prompt: restoredPrompt,
+            model: sub.defaultModel,
+            cost: sub.cost,
+            extra: { ...prevExtra, subTool: sub.id, subPrompts: nextSubPrompts },
+          },
+        }
+      }),
+    }))
+    get().persistWorkflowGraph()
+  },
+
   pickRefForToolNode: (toolWfNodeId, material) => {
     const { wfNodes, wfEdges } = get()
     const tool = wfNodes.find((n) => n.id === toolWfNodeId)
     if (!tool || tool.type !== 'tool' || !tool.params) return null
+
+    // 校验该素材模态是否符合当前节点可接入的参考类型
+    const allowedModalities = getAllowedRefModalities(tool)
+    if (!materialMatchesModalities(material, allowedModalities)) {
+      return null
+    }
 
     const upstreamIds = wfEdges.filter((e) => e.to === toolWfNodeId).map((e) => e.from)
     const existing = wfNodes.find(
@@ -901,20 +968,51 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     }
 
     const refs = tool.params.refs || []
-    const mapped = refs.find((r) => r.wfNodeId === srcId)
-    if (mapped) return mapped.n
+    const baseTitle = sanitizeRefTitle(material.title)
+    const usedByOthers = new Set(
+      refs
+        .filter((r) => r.wfNodeId !== srcId)
+        .map((r) => sanitizeRefTitle(r.title || wfNodes.find((x) => x.id === r.wfNodeId)?.title)),
+    )
+    let uniqueTitle = baseTitle
+    if (usedByOthers.has(uniqueTitle)) {
+      let seq = 2
+      while (usedByOthers.has(`${baseTitle}(${seq})`)) seq += 1
+      uniqueTitle = `${baseTitle}(${seq})`
+    }
 
-    const maxN = Math.max(0, ...refs.map((r) => r.n), ...extractMarkerNs(tool.params.prompt || ''))
-    const n = maxN + 1
+    const mapped = refs.find((r) => r.wfNodeId === srcId)
+    if (mapped) {
+      if (mapped.title) return mapped
+      const upgraded: WorkflowPromptRef = { ...mapped, title: uniqueTitle }
+      set((s) => ({
+        wfNodes: s.wfNodes.map((node) =>
+          node.id === toolWfNodeId && node.params
+            ? {
+                ...node,
+                params: {
+                  ...node.params,
+                  refs: (node.params.refs || []).map((r) => (r.wfNodeId === srcId ? upgraded : r)),
+                },
+              }
+            : node,
+        ),
+      }))
+      get().persistWorkflowGraph()
+      return upgraded
+    }
+
+    const maxN = Math.max(0, ...refs.map((r) => r.n), ...extractLegacyMarkerNs(tool.params.prompt || ''))
+    const created: WorkflowPromptRef = { n: maxN + 1, wfNodeId: srcId!, title: uniqueTitle }
     set((s) => ({
       wfNodes: s.wfNodes.map((node) =>
         node.id === toolWfNodeId && node.params
-          ? { ...node, params: { ...node.params, refs: [...(node.params.refs || []), { n, wfNodeId: srcId! }] } }
+          ? { ...node, params: { ...node.params, refs: [...(node.params.refs || []), created] } }
           : node,
       ),
     }))
     get().persistWorkflowGraph()
-    return n
+    return created
   },
 
   bindToolNodeInput: (toolWfNodeId, key, material) => {
@@ -1025,9 +1123,10 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     const refs = tool.params.refs || []
     if (!refs.length) return
 
-    const present = new Set(extractMarkerNs(tool.params.prompt || ''))
+    const prompt = tool.params.prompt || ''
+    const legacyNs = new Set(extractLegacyMarkerNs(prompt))
     const nodeById = new Map(wfNodes.map((n) => [n.id, n]))
-    const keep: Array<{ n: number; wfNodeId: string }> = []
+    const keep: WorkflowPromptRef[] = []
     const dropNodeIds = new Set<string>()
     const dropEdgeIds = new Set<string>()
 
@@ -1035,8 +1134,11 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       const up = nodeById.get(r.wfNodeId)
       const edge = wfEdges.find((e) => e.from === r.wfNodeId && e.to === wfNodeId)
       if (!up || !edge) continue // 悬空清理
-      if (present.has(r.n)) {
-        keep.push(r)
+      const title = r.title || sanitizeRefTitle(up.title)
+      const hasByTitle = Boolean(title && prompt.includes(`@${title}`))
+      const hasLegacy = legacyNs.has(r.n)
+      if (hasByTitle || hasLegacy) {
+        keep.push(r.title ? r : { ...r, title })
         continue
       }
       // 标记已从提示词删除：只回收「自动创建」的上游，手动连线不动画布
@@ -1048,7 +1150,8 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     }
 
     const nextRefs = keep.filter((r) => !dropNodeIds.has(r.wfNodeId))
-    if (!dropNodeIds.size && !dropEdgeIds.size && nextRefs.length === refs.length) return
+    const changedTitles = nextRefs.some((r, idx) => r.title !== refs[idx]?.title)
+    if (!dropNodeIds.size && !dropEdgeIds.size && nextRefs.length === refs.length && !changedTitles) return
 
     set((s) => ({
       wfNodes: s.wfNodes
@@ -1363,6 +1466,84 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     const node = wfNodes.find((n) => n.id === wfNodeId)
     if (!projectId || !node || node.type !== 'tool' || !node.params) return
 
+    const isImageLocalCrop =
+      isProcessTool(node.toolId) &&
+      node.kind === 'IMAGE' &&
+      resolveProcessSubTool(node.toolId, node.params.extra?.subTool)?.id === 'crop'
+
+    if (isImageLocalCrop) {
+      const upstreamNodes = wfEdges
+        .filter((e) => e.to === wfNodeId)
+        .map((e) => wfNodes.find((x) => x.id === e.from))
+        .filter((x): x is WorkflowNode => Boolean(x))
+      const bindings = resolveInputBindings(node, upstreamNodes)
+      const baseNode = bindings[0]?.nodes?.[0]
+      const srcUrl = (node.status === 'done' && node.outputUrl) || baseNode?.outputUrl
+      if (!srcUrl) {
+        get().showToast('请先接入底图后再应用裁切')
+        return
+      }
+      set((s) => ({
+        wfNodes: s.wfNodes.map((n) =>
+          n.id === wfNodeId ? { ...n, status: 'running', progress: 45, errorMsg: null } : n,
+        ),
+      }))
+      try {
+        const { blob, width, height } = await renderCroppedImageBlob(
+          srcUrl,
+          (node.params.extra || {}) as Record<string, unknown>,
+        )
+        const fd = new FormData()
+        fd.append('file', new File([blob], `crop_${Date.now()}.png`, { type: 'image/png' }))
+        const token = localStorage.getItem('token')
+        const upRes = await fetch('/api/workshop/canvas/upload', {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: fd,
+        })
+        if (!upRes.ok) throw new Error(`上传裁切结果失败 (${upRes.status})`)
+        const uploaded = (await upRes.json()) as { fileRef: string; url: string }
+        set((s) => ({
+          wfNodes: s.wfNodes.map((n) => {
+            if (n.id !== wfNodeId || !n.params) return n
+            const prevExtra = (n.params.extra || {}) as Record<string, unknown>
+            return {
+              ...n,
+              status: 'done',
+              progress: 100,
+              errorMsg: null,
+              outputUrl: uploaded.url,
+              outputFileRef: uploaded.fileRef,
+              savedInLib: false,
+              params: {
+                ...n.params,
+                extra: {
+                  ...prevExtra,
+                  cropRatio: 'free',
+                  cropRotate: 0,
+                  cropFlipH: false,
+                  cropFlipV: false,
+                  cropRect: { x: 0, y: 0, w: 1, h: 1 },
+                },
+              },
+            }
+          }),
+          wfEdges: s.wfEdges.map((e) => (e.to === wfNodeId ? { ...e, status: 'active' as const } : e)),
+        }))
+        get().persistWorkflowGraph()
+        get().showToast(`已完成本地裁切（${width}×${height}）`)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '本地裁切失败'
+        set((s) => ({
+          wfNodes: s.wfNodes.map((n) =>
+            n.id === wfNodeId ? { ...n, status: 'error', progress: 0, errorMsg: msg } : n,
+          ),
+        }))
+        get().showToast(msg)
+      }
+      return
+    }
+
     const toolDef = node.toolId ? findToolById(node.toolId) : undefined
     const modelMeta = findModelCatalogItem(node.params.model)
     const modelReady = modelMeta ? modelMeta.backendReady !== false : true
@@ -1377,8 +1558,11 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       return
     }
 
+    const isOutpaintProcess =
+      isProcessTool(node.toolId) &&
+      resolveProcessSubTool(node.toolId, node.params.extra?.subTool)?.id === 'outpaint'
     const promptText = (node.params.prompt || '').trim()
-    if (!promptText) {
+    if (!promptText && !isOutpaintProcess) {
       get().showToast('请先填写画面/运动提示词后再运行')
       return
     }
@@ -1390,18 +1574,19 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       .filter((x): x is WorkflowNode => Boolean(x))
 
     // 参考顺序：按接入参数的行序（首帧 / 尾帧 / 参考图 …），未落入任何参数的上游按连线顺序追加在后；
-    // 标签沿用提示词里的 @图N 标记，未标记的参考直接给出接入参数名，不让模型自行判断角色
+    // 标签沿用提示词里的 @素材名 标记，未标记的参考直接给出接入参数名，不让模型自行判断角色
     const bindings = resolveInputBindings(node, upstreamNodes)
     const boundNodes = bindings.flatMap((b) => b.nodes)
     const boundIds = new Set(boundNodes.map((u) => u.id))
     const paramLabelById = new Map<string, string>()
     for (const b of bindings) for (const u of b.nodes) paramLabelById.set(u.id, b.param.label)
     const orderedUpstreams = [...boundNodes, ...upstreamNodes.filter((u) => !boundIds.has(u.id))]
-    const refNByNodeId = new Map((node.params.refs || []).map((r) => [r.wfNodeId, r.n]))
+    const refByNodeId = new Map((node.params.refs || []).map((r) => [r.wfNodeId, r]))
     const orderedRefs: Array<{ fileRef: string; label: string }> = []
     const pushRef = (up: WorkflowNode, fileRef: string) => {
-      const n = refNByNodeId.get(up.id)
-      orderedRefs.push({ fileRef, label: n != null ? `@图${n}` : paramLabelById.get(up.id) || '' })
+      const refEntry = refByNodeId.get(up.id)
+      const refTitle = refEntry ? refEntry.title || sanitizeRefTitle(up.title) : ''
+      orderedRefs.push({ fileRef, label: refTitle ? `@${refTitle}` : paramLabelById.get(up.id) || '' })
     }
 
     let docContext = ''

@@ -10,8 +10,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.Arrays;
@@ -33,6 +36,7 @@ public class AgentController {
     private final ProjectAccessGuard accessGuard;
     private final SkillLibraryRepository skillLibraryRepository;
     private final PlatformModelCatalog modelCatalog;
+    private final VisualReferenceSearchService visualReferenceSearchService;
 
     private Long currentUserId(HttpServletRequest req) {
         Object attr = req.getAttribute("userId");
@@ -107,7 +111,8 @@ public class AgentController {
                 body.getRefs(),
                 body.getPinnedSkillIds(),
                 body.getPermissionMode(),
-                body.getAutoAdvance()
+                body.getAutoAdvance(),
+                body.getAllowedModelIds()
         );
         return Map.of("runId", run.getId(), "status", run.getStatus().name());
     }
@@ -120,6 +125,82 @@ public class AgentController {
         accessGuard.checkProject(projectId);
         AgentRun run = orchestrator.submitUserAnswers(projectId, runId, currentUserId(req),
                 body.getAnswers() != null ? body.getAnswers() : Map.of());
+        return Map.of("runId", run.getId(), "status", run.getStatus().name());
+    }
+
+    /**
+     * 安全代理预览网络检索的候选参考图（仅放行本服务检索出的白名单 pid，防止防盗链 403 与 SSRF）
+     */
+    @GetMapping("/visual-ref/proxy")
+    public ResponseEntity<byte[]> proxyVisualRef(@PathVariable Long projectId,
+                                                 @RequestParam String pid,
+                                                 @RequestParam(defaultValue = "false") boolean orig) {
+        accessGuard.checkProject(projectId);
+        VisualReferenceSearchService.CachedBytes img = visualReferenceSearchService.fetchProxiedPreview(pid, orig);
+        MediaType mt = MediaType.IMAGE_JPEG;
+        try {
+            if (img.contentType() != null && !img.contentType().isBlank()) {
+                mt = MediaType.parseMediaType(img.contentType());
+            }
+        } catch (Exception ignored) {}
+        return ResponseEntity.ok()
+                .contentType(mt)
+                .header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
+                .body(img.bytes());
+    }
+
+    /**
+     * 用户在视觉选型卡中直接上传自己的参考图（仅存项目存储，不新建素材目录节点）
+     */
+    @PostMapping(value = "/visual-ref/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Map<String, Object> uploadVisualRef(@PathVariable Long projectId,
+                                               @RequestParam("file") MultipartFile file) {
+        accessGuard.checkProject(projectId);
+        VisualReferenceSearchService.PersistedRef saved = visualReferenceSearchService.uploadUserReferenceImage(projectId, file);
+        return Map.of("fileRef", saved.fileRef(), "url", saved.url());
+    }
+
+    /**
+     * 视觉参考选型卡「换一批」（0 积分、不耗模型轮次）
+     */
+    @PostMapping("/runs/{runId}/visual-ref/refresh")
+    public Map<String, Object> refreshVisualRef(@PathVariable Long projectId,
+                                                @PathVariable Long runId) {
+        accessGuard.checkProject(projectId);
+        Map<String, Object> updatedCard = orchestrator.refreshVisualReferences(projectId, runId);
+        return Map.of("uiCard", updatedCard);
+    }
+
+    /**
+     * 视觉参考选型卡「单槽位重试」（仅重绘某 1 张失败或需要重出的概念草稿）
+     */
+    @PostMapping("/runs/{runId}/visual-ref/retry")
+    public Map<String, Object> retryVisualRefOption(@PathVariable Long projectId,
+                                                    @PathVariable Long runId,
+                                                    @RequestBody VisualRefRetryRequest body) {
+        accessGuard.checkProject(projectId);
+        Map<String, Object> updatedCard = orchestrator.retryVisualRefOption(
+                projectId, runId, body != null ? body.getOptionId() : null);
+        return Map.of("uiCard", updatedCard);
+    }
+
+    /**
+     * 提交视觉参考选型确认（含两档使用模式：只提取特征 / 直接作为参考）
+     */
+    @PostMapping("/runs/{runId}/visual-ref/submit")
+    public Map<String, Object> submitVisualChoice(@PathVariable Long projectId,
+                                                  @PathVariable Long runId,
+                                                  @RequestBody VisualChoiceSubmitRequest body,
+                                                  HttpServletRequest req) {
+        accessGuard.checkProject(projectId);
+        AgentRun run = orchestrator.submitVisualChoice(
+                projectId, runId, currentUserId(req),
+                body.getOptionId(),
+                body.getUsageMode(),
+                body.getCustomNote(),
+                body.getUploadedFileRef(),
+                Boolean.TRUE.equals(body.getSkipped())
+        );
         return Map.of("runId", run.getId(), "status", run.getStatus().name());
     }
 
@@ -334,11 +415,27 @@ public class AgentController {
         private List<String> pinnedSkillIds;
         private AgentSession.PermissionMode permissionMode;
         private Boolean autoAdvance;
+        /** 会话设置里勾选的可用模型 ID（null 表示本次不改动，空数组表示不限制） */
+        private List<String> allowedModelIds;
     }
 
     @Data
     public static class AnswerRequest {
         private Map<String, Object> answers;
+    }
+
+    @Data
+    public static class VisualChoiceSubmitRequest {
+        private String optionId;
+        private String usageMode;
+        private String customNote;
+        private String uploadedFileRef;
+        private Boolean skipped;
+    }
+
+    @Data
+    public static class VisualRefRetryRequest {
+        private String optionId;
     }
 
     @Data

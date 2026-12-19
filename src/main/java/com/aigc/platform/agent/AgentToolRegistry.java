@@ -3,6 +3,7 @@ package com.aigc.platform.agent;
 import com.aigc.platform.account.PlatformModelCatalog;
 import com.aigc.platform.shared.common.BusinessException;
 import com.aigc.platform.shared.common.SqliteBusyRetry;
+import com.aigc.platform.shared.storage.AssetStorage;
 import com.aigc.platform.shared.task.GenerationJob;
 import com.aigc.platform.shared.task.GenerationJobRepository;
 import com.aigc.platform.shared.task.JobStatus;
@@ -57,6 +58,8 @@ public class AgentToolRegistry {
     private final TransactionTemplate transactionTemplate;
     private final SqliteBusyRetry sqliteBusyRetry;
     private final ObjectMapper objectMapper;
+    private final VisualReferenceSearchService visualReferenceSearchService;
+    private final AssetStorage assetStorage;
 
     public enum OutcomeKind {
         COMPLETED,
@@ -91,6 +94,14 @@ public class AgentToolRegistry {
         public static ToolOutcome dispatchedJobs(Map<String, Object> payload) {
             return new ToolOutcome(OutcomeKind.DISPATCHED_JOBS, null, true, payload, null);
         }
+    }
+
+    public boolean isPauseToolName(String name) {
+        if (name == null) return false;
+        return switch (name) {
+            case "ask_user_choices", "propose_visual_references", "generate_image", "generate_video" -> true;
+            default -> false;
+        };
     }
 
     /**
@@ -133,7 +144,7 @@ public class AgentToolRegistry {
                         "container_type", propEnum("string", "容器类型：GROUP=普通目录分组，SEQUENCE=有序分镜序列", List.of("GROUP", "SEQUENCE")),
                         "scope_category", propEnum("string", "归属分类", List.of("DOC", "SUBJECT", "STORYBOARD", "MEDIA", "EDIT", "OTHER")),
                         "parent_id", prop("integer", "可选父容器节点 ID，不传则建在根目录"),
-                        "description", prop("string", "可选简短说明")
+                        "description", prop("string", "可选：仅在确有跨镜头约束时填写简短说明，普通分类分组留空")
                 ), List.of("title", "container_type", "scope_category"))));
 
         // 6. write_document
@@ -205,19 +216,21 @@ public class AgentToolRegistry {
 
         // 11. generate_image
         tools.add(fn("generate_image",
-                "为一个或多个已有工作台节点批量生成图片（角色三视图、场景基准图、分镜关键帧）。自动受权限与积分审批保护",
+                "为一个或多个已有工作台节点批量生成图片（角色三视图、场景基准图、分镜关键帧）。自动受权限与积分审批保护。【节奏建议】首次为角色/场景出基准图时优先使用 resolution='1K'、count=1 轻步快跑，待用户确认风格满意后再按需升 2K 或抽卡；若是新创意首次生成核心角色或场景且尚未看图定调，请先调用 0 积分的 `propose_visual_references`",
                 obj(Map.of(
                         "tasks", Map.of(
                                 "type", "array",
-                                "description", "生图任务列表（单次建议 1-6 项）",
+                                "description", "生图任务列表（单次建议 1-5 项）",
                                 "items", obj(Map.of(
                                         "target_node_id", prop("integer", "产物挂载的目标 ASSET 节点 ID"),
                                         "prompt", prop("string", "完整生图提示词"),
-                                        "model", prop("string", "平台可用图像模型 ID（如 doubao-seedream-5-0-260128 / qwen-image），留空用默认"),
+                                        "model", prop("string", "平台可用图像模型 ID（如 doubao-seedream-5-5-261028 / qwen-image），留空用默认"),
                                         "aspect_ratio", prop("string", "画幅，如 16:9 / 9:16 / 1:1 / 3:4"),
-                                        "resolution", propEnum("string", "分辨率档位", List.of("1K", "2K")),
-                                        "count", prop("integer", "生成张数 1-4，默认 1"),
-                                        "reference_node_ids", Map.of("type", "array", "items", Map.of("type", "integer"), "description", "可选参考图来源节点 ID（如角色设定节点、场景设定节点）")
+                                        "resolution", propEnum("string", "分辨率档位（首轮基准图推荐 1K，定稿精修再用 2K）", List.of("1K", "2K")),
+                                        "count", prop("integer", "生成张数 1-4，默认 1（首轮基准图推荐 1，用户可在审批卡自行加抽）"),
+                                        "reference_node_ids", Map.of("type", "array", "items", Map.of("type", "integer"), "description", "可选参考图来源节点 ID（如角色设定节点、场景设定节点）"),
+                                        "reference_file_refs", Map.of("type", "array", "items", Map.of("type", "string"), "description", "可选：用户已确认『直接作为参考』的视觉参考图 fileRef 列表（来自 propose_visual_references 返回的 saved_file_ref）"),
+                                        "reference_labels", Map.of("type", "array", "items", Map.of("type", "string"), "description", "可选：与 reference_file_refs 对应的简短中文标签，如 '主角外貌参考'")
                                 ), List.of("target_node_id", "prompt"))
                         )
                 ), List.of("tasks"))));
@@ -237,7 +250,9 @@ public class AgentToolRegistry {
                                         "aspect_ratio", prop("string", "画幅，如 16:9 / 9:16"),
                                         "resolution", propEnum("string", "清晰度", List.of("480P", "768P", "1080P")),
                                         "duration_sec", prop("integer", "时长秒数（4-10，默认 5）"),
-                                        "reference_node_ids", Map.of("type", "array", "items", Map.of("type", "integer"), "description", "参考图/首帧来源节点 ID 列表（不传时若目标节点已有图片会自动采用）")
+                                        "reference_node_ids", Map.of("type", "array", "items", Map.of("type", "integer"), "description", "参考图/首帧来源节点 ID 列表（不传时若目标节点已有图片会自动采用）"),
+                                        "reference_file_refs", Map.of("type", "array", "items", Map.of("type", "string"), "description", "可选：用户已确认『直接作为参考』的视觉参考图 fileRef 列表"),
+                                        "reference_labels", Map.of("type", "array", "items", Map.of("type", "string"), "description", "可选：与 reference_file_refs 对应的简短中文标签")
                                 ), List.of("target_node_id", "prompt"))
                         )
                 ), List.of("tasks"))));
@@ -274,6 +289,28 @@ public class AgentToolRegistry {
                         )
                 ), List.of("steps"))));
 
+        // 15. propose_visual_references
+        tools.add(fn("propose_visual_references",
+                "【0 用户积分 · 强烈推荐】在写生图提示词和发起收费生成前，针对单个关键视觉维度（如全片质感/主角外貌、核心场景风格），并行生成 3 张有明显方向差异的概念草图，弹出可视化选型卡让用户直观选图及选择使用方式（只提取特征 或 直接作为参考图）",
+                obj(Map.of(
+                        "dimension", prop("string", "当前要确认的单个视觉维度，如 '主角外貌 · 披兜帽欧洲老人' 或 '异境美术 · 古遗迹氛围'"),
+                        "title", prop("string", "可选卡片标题，如 '视觉定调 · 主角形象（0 积分草稿）'"),
+                        "step_hint", prop("string", "可选进度徽标，如 '1/2' 或 '2/2'，让用户清楚还剩几步定调"),
+                        "question", prop("string", "给用户的简短中文引导说明（1 句话即可，不要啰嗦）"),
+                        "aspect_hint", propEnum("string", "推荐的参考图构图比例", List.of("portrait", "landscape", "square")),
+                        "default_usage_mode", propEnum("string", "默认勾选的使用方式：EXTRACT_FEATURES=只提取视觉特征写提示词，DIRECT_REFERENCE=同时将参考图直接传入后续生图", List.of("EXTRACT_FEATURES", "DIRECT_REFERENCE")),
+                        "directions", Map.of(
+                                "type", "array",
+                                "description", "3 个有明显视觉差异的创作方向（至少 2 个，最多 4 个）",
+                                "items", obj(Map.of(
+                                        "label", prop("string", "方向短名（4-10 字中文），如 '粗砺极地求生者'、'中世纪朝圣隐士'、'暗黑史诗先知'"),
+                                        "summary", prop("string", "该方向完整具体的中文画面描述（将直接用于生成概念草图：写清人物年龄/外貌/胡须/服饰材质/场景环境/光影色调/电影写实质感，中文 35-80 字）"),
+                                        "search_query", prop("string", "可选：补充英文视觉短语或备用检索词"),
+                                        "visual_tags", Map.of("type", "array", "items", Map.of("type", "string"), "description", "3-6 个中英文核心视觉标签（用于强化画面元素与写入设定）")
+                                ), List.of("label", "summary"))
+                        )
+                ), List.of("dimension", "question", "directions"))));
+
         return tools;
     }
 
@@ -306,6 +343,7 @@ public class AgentToolRegistry {
                 case "generate_video" -> execGenerateMedia(session, run, call, "VIDEO", args);
                 case "ask_user_choices" -> execAskUserChoices(call, args);
                 case "update_plan_checklist" -> execUpdatePlan(args);
+                case "propose_visual_references" -> execProposeVisualReferences(session.getProjectId(), call, args);
                 default -> ToolOutcome.ok(toJson(Map.of("error", "未知工具名: " + call.name())), false);
             };
         } catch (BusinessException be) {
@@ -455,7 +493,8 @@ public class AgentToolRegistry {
     }
 
     private ToolOutcome execWriteDocument(Long projectId, JsonNode args) {
-        String title = args.path("title").asText("未命名文档").trim();
+        String rawTitle = args.hasNonNull("title") ? args.path("title").asText("").trim() : "";
+        String title = rawTitle.isEmpty() ? "未命名文档" : rawTitle;
         String markdown = args.path("markdown").asText("");
         String docKind = args.path("doc_kind").asText("NOTE").toUpperCase(Locale.ROOT);
         Long nodeId = args.hasNonNull("node_id") && args.get("node_id").asLong(0) > 0
@@ -484,7 +523,7 @@ public class AgentToolRegistry {
         WorkspaceNode saved;
         if (nodeId != null) {
             WorkspaceNodeController.UpdateNodeRequest upd = new WorkspaceNodeController.UpdateNodeRequest();
-            upd.setTitle(title);
+            if (!rawTitle.isEmpty()) upd.setTitle(rawTitle);
             upd.setContentJson(contentJson);
             saved = workspaceNodeService.updateNode(projectId, nodeId, upd);
         } else {
@@ -508,7 +547,8 @@ public class AgentToolRegistry {
     }
 
     private ToolOutcome execUpsertAsset(Long projectId, JsonNode args) {
-        String title = args.path("title").asText("新素材").trim();
+        String rawTitle = args.hasNonNull("title") ? args.path("title").asText("").trim() : "";
+        String title = rawTitle.isEmpty() ? "新素材" : rawTitle;
         Long nodeId = args.hasNonNull("node_id") && args.get("node_id").asLong(0) > 0
                 ? args.get("node_id").asLong() : null;
         Long parentId = args.hasNonNull("parent_id") && args.get("parent_id").asLong(0) > 0
@@ -520,7 +560,8 @@ public class AgentToolRegistry {
         WorkspaceNode saved;
         if (nodeId != null) {
             WorkspaceNodeController.UpdateNodeRequest upd = new WorkspaceNodeController.UpdateNodeRequest();
-            upd.setTitle(title);
+            // 仅在显式传入非空 title 时才改名，防止只更新 prompt 时把原节点名称误覆盖成“新素材”
+            if (!rawTitle.isEmpty()) upd.setTitle(rawTitle);
             if (desc != null) upd.setDescription(desc);
             if (parentId != null) upd.setParentId(parentId);
             if (args.hasNonNull("media_kind")) upd.setMediaKind(mediaKind);
@@ -733,6 +774,27 @@ public class AgentToolRegistry {
                     }
                 }
             }
+            // 解析用户已确认「直接作为参考」的视觉参考图 fileRef（仅允许本项目或公共图库路径）
+            if (t.has("reference_file_refs") && t.get("reference_file_refs").isArray()) {
+                JsonNode refLabelsNode = t.get("reference_labels");
+                int rIdx = 0;
+                for (JsonNode rf : t.get("reference_file_refs")) {
+                    String f = rf.asText("").trim();
+                    if (f.isBlank()) {
+                        rIdx++;
+                        continue;
+                    }
+                    boolean allowedScope = f.startsWith("project/" + session.getProjectId() + "/")
+                            || f.startsWith("library/");
+                    if (allowedScope && !refFileRefs.contains(f) && assetStorage.exists(f)) {
+                        refFileRefs.add(f);
+                        String label = (refLabelsNode != null && refLabelsNode.isArray() && rIdx < refLabelsNode.size())
+                                ? refLabelsNode.get(rIdx).asText("").trim() : "";
+                        refNodeTitles.add(label.isBlank() ? ("视觉参考 #" + (rIdx + 1)) : label);
+                    }
+                    rIdx++;
+                }
+            }
             // 生视频未显式传参考图时，若目标节点本身已有首帧图，自动带上
             if ("VIDEO".equals(mediaType) && refFileRefs.isEmpty()) {
                 Map<String, Object> ownImage = selectBestImageTake(targetNode);
@@ -825,6 +887,8 @@ public class AgentToolRegistry {
             String mode = String.valueOf(item.getOrDefault("mode", "reference"));
             List<String> refFileRefs = item.get("referenceFileRefs") instanceof List<?> l
                     ? l.stream().map(String::valueOf).toList() : List.of();
+            List<String> refTitles = item.get("referenceTitles") instanceof List<?> l
+                    ? l.stream().map(String::valueOf).toList() : List.of();
 
             String takeId = "agent-" + UUID.randomUUID().toString().substring(0, 10);
             JobType jobType = "VIDEO".equals(mediaType)
@@ -845,6 +909,9 @@ public class AgentToolRegistry {
             jobInput.put("durationSec", durationSec);
             jobInput.put("mode", mode);
             jobInput.put("referenceFileRefs", refFileRefs);
+            if (!refTitles.isEmpty()) {
+                jobInput.put("referenceLabels", refTitles);
+            }
 
             GenerationJob job = GenerationJob.builder()
                     .userId(session.getUserId())
@@ -1045,6 +1112,84 @@ public class AgentToolRegistry {
             ));
         }
         return ToolOutcome.planUpdated(toJson(Map.of("ok", true, "steps_count", steps.size())), steps);
+    }
+
+    private ToolOutcome execProposeVisualReferences(Long projectId, AgentLlmClient.ToolCall call, JsonNode args) {
+        String dimension = args.path("dimension").asText("视觉风格").trim();
+        String title = args.path("title").asText("").trim();
+        if (title.isBlank()) {
+            title = "视觉参考确认 · " + dimension;
+        }
+        String stepHint = args.path("step_hint").asText("").trim();
+        String question = args.path("question").asText("请选择最贴近你想象的视觉参考方向（不消耗积分）：").trim();
+        String aspectHint = args.path("aspect_hint").asText("landscape").trim().toLowerCase(Locale.ROOT);
+        if (!Set.of("portrait", "landscape", "square").contains(aspectHint)) {
+            aspectHint = "landscape";
+        }
+        String defaultUsageMode = args.path("default_usage_mode").asText("EXTRACT_FEATURES").trim().toUpperCase(Locale.ROOT);
+        if (!"DIRECT_REFERENCE".equals(defaultUsageMode)) {
+            defaultUsageMode = "EXTRACT_FEATURES";
+        }
+
+        JsonNode dirsNode = args.path("directions");
+        if (!dirsNode.isArray() || dirsNode.isEmpty()) {
+            return ToolOutcome.ok(toJson(Map.of("error", "directions 不能为空，请提供 2-4 个有区分度的视觉方向")), false);
+        }
+
+        List<VisualReferenceSearchService.DirectionInput> dirs = new ArrayList<>();
+        int idx = 1;
+        for (JsonNode d : dirsNode) {
+            if (dirs.size() >= 4) break;
+            String label = d.path("label").asText("").trim();
+            String summary = d.path("summary").asText("").trim();
+            String query = d.path("search_query").asText("").trim();
+            String fallbackZh = d.path("fallback_query_zh").asText("").trim();
+            if (label.isBlank() && query.isBlank()) continue;
+            if (label.isBlank()) label = "方向 " + idx;
+            if (query.isBlank()) query = label;
+            List<String> tags = new ArrayList<>();
+            if (d.has("visual_tags") && d.get("visual_tags").isArray()) {
+                for (JsonNode t : d.get("visual_tags")) {
+                    String s = t.asText("").trim();
+                    if (!s.isBlank()) tags.add(s);
+                }
+            }
+            dirs.add(new VisualReferenceSearchService.DirectionInput("dir-" + idx, label, summary, query, tags, fallbackZh));
+            idx++;
+        }
+        if (dirs.isEmpty()) {
+            return ToolOutcome.ok(toJson(Map.of("error", "directions 缺少有效的 label 或 search_query")), false);
+        }
+
+        boolean progressiveDraft = visualReferenceSearchService.isDraftMode();
+        List<Map<String, Object>> options = progressiveDraft
+                ? visualReferenceSearchService.buildPendingDraftOptions(dirs)
+                : visualReferenceSearchService.searchForDirections(projectId, dirs, aspectHint, 0, Set.of());
+
+        List<String> seenUrls = new ArrayList<>();
+        for (Map<String, Object> opt : options) {
+            String orig = String.valueOf(opt.getOrDefault("originalUrl", ""));
+            String ref = String.valueOf(opt.getOrDefault("fileRef", ""));
+            if (!orig.isBlank()) seenUrls.add(orig);
+            else if (!ref.isBlank()) seenUrls.add(ref);
+        }
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("cardType", "visual_choice");
+        payload.put("toolCallId", call.id());
+        payload.put("toolName", "propose_visual_references");
+        payload.put("dimension", dimension);
+        payload.put("title", title);
+        if (!stepHint.isBlank()) payload.put("stepHint", stepHint);
+        payload.put("question", question);
+        payload.put("aspectHint", aspectHint);
+        payload.put("defaultUsageMode", defaultUsageMode);
+        payload.put("page", 0);
+        payload.put("options", options);
+        payload.put("seenUrls", seenUrls);
+        payload.put("progressiveDraft", progressiveDraft);
+        payload.put("status", "PENDING");
+        return ToolOutcome.needUserInput(payload);
     }
 
     /* ==================== 内部辅助 ==================== */

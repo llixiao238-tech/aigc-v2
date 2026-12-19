@@ -17,6 +17,7 @@ export type ModelVendor =
   | 'vidu'
   | 'deepseek'
   | 'moonshot'
+  | 'zhipu'
   | 'kunlun'
   | 'vast'
   | 'openai'
@@ -74,6 +75,24 @@ const IMG = {
 
 export const MODEL_CATALOG: ModelCatalogItem[] = [
   /* ===================== 图像生成（国内主力 + 国外标杆） ===================== */
+  {
+    id: 'doubao-seedream-5-5-261028',
+    name: '即梦 Seedream 5.5',
+    shortName: 'Seedream 5.5',
+    vendor: 'bytedance',
+    vendorLabel: 'Tokengine 网关 · 字节跳动',
+    toolIds: ['image.generate'],
+    outputKind: 'IMAGE',
+    summary: '字节最新图像模型，中文海报排版与多图主体参考更强，支持 1K-2K 输出与参考图生图。',
+    eta: '约 9 秒',
+    cost: 12,
+    formatSpec: '16:9、9:16、1:1、4:3...',
+    qualitySpec: '1K、2K',
+    multimodalSpec: '最多 4 张参考图',
+    badges: ['平台默认', '文字精准'],
+    backendReady: true,
+    samples: [IMG.chongqing, IMG.portraitVinyl, IMG.fourSeasons],
+  },
   {
     id: 'doubao-seedream-5-0-260128',
     name: '即梦 Seedream 5.0',
@@ -387,6 +406,96 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     badges: ['已接通', '动作幅度大'],
     backendReady: true,
     samples: [IMG.fourSeasons, IMG.oilCat, IMG.filmstrip],
+  },
+  {
+    id: 'wan3.0-video',
+    name: '通义万相 Wan 3.0',
+    shortName: '万相 3.0',
+    vendor: 'alibaba',
+    vendorLabel: 'Tokengine 网关 · 通义万相',
+    toolIds: ['video.generate'],
+    outputKind: 'VIDEO',
+    summary: '万相 3.0 标准档，中文场景与国风动作稳定，支持文生与首帧图生，2-30 秒。',
+    eta: '约 40 秒',
+    cost: 36,
+    formatSpec: '16:9、9:16、1:1、4:3、3:4 · 2-30s',
+    qualitySpec: '480P、720P、1080P',
+    multimodalSpec: '首帧图 + 文本',
+    badges: ['已接通'],
+    backendReady: true,
+    samples: [IMG.fourSeasons, IMG.oilCat, IMG.filmstrip],
+  },
+  {
+    id: 'doubao-seedance-2-5-260628',
+    name: '即梦 Seedance 2.5',
+    shortName: 'Seedance 2.5',
+    vendor: 'bytedance',
+    vendorLabel: 'Tokengine 网关 · 字节跳动',
+    toolIds: ['video.generate'],
+    outputKind: 'VIDEO',
+    summary: '字节最新视频模型，多镜头叙事与物理运动更稳，支持 4-30 秒与首帧图生。',
+    eta: '约 45 秒',
+    cost: 46,
+    formatSpec: '16:9、9:16、1:1、21:9 · 4-30s',
+    qualitySpec: '标准 / 高清',
+    multimodalSpec: '首帧图 + 文本',
+    badges: ['已接通', '多镜头'],
+    backendReady: true,
+    samples: [IMG.chongqing, IMG.filmstrip, IMG.fisheyeAnime],
+  },
+  {
+    id: 'alibaba/happywan-prime',
+    name: '通义 HappyWan Prime',
+    shortName: 'HappyWan Prime',
+    vendor: 'alibaba',
+    vendorLabel: 'Tokengine 网关 · 通义万相',
+    toolIds: ['video.generate'],
+    outputKind: 'VIDEO',
+    summary: '万相快乐版高画质档，中文场景与人物动作自然，支持文生与首帧图生，2-45 秒。',
+    eta: '约 50 秒',
+    cost: 44,
+    formatSpec: '16:9、9:16、1:1、4:3、3:4 · 2-45s',
+    qualitySpec: '480P、720P、1080P',
+    multimodalSpec: '首帧图 + 文本',
+    badges: ['已接通', '长时长'],
+    backendReady: true,
+    samples: [IMG.fourSeasons, IMG.filmstrip, IMG.oilCat],
+  },
+  {
+    id: 'alibaba/happywan',
+    name: '通义 HappyWan',
+    shortName: 'HappyWan',
+    vendor: 'alibaba',
+    vendorLabel: 'Tokengine 网关 · 通义万相',
+    toolIds: ['video.generate'],
+    outputKind: 'VIDEO',
+    summary: '万相快乐版标准档，出片快、成本低，适合批量铺分镜草稿，2-45 秒。',
+    eta: '约 35 秒',
+    cost: 34,
+    formatSpec: '16:9、9:16、1:1、4:3、3:4 · 2-45s',
+    qualitySpec: '480P、720P、1080P',
+    multimodalSpec: '首帧图 + 文本',
+    badges: ['已接通', '高性价比'],
+    backendReady: true,
+    samples: [IMG.oilCat, IMG.filmstrip, IMG.fourSeasons],
+  },
+  {
+    id: 'minimax/minimax-h3-highspeed',
+    name: 'MiniMax H3 Highspeed',
+    shortName: 'H3 高速',
+    vendor: 'minimax',
+    vendorLabel: 'Tokengine 网关 · MiniMax',
+    toolIds: ['video.generate'],
+    outputKind: 'VIDEO',
+    summary: '海螺 H3 高速档，出片更快，480P / 768P 两档，适合大量草稿镜头快速试错。',
+    eta: '约 25 秒',
+    cost: 32,
+    formatSpec: '16:9、9:16、1:1、21:9 · 4-15s',
+    qualitySpec: '480P、768P',
+    multimodalSpec: '首帧图 + 文本',
+    badges: ['已接通', '极速出片'],
+    backendReady: true,
+    samples: [IMG.filmstrip, IMG.portraitVinyl, IMG.chongqing],
   },
   {
     id: 'kling-2.1-master',
@@ -817,7 +926,7 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     name: 'DeepSeek V4.1 Flash',
     shortName: 'DeepSeek V4.1',
     vendor: 'deepseek',
-    vendorLabel: '深度求索 · 火山方舟',
+    vendorLabel: 'Tokengine 网关 · 深度求索',
     toolIds: ['text.llm'],
     outputKind: 'DOCUMENT',
     summary: '高性价比中文创意写作与结构化拆镜主力，适合剧本改编、分镜表与提示词扩写。',
@@ -827,24 +936,57 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     qualitySpec: '128K 上下文',
     multimodalSpec: '多文档 + 结构化推理',
     badges: ['平台主力'],
+    backendReady: true,
     samples: [IMG.filmstrip, IMG.wabi, IMG.greenhouse],
   },
   {
-    id: 'doubao-seed-2.0-mini',
-    name: 'Doubao Seed 2.0 Mini',
-    shortName: 'Doubao 2.0',
-    vendor: 'bytedance',
-    vendorLabel: '火山方舟 · 豆包',
+    id: 'qwen/qwen4-max',
+    name: '通义 Qwen4 Max',
+    shortName: 'Qwen4 Max',
+    vendor: 'alibaba',
+    vendorLabel: 'Tokengine 网关 · 通义千问',
     toolIds: ['text.llm'],
     outputKind: 'DOCUMENT',
-    summary: '轻量低延迟多模态理解模型，适合批量看图反推提示词、打标与字幕翻译。',
-    eta: '约 2 秒',
-    cost: 1,
+    summary: '长上下文与强推理兼顾，适合整部剧集的结构拆解、角色关系梳理与分集大纲。',
+    eta: '约 5 秒',
+    cost: 2,
+    formatSpec: 'Markdown / JSON',
+    qualitySpec: '超长上下文',
+    multimodalSpec: '多文档 + 长文推理',
+    badges: ['长文统筹'],
+    samples: [IMG.fourSeasons, IMG.fisherman, IMG.greenhouse],
+  },
+  {
+    id: 'z-ai/glm-5.4',
+    name: '智谱 GLM-5.4',
+    shortName: 'GLM-5.4',
+    vendor: 'zhipu',
+    vendorLabel: 'Tokengine 网关 · 智谱 AI',
+    toolIds: ['text.llm'],
+    outputKind: 'DOCUMENT',
+    summary: '中文语感自然，对白润色与本土化表达稳定，适合剧本台词与旁白打磨。',
+    eta: '约 4 秒',
+    cost: 2,
     formatSpec: 'Markdown / 纯文本',
-    qualitySpec: '多模态视觉理解',
-    multimodalSpec: '文本 + 图片 + 视频抽帧',
-    badges: ['极速看图'],
-    samples: [IMG.greenhouse, IMG.chongqing, IMG.portraitVinyl],
+    qualitySpec: '长上下文',
+    multimodalSpec: '多文档 + 中文改写',
+    samples: [IMG.oilCat, IMG.chongqing, IMG.wabi],
+  },
+  {
+    id: 'kimi-k3',
+    name: 'Kimi K3',
+    shortName: 'Kimi K3',
+    vendor: 'moonshot',
+    vendorLabel: 'Tokengine 网关 · 月之暗面',
+    toolIds: ['text.llm'],
+    outputKind: 'DOCUMENT',
+    summary: '超长剧本上下文与细腻人物对白文风，适合整季长篇剧集大纲统筹。',
+    eta: '约 4 秒',
+    cost: 2,
+    formatSpec: 'Markdown 文档',
+    qualitySpec: '超长文上下文',
+    multimodalSpec: '多份剧本与设定文档',
+    samples: [IMG.wabi, IMG.filmstrip, IMG.oilCat],
   },
   {
     id: 'qwen-vl-max',
@@ -933,6 +1075,128 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
 
 const MODEL_BY_ID = new Map(MODEL_CATALOG.map((m) => [m.id, m]))
 
+/* ============================================================================
+   模型参数约束（唯一事实源）
+   每个已接通模型的合法画幅 / 清晰度 / 时长都在这里显式声明；界面只从这里取选项，
+   切换模型时按此收敛到合法值，不再靠「可能不生效」这类提示语兜底。
+   ============================================================================ */
+export interface ModelParamSpec {
+  /** 可选画幅；模型不接受画幅参数时为空数组 */
+  aspects: string[]
+  /** 可选清晰度档位；空数组表示该模型不开放清晰度，提交时不下发 */
+  resolutions: string[]
+  /** 视频时长下限（秒） */
+  minSec?: number
+  /** 视频时长上限（秒） */
+  maxSec?: number
+  /** 图像单次最多生成数量 */
+  maxCount?: number
+}
+
+const BASE_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
+const WIDE_ASPECTS = [...BASE_ASPECTS, '21:9']
+
+export const MODEL_PARAM_SPECS: Record<string, ModelParamSpec> = {
+  /* ---------- 图像：Seedream 5.5（Tokengine 网关，/v1/images/generations） ---------- */
+  'doubao-seedream-5-5-261028': {
+    aspects: ['1:1', '4:3', '3:4', '16:9', '9:16', '21:9', '3:2', '2:3'],
+    resolutions: ['1K', '2K'],
+    maxCount: 4,
+  },
+  /* ---------- 图像：Qwen-Image（优云 /image/v1） ---------- */
+  'qwen-image': {
+    aspects: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'],
+    resolutions: ['1K', '2K'],
+    maxCount: 4,
+  },
+
+  /* ---------- 视频：优云智算 MiniMax 通道（480P-4K / 4-30 秒） ---------- */
+  'MiniMax-H3': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P', '2K', '4K'], minSec: 4, maxSec: 30 },
+  'minimax-h3-lite': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P', '2K', '4K'], minSec: 4, maxSec: 30 },
+  'magi-2': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 },
+  'seedance-2-5': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 },
+  'seedance-2-5-flash': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 },
+  'wan-3-0': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 },
+
+  /* ---------- 视频：Tokengine 网关 /v1/videos ---------- */
+  // 万相：size 仅三档、画幅不支持 21:9、2-30 秒
+  'wan3.0-video': { aspects: BASE_ASPECTS, resolutions: ['480P', '720P', '1080P'], minSec: 2, maxSec: 30 },
+  'wan3.0-video-prime': { aspects: BASE_ASPECTS, resolutions: ['480P', '720P', '1080P'], minSec: 2, maxSec: 30 },
+  // Seedance 2.5：上游只按 720P 出片（实测提交 1080p 仍返回 1280x720），size 不下发
+  'doubao-seedance-2-5-260628': { aspects: WIDE_ASPECTS, resolutions: ['720P'], minSec: 4, maxSec: 30 },
+  // MiniMax Highspeed：480P / 768P，4-15 秒
+  'minimax/minimax-h3-highspeed': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P'], minSec: 4, maxSec: 15 },
+  // HappyWan：480P-1080P，2-45 秒
+  'alibaba/happywan-prime': { aspects: BASE_ASPECTS, resolutions: ['480P', '720P', '1080P'], minSec: 2, maxSec: 45 },
+  'alibaba/happywan': { aspects: BASE_ASPECTS, resolutions: ['480P', '720P', '1080P'], minSec: 2, maxSec: 45 },
+}
+
+/** 清晰度档位排序，用于切换模型时把旧值收敛到最近的合法档位 */
+const RESOLUTION_ORDER = ['480P', '720P', '768P', '1K', '1080P', '2K', '4K']
+
+function resolutionRank(value: string): number {
+  const i = RESOLUTION_ORDER.indexOf(value.toUpperCase())
+  return i < 0 ? 0 : i
+}
+
+/**
+ * 取某模型的合法参数；未登记模型按模态给出保守默认值。
+ * 界面上的画幅 / 清晰度 / 时长选项与提交参数都必须经过这里。
+ */
+export function getModelParamSpec(modelId?: string | null, modality?: string | null): ModelParamSpec {
+  if (modelId) {
+    const direct = MODEL_PARAM_SPECS[modelId]
+    if (direct) return direct
+    const low = modelId.toLowerCase()
+    const fuzzy = Object.keys(MODEL_PARAM_SPECS).find((k) => k.toLowerCase() === low)
+    if (fuzzy) return MODEL_PARAM_SPECS[fuzzy]
+  }
+  return modality === 'VIDEO'
+    ? { aspects: [...BASE_ASPECTS], resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 }
+    : { aspects: [...BASE_ASPECTS], resolutions: ['1K', '2K'], maxCount: 4 }
+}
+
+/** 把清晰度收敛到该模型最接近的合法档位（无合法档位时原样返回） */
+export function clampResolutionToSpec(raw: string, spec: ModelParamSpec): string {
+  if (!raw || spec.resolutions.length === 0) return raw
+  if (spec.resolutions.includes(raw)) return raw
+  const target = resolutionRank(raw)
+  return spec.resolutions.reduce((best, cur) =>
+    Math.abs(resolutionRank(cur) - target) < Math.abs(resolutionRank(best) - target) ? cur : best,
+  )
+}
+
+/**
+ * 切换模型时把节点上已有的参数收敛到新模型的合法范围。
+ * 只返回需要改写的字段，界面按 patch 一次性更新，避免存着一个永远不生效的旧档位。
+ */
+export function alignMediaParamsForModel(
+  modelId: string,
+  current: { ratio?: string; aspectRatio?: string; resolution?: string; durationSec?: number },
+): { ratio?: string; aspectRatio?: string; resolution?: string; durationSec?: number } {
+  const registered = MODEL_PARAM_SPECS[modelId]
+  const isVideo = registered ? registered.minSec !== undefined : current.durationSec !== undefined
+  const spec = getModelParamSpec(modelId, isVideo ? 'VIDEO' : 'IMAGE')
+  const patch: { ratio?: string; aspectRatio?: string; resolution?: string; durationSec?: number } = {}
+
+  const ratio = current.aspectRatio ?? current.ratio
+  // auto 由适配器解释为「跟随参考素材」，任何模型都允许
+  if (ratio && ratio !== 'auto' && spec.aspects.length > 0 && !spec.aspects.includes(ratio)) {
+    if (current.aspectRatio !== undefined) patch.aspectRatio = spec.aspects[0]
+    if (current.ratio !== undefined) patch.ratio = spec.aspects[0]
+  }
+  if (current.resolution && !spec.resolutions.includes(current.resolution)) {
+    const next = clampResolutionToSpec(current.resolution, spec)
+    if (next !== current.resolution) patch.resolution = next
+  }
+  if (isVideo && current.durationSec !== undefined) {
+    const next = Math.min(spec.maxSec ?? 30, Math.max(spec.minSec ?? 4, current.durationSec))
+    if (next !== current.durationSec) patch.durationSec = next
+  }
+  return patch
+}
+
+
 export function findModelCatalogItem(modelId?: string | null): ModelCatalogItem | undefined {
   if (!modelId) return undefined
   const direct = MODEL_BY_ID.get(modelId)
@@ -1000,6 +1264,7 @@ export function inferVendorFromId(id: string): ModelVendor {
   if (s.includes('hy-') || s.includes('hunyuan')) return 'tencent'
   if (s.includes('vidu')) return 'vidu'
   if (s.includes('deepseek')) return 'deepseek'
+  if (s.includes('glm') || s.includes('z-ai')) return 'zhipu'
   if (s.includes('kimi')) return 'moonshot'
   if (s.includes('mureka')) return 'kunlun'
   if (s.includes('tripo')) return 'vast'
@@ -1111,6 +1376,16 @@ export function ModelBrandIcon({
           <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
             <path d="M3 11.5C3.8 7 7.5 4.8 11.8 5.2C14.8 5.5 16.8 7.4 17 10.2C15.5 12.8 12.6 14.5 9.2 14.5C6.8 14.5 4.6 13.4 3 11.5Z" fill="#4f6ef7" />
             <circle cx="13.2" cy="8.8" r="1.2" fill="#fff" />
+          </svg>
+        </span>
+      )
+
+    case 'zhipu': // 智谱 GLM：墨蓝双弧环
+      return (
+        <span style={{ ...boxStyle, background: '#eef1ff' }}>
+          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
+            <path d="M4 12.6C4 8.2 7.2 5 11.4 5C14.4 5 16.6 6.8 16.6 9.2" stroke="#3b4cf0" strokeWidth="2.2" strokeLinecap="round" />
+            <path d="M16 7.4C16 11.8 12.8 15 8.6 15C5.6 15 3.4 13.2 3.4 10.8" stroke="#7c8cff" strokeWidth="2.2" strokeLinecap="round" />
           </svg>
         </span>
       )

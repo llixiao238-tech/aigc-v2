@@ -155,7 +155,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         if (cookie != null && cookie.getValue() != null && !cookie.getValue().isBlank()) {
             return cookie.getValue();
         }
-        if (path.startsWith("/api/files/") || path.endsWith("/stream")) {
+        if (path.startsWith("/api/files/") || path.endsWith("/stream") || path.contains("/visual-ref/proxy")) {
             String paramToken = request.getParameter("token");
             if (paramToken != null && !paramToken.isBlank()) {
                 return paramToken.trim();

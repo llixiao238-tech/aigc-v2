@@ -47,7 +47,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { api } from '../../api/client'
+import { api, uploadFile } from '../../api/client'
 import { MagneticField, SilkShaderCanvas } from '../../components/craft'
 import type { SilkPalette } from '../../components/craft/SilkShaderCanvas'
 import { useWorkspaceStore } from './workspaceStore'
@@ -63,6 +63,7 @@ import {
   type AvailableModelItem,
   type PlanStep,
   type QuickSkillItem,
+  type VisualChoiceSubmitPayload,
 } from './agentTypes'
 import {
   ApprovalCard,
@@ -72,6 +73,7 @@ import {
   ReviewReadyCard,
   ThinkingAndToolTrace,
 } from './AgentCards'
+import { VisualChoiceCard } from './VisualChoiceCard'
 import PreviewCardInChat from './PreviewCardInChat'
 import DirectorClapperMascot, { type MascotLifecycle } from './DirectorClapperMascot'
 
@@ -255,6 +257,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
   const [streamThinking, setStreamThinking] = useState('')
   const [streamText, setStreamText] = useState('')
   const [streamTools, setStreamTools] = useState<Array<{ id: string; name: string; status: 'running' | 'done' }>>([])
+  const [streamActivity, setStreamActivity] = useState('')
   const [streamThinkSec, setStreamThinkSec] = useState(0)
   const [thinkDurations, setThinkDurations] = useState<Record<number, number>>(() => loadThinkDurations())
   const thinkStartMsRef = useRef<number | null>(null)
@@ -281,7 +284,13 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
     messages.forEach((m) => {
       const c = safeJsonParse<AgentUiCard>(m.uiCardJson)
       if (!c) return
-      if ((c.cardType === 'approval' || c.cardType === 'ask_user' || c.cardType === 'review_ready') && c.status === 'PENDING') {
+      if (
+        (c.cardType === 'approval' ||
+          c.cardType === 'ask_user' ||
+          c.cardType === 'visual_choice' ||
+          c.cardType === 'review_ready') &&
+        c.status === 'PENDING'
+      ) {
         n += 1
       }
     })
@@ -299,6 +308,8 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
   const toggleComposer = useCallback(() => setComposerForceShown((v) => !v), [])
   const [sending, setSending] = useState(false)
   const [cardBusy, setCardBusy] = useState(false)
+  const [visualRefRefreshing, setVisualRefRefreshing] = useState(false)
+  const [visualRefUploading, setVisualRefUploading] = useState(false)
   const [permMode, setPermMode] = useState<AgentPermissionMode>('ASK_BEFORE_GEN')
   const [autoAdvance, setAutoAdvance] = useState(false)
   const [pinnedSkills, setPinnedSkills] = useState<PinnedSkillRef[]>([])
@@ -568,6 +579,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       setStreamThinking('')
       setStreamText('')
       setStreamTools([])
+      setStreamActivity('')
 
       // 同步后端真实会话元数据（防止标题/类型漂移）
       setSessions((prev) => prev.map((s) => (s.id === detail.session.id ? detail.session : s)))
@@ -714,9 +726,16 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
           thinkLockedSecRef.current = sec
           setStreamThinkSec(sec)
         }
+        setStreamActivity('')
         setStreamText((prev) => prev + d.delta)
         scrollToBottom()
       }
+    })
+
+    es.addEventListener('activity_status', (ev) => {
+      const d = safeJsonParse<{ text?: string }>((ev as MessageEvent).data)
+      setStreamActivity(d?.text || '')
+      if (d?.text) scrollToBottom()
     })
 
     es.addEventListener('tool_start', (ev) => {
@@ -781,6 +800,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       if (d.message) upsertMessage(d.message)
       setActiveRun((prev) => (prev ? { ...prev, id: d.runId, status: 'WAITING_USER_INPUT' } : prev))
       setStreamTools([])
+      setStreamActivity('')
       scrollToBottom()
     })
 
@@ -790,6 +810,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       if (d.message) upsertMessage(d.message)
       setActiveRun((prev) => (prev ? { ...prev, id: d.runId, status: 'WAITING_APPROVAL' } : prev))
       setStreamTools([])
+      setStreamActivity('')
       scrollToBottom()
     })
 
@@ -810,6 +831,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       }
       setActiveRun((prev) => (prev ? { ...prev, id: d.runId, status: 'WAITING_JOBS' } : prev))
       setStreamTools([])
+      setStreamActivity('')
       scheduleWorkspaceRefresh()
       scrollToBottom()
     })
@@ -827,6 +849,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       if (!d) return
       if (d.message) upsertMessage(d.message)
       setActiveRun((prev) => (prev ? { ...prev, id: d.runId, status: 'AWAITING_REVIEW' } : prev))
+      setStreamActivity('')
       scheduleWorkspaceRefresh()
       scrollToBottom()
     })
@@ -850,6 +873,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       setStreamThinking('')
       setStreamText('')
       setStreamTools([])
+      setStreamActivity('')
       thinkStartMsRef.current = null
       thinkLockedSecRef.current = 0
       setStreamThinkSec(0)
@@ -867,6 +891,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       setStreamThinking('')
       setStreamText('')
       setStreamTools([])
+      setStreamActivity('')
       thinkStartMsRef.current = null
       thinkLockedSecRef.current = 0
       setStreamThinkSec(0)
@@ -1570,6 +1595,14 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
             pinnedSkillIds: activeSkillIds,
             permissionMode: permMode,
             autoAdvance,
+            // 把"勾选了哪些模型"一并交给后端：Agent 的模型清单与写的文档都以它为准
+            allowedModelIds: Array.from(new Set([
+              ...allowedModels.text,
+              ...allowedModels.video,
+              ...allowedModels.image,
+              ...allowedModels.threed,
+              ...allowedModels.audio,
+            ])),
           }),
         },
       )
@@ -1606,6 +1639,65 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       })
     } catch (err: any) {
       setRunError(err?.message || '提交回答失败')
+    } finally {
+      setCardBusy(false)
+    }
+  }
+
+  const handleRefreshVisualRef = async (runId: number) => {
+    if (!projectId || visualRefRefreshing || cardBusy) return
+    setVisualRefRefreshing(true)
+    try {
+      await api(`/api/workshop/projects/${projectId}/agent/runs/${runId}/visual-ref/refresh`, {
+        method: 'POST',
+      })
+    } catch (err: any) {
+      setRunError(err?.message || '刷新参考图失败')
+    } finally {
+      setVisualRefRefreshing(false)
+    }
+  }
+
+  const handleRetryVisualRefOption = async (runId: number, optionId: string) => {
+    if (!projectId || cardBusy) return
+    try {
+      await api(`/api/workshop/projects/${projectId}/agent/runs/${runId}/visual-ref/retry`, {
+        method: 'POST',
+        body: JSON.stringify({ optionId }),
+      })
+    } catch (err: any) {
+      setRunError(err?.message || '单张草稿重试失败')
+    }
+  }
+
+  const handleUploadVisualRef = async (file: File): Promise<{ fileRef: string; url: string } | null> => {
+    if (!projectId || visualRefUploading) return null
+    setVisualRefUploading(true)
+    try {
+      const res = await uploadFile(`/api/workshop/projects/${projectId}/agent/visual-ref/upload`, file, 'file')
+      if (res?.fileRef && res?.url) {
+        return { fileRef: String(res.fileRef), url: String(res.url) }
+      }
+      return null
+    } catch (err: any) {
+      setRunError(err?.message || '上传参考图失败')
+      return null
+    } finally {
+      setVisualRefUploading(false)
+    }
+  }
+
+  const handleSubmitVisualChoice = async (runId: number, payload: VisualChoiceSubmitPayload) => {
+    if (!projectId || cardBusy) return
+    setConfirmPulseSeq((n) => n + 1)
+    setCardBusy(true)
+    try {
+      await api(`/api/workshop/projects/${projectId}/agent/runs/${runId}/visual-ref/submit`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    } catch (err: any) {
+      setRunError(err?.message || '提交视觉参考失败')
     } finally {
       setCardBusy(false)
     }
@@ -1669,6 +1761,23 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
         />
       )
     }
+    if (card.cardType === 'visual_choice') {
+      return (
+        <VisualChoiceCard
+          card={card}
+          submitting={cardBusy}
+          refreshing={visualRefRefreshing}
+          uploading={visualRefUploading}
+          onRefresh={() => void handleRefreshVisualRef(targetRunId)}
+          onRetryOption={(optId) => void handleRetryVisualRefOption(targetRunId, optId)}
+          onUploadFile={handleUploadVisualRef}
+          onSubmit={(payload) => void handleSubmitVisualChoice(targetRunId, payload)}
+          onOpenNode={(nid) => openPreview(nid)}
+          onRequestComposer={toggleComposer}
+          composerShown={composerVisible}
+        />
+      )
+    }
     if (card.cardType === 'approval') {
       const models = card.mediaType === 'VIDEO' ? modelsByModality.video : modelsByModality.image
       return (
@@ -1687,7 +1796,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
       if (card.total > 0 && card.completed + card.failed >= card.total) {
         return null
       }
-      return <JobBatchCard card={card} onOpenNode={(nid) => openPreview(nid)} />
+      return <JobBatchCard card={card} onOpenNode={(nid, tid) => openPreview(nid, tid)} />
     }
     if (card.cardType === 'review_ready') {
       // 从同 run（或最近一条）审批卡匹配成功项的实际消耗积分，未命中则按标准单价估算兜底
@@ -1724,7 +1833,7 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
           card={card}
           actualCredits={actualCredits}
           submitting={cardBusy}
-          onOpenNode={(nid) => openPreview(nid)}
+          onOpenNode={(nid, tid) => openPreview(nid, tid)}
           onContinue={(fb) => void handleContinueReview(targetRunId, fb)}
           onRequestComposer={toggleComposer}
           composerShown={composerVisible}
@@ -2028,12 +2137,19 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
                     className="fws-chat-md"
                     dangerouslySetInnerHTML={{ __html: renderMarkdown(streamText) }}
                   />
+                ) : null}
+                {streamActivity ? (
+                  <div className="fws-agent-activity-line">
+                    <Loader2 size={12.5} className="fws-spin" style={{ color: 'var(--ws-accent)', flexShrink: 0 }} />
+                    <span>{streamActivity}</span>
+                  </div>
                 ) : (
+                  !streamText &&
                   !streamThinking &&
                   streamTools.length === 0 && (
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--ws-text-3)', fontSize: 12 }}>
-                      <Loader2 size={13} className="fws-spin" style={{ color: 'var(--ws-accent)' }} />
-                      <span>正在分析工作台上下文与技能库…</span>
+                    <div className="fws-agent-activity-line">
+                      <Loader2 size={12.5} className="fws-spin" style={{ color: 'var(--ws-accent)', flexShrink: 0 }} />
+                      <span>导演正在构思下一步…</span>
                     </div>
                   )
                 )}
@@ -2051,13 +2167,13 @@ export default function WorkspaceChatPanel({ floating = false }: { floating?: bo
             {upstreamSyncRequest && (
               <div className="fws-agent-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <strong style={{ fontSize: 13 }}>上游素材变更 · 语义联动评估</strong>
+                  <strong style={{ fontSize: 13 }}>上游素材已更新</strong>
                   <span className="count-pill" style={{ background: 'var(--c-mint-soft)', color: '#27877b' }}>
                     {upstreamSyncRequest.sourceTitle}
                   </span>
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.55 }}>
-                  检测到「{upstreamSyncRequest.sourceTitle}」已覆盖更新，以下关联素材的节点快照引用了该资产。勾选需要同步调整的项交给创作助手评估：
+                  勾选需要同步评估的关联项：
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {upstreamSyncRequest.items.map((item) => {

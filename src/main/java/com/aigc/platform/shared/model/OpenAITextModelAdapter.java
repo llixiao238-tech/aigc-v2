@@ -54,8 +54,10 @@ public class OpenAITextModelAdapter implements ModelAdapter {
         this.providerKey = providerKey;
         this.thinkingEnabled = thinkingEnabled;
         // 使用 JDK HttpClient（支持 HTTP/2、SSL 握手更稳定）
+        // 但网关侧 HTTP/2 长连接会被复用，长耗时请求一旦被重置会连带整批失败，这里固定 HTTP/1.1
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
+                .version(HttpClient.Version.HTTP_1_1)
                 .build();
 
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);

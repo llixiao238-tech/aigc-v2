@@ -184,7 +184,8 @@ export default function ModelPickerPopover({
         onClick={(e) => {
           e.stopPropagation()
           const r = e.currentTarget.getBoundingClientRect()
-          setAnchorRect({ left: r.left, top: r.top, width: r.width, bottom: r.bottom })
+          const z = getBodyZoom()
+          setAnchorRect({ left: r.left / z, top: r.top / z, width: r.width / z, bottom: r.bottom / z })
           setHoveredId(value)
           setOpen((v) => !v)
         }}

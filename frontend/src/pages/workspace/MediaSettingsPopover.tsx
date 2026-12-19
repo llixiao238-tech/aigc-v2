@@ -5,12 +5,14 @@ import { getBodyZoom, getFixedViewport } from './menuPosition'
 import { nodePopover } from './nodePopovers'
 import { useWorkflowStore } from './workflowStore'
 import { MEDIA_RATIOS, mediaSettingsSummary } from './mediaRatios'
+import { clampResolutionToSpec, getModelParamSpec } from './modelCatalog'
 import type { WorkflowNode } from './types'
 
 type ParamPatch = Partial<NonNullable<WorkflowNode['params']>>
 
-const VIDEO_RESOLUTIONS = ['480P', '768P', '1080P']
-const IMAGE_RESOLUTIONS = ['1K', '2K', '4K']
+/** 模型目录里没登记参数约束时的兜底档位 */
+const FALLBACK_VIDEO_RESOLUTIONS = ['480P', '768P', '1080P']
+const FALLBACK_IMAGE_RESOLUTIONS = ['1K', '2K']
 
 /** 比例示意图：按真实比例画一个圆角取景框 */
 function RatioGlyph({ w, h }: { w: number; h: number }) {
@@ -97,8 +99,17 @@ export default function MediaSettingsButton({
         pointerEvents: 'auto',
       }
 
-  const resolutions = kind === 'video' ? VIDEO_RESOLUTIONS : IMAGE_RESOLUTIONS
-  const resolution = params.resolution || (kind === 'video' ? '768P' : '2K')
+  // 参数选项一律取「当前模型」的合法集合：换模型后这里会跟着变
+  const spec = getModelParamSpec(params.model ?? null, kind === 'video' ? 'VIDEO' : 'IMAGE')
+  const fallbackResolutions = kind === 'video' ? FALLBACK_VIDEO_RESOLUTIONS : FALLBACK_IMAGE_RESOLUTIONS
+  const resolutions = spec.resolutions.length > 0 ? spec.resolutions : fallbackResolutions
+  const resolution = clampResolutionToSpec(params.resolution || resolutions[0], spec) || resolutions[0]
+  const ratios = MEDIA_RATIOS.filter(
+    (r) => r.value === 'auto' || spec.aspects.length === 0 || spec.aspects.includes(r.value),
+  )
+  const durationMin = spec.minSec ?? 4
+  const durationMax = kind === 'video' ? (spec.maxSec ?? 12) : 0
+  const durationSec = Math.min(durationMax, Math.max(durationMin, params.durationSec || 5))
 
   return (
     <>
@@ -142,7 +153,7 @@ export default function MediaSettingsButton({
                     <Info size={11} className="msp-info" />
                   </div>
                   <div className="msp-ratio-grid">
-                    {MEDIA_RATIOS.map((r) => (
+                    {ratios.map((r) => (
                       <button
                         key={r.value}
                         type="button"
@@ -166,35 +177,37 @@ export default function MediaSettingsButton({
                   <div className="msp-sec">
                     <div className="msp-label">
                       <span>时长</span>
-                      <span className="msp-val tabular">{params.durationSec || 5}s</span>
+                      <span className="msp-val tabular">{durationSec}s</span>
                     </div>
                     <input
                       type="range"
                       className="msp-range"
-                      min={4}
-                      max={12}
+                      min={durationMin}
+                      max={durationMax}
                       step={1}
-                      value={params.durationSec || 5}
+                      value={durationSec}
                       onChange={(e) => onUpdate({ durationSec: Number(e.target.value) })}
                     />
                   </div>
                 )}
 
-                <div className="msp-sec">
-                  <div className="msp-label"><span>分辨率</span></div>
-                  <div className="msp-pills">
-                    {resolutions.map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        className={`msp-pill${resolution === v ? ' is-on' : ''}`}
-                        onClick={() => onUpdate({ resolution: v })}
-                      >
-                        {v.toLowerCase()}
-                      </button>
-                    ))}
+                {spec.resolutions.length > 0 && (
+                  <div className="msp-sec">
+                    <div className="msp-label"><span>分辨率</span></div>
+                    <div className="msp-pills">
+                      {resolutions.map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          className={`msp-pill${resolution === v ? ' is-on' : ''}`}
+                          onClick={() => onUpdate({ resolution: v })}
+                        >
+                          {v.toLowerCase()}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {kind === 'video' && (
                   <div className="msp-sec is-row">

@@ -15,9 +15,53 @@ import {
   Upload,
   Video,
 } from 'lucide-react'
-import { MODALITY_COLOR, MODALITY_LABEL, findToolById, type AtomicToolDef, type ModalityKind } from './atomicTools'
+import {
+  MODALITY_COLOR,
+  MODALITY_LABEL,
+  findToolById,
+  isProcessTool,
+  resolveProcessSubTool,
+  type AtomicToolDef,
+  type ModalityKind,
+} from './atomicTools'
+import {
+  ANNOTATION_COLORS,
+  CropViewportStage,
+  OutpaintViewportStage,
+  ProcessBottomDock,
+  ProcessInspectorPanel,
+  ProcessToolRail,
+  ProcessViewportOverlay,
+  annotationTokenOf,
+  appendAnnotationToken,
+  buildProcessPreviewStyle,
+  extractAnnotationNumbers,
+  parseEditAnnotations,
+  removeAnnotationToken,
+  stripAllAnnotationTokens,
+  type DrawToolKind,
+  type EditAnnotation,
+} from './ProcessNodeStudio'
+import {
+  analyzeOutpaintFrame,
+  clampOutpaintPx,
+  computeDefaultOutpaintFrame,
+  resolveOutpaintState,
+  resolveSourceSize,
+  type OutpaintSize,
+} from './outpaintMath'
+import { resolveCropState } from './cropMath'
+import { RelightViewportStage } from './RelightStudio'
+import {
+  clampNum,
+  parseRelightLights,
+  shortestAngleDelta,
+  wrapAzimuth,
+  type RelightLight,
+} from './relightMath'
 import {
   ModelBrandIcon,
+  alignMediaParamsForModel,
   findModelCatalogItem,
   getModelsForTool,
   type ModelCatalogItem,
@@ -29,9 +73,9 @@ import { isMediaGenTool, mediaAspectCss } from './mediaRatios'
 import { useWorkflowStore } from './workflowStore'
 import { useWorkspaceStore } from './workspaceStore'
 import ToolNodeComposer from './ToolNodeComposer'
-import { resolveInputBindings, type ToolInputParam } from './toolInputs'
+import { getAllowedRefModalities, resolveInputBindings, type ToolInputParam } from './toolInputs'
 import { api } from '../../api/client'
-import type { WorkflowNode, WorkspaceNode } from './types'
+import type { WorkflowNode, WorkflowPromptRef, WorkspaceNode } from './types'
 
 type ParamPatch = Partial<NonNullable<WorkflowNode['params']>>
 
@@ -41,10 +85,12 @@ interface Props {
   inSources: WorkflowNode[]
   backendModelIds: string[]
   onUpdateParams: (patch: ParamPatch) => void
-  onPickRefMaterial: (material: WorkspaceNode) => number | null
+  onPickRefMaterial: (material: WorkspaceNode) => WorkflowPromptRef | null
   onOpenSpatialPaint: () => void
   /** 从参数行圆点按下：把该参数上的连线「拿起来」，拖到别处松手即断开 / 改接（画布负责拖拽状态机） */
   onDragParamWire: (e: React.MouseEvent, paramKey: string, srcNodeId: string) => void
+  /** 处理节点切换二级工具后通知画布重新居中适配视口（避免如智能扩图增高后底部裁切） */
+  onProcessSubToolChanged?: () => void
   onRun: () => void
   onCancel: () => void
 }
@@ -102,8 +148,7 @@ function assetModality(a: LibraryAssetLite): ModalityKind {
 function assetMatchesModality(a: LibraryAssetLite, modality: ModalityKind) {
   const m = assetModality(a)
   if (m === modality) return true
-  // 3D 模型可当作图像参考接入
-  return modality === 'IMAGE' && m === '3D'
+  return modality === 'VIDEO' && m === 'EDIT'
 }
 
 /** 资产库列表缩略图：图片直接出图，3D 有预览图用预览图，其余用模态图标 */
@@ -181,10 +226,16 @@ function InputPickerPopover({
   }
 
   const z = getBodyZoom()
-  const vw = getFixedViewport().width
+  const { width: vw, height: vh } = getFixedViewport()
   const width = level === 'library' ? 236 : 212
+  const estH = level === 'library' ? 276 : 84
   const left = Math.max(8, Math.min(rect.left / z, vw - width - 8))
-  const top = rect.bottom / z + 4
+  const anchorTop = rect.top / z
+  const anchorBottom = rect.bottom / z
+  const openAbove = anchorBottom + 4 + estH > vh - 10 && anchorTop > estH + 14
+  const popPosStyle: React.CSSProperties = openAbove
+    ? { position: 'fixed', left, bottom: Math.max(8, vh - anchorTop + 4), width }
+    : { position: 'fixed', left, top: Math.min(vh - estH - 8, anchorBottom + 4), width }
   return createPortal(
     <div
       className="ws-v4-root"
@@ -196,7 +247,7 @@ function InputPickerPopover({
       onMouseUp={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
-      <div className="kip-pop" style={{ position: 'fixed', left, top, width }}>
+      <div className="kip-pop" style={popPosStyle}>
         {level === 'root' ? (
           <>
             <button type="button" className="kip-upload" onClick={onUpload}>
@@ -926,20 +977,313 @@ export default function WorkflowToolNodeBody({
   onPickRefMaterial,
   onOpenSpatialPaint,
   onDragParamWire,
+  onProcessSubToolChanged,
   onRun,
   onCancel,
 }: Props) {
-  const params = node.params
-  if (!params) return null
+  const [drawTool, setDrawTool] = useState<DrawToolKind>(null)
+  const [brushSize, setBrushSize] = useState<number>(5.5)
+  const [hoveredAnnotN, setHoveredAnnotN] = useState<number | null>(null)
+  const [srcNaturalSize, setSrcNaturalSize] = useState<OutpaintSize | null>(null)
+  // 重打光 60fps 实时本地状态（拖拽光球、滑块或预设动画期间不触发 store 落盘，松手后一次性提交）
+  const [relightLiveLights, setRelightLiveLights] = useState<RelightLight[] | null>(null)
+  const [activeRelightId, setActiveRelightId] = useState<string>('')
+  const relightTweenRef = useRef<number | null>(null)
+  const relightLightsRef = useRef<RelightLight[]>([])
 
+  const params = node.params
   const toolDef: AtomicToolDef | undefined = node.toolId ? findToolById(node.toolId) : undefined
   const toolId = toolDef?.id || node.toolId || 'image.generate'
+  const isProcess = isProcessTool(node.toolId)
+  const activeSubTool = isProcess ? resolveProcessSubTool(node.toolId, params?.extra?.subTool) : undefined
+  const isOutpaintStage = Boolean(isProcess && isExpanded && activeSubTool?.id === 'outpaint' && node.kind === 'IMAGE')
+  const isCropStage = Boolean(isProcess && isExpanded && activeSubTool?.id === 'crop')
+  const isRelightStage = Boolean(isProcess && isExpanded && activeSubTool?.id === 'relight' && node.kind === 'IMAGE')
+
+  const persistedRelightLights = useMemo(
+    () => parseRelightLights(params?.extra?.relightSpots),
+    [params?.extra?.relightSpots],
+  )
+  const effectiveRelightLights = relightLiveLights ?? persistedRelightLights
+  relightLightsRef.current = effectiveRelightLights
+  const effectiveActiveRelightId = useMemo(() => {
+    if (effectiveRelightLights.some((l) => l.id === activeRelightId)) return activeRelightId
+    return effectiveRelightLights[0]?.id || ''
+  }, [effectiveRelightLights, activeRelightId])
+
+  useEffect(() => {
+    return () => {
+      if (relightTweenRef.current) window.cancelAnimationFrame(relightTweenRef.current)
+    }
+  }, [])
+
+  // 切离重打光时清理本地动画与临时态
+  useEffect(() => {
+    if (!isRelightStage) {
+      if (relightTweenRef.current) {
+        window.cancelAnimationFrame(relightTweenRef.current)
+        relightTweenRef.current = null
+      }
+      setRelightLiveLights(null)
+    }
+  }, [isRelightStage])
+
+  // 收起节点或切离局部编辑 / 视频编辑时自动退出原位绘制模式
+  useEffect(() => {
+    if (!isExpanded || !isProcess || activeSubTool?.id !== 'edit') {
+      setDrawTool(null)
+      setHoveredAnnotN(null)
+    }
+  }, [isExpanded, isProcess, activeSubTool?.id])
+
+  // 绘制模式下按 Esc 优先退出绘制模式，不顺手收起整个编辑面板
+  useEffect(() => {
+    if (!drawTool) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setDrawTool(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [drawTool])
+
+  // 处理节点尚未生成产物时，若已接入上游底图 / 源视频，在主视口直接回显以便调参预览
+  const processSourcePreview = useMemo(() => {
+    if (!isProcess || (node.status === 'done' && node.outputUrl)) return null
+    const bindings = resolveInputBindings(node, inSources)
+    const primary = bindings[0]?.nodes?.[0]
+    if (!primary?.outputUrl) return null
+    return primary
+  }, [isProcess, node, inSources])
+
+  const outpaintImageUrl =
+    node.status === 'done' && node.outputUrl
+      ? node.outputUrl
+      : processSourcePreview?.outputUrl || null
+  const outpaintImageTitle =
+    node.status === 'done' && node.outputUrl ? node.title : processSourcePreview?.title
+
+  // 源图 URL 切换时重置自然尺寸缓存，等待新图 onLoad 回填真实像素尺寸
+  useEffect(() => {
+    setSrcNaturalSize(null)
+  }, [outpaintImageUrl])
+
+  const outpaintResolved = useMemo(() => {
+    if (!isOutpaintStage || !params) return null
+    return resolveOutpaintState((params.extra || {}) as Record<string, unknown>, srcNaturalSize)
+  }, [isOutpaintStage, params, srcNaturalSize])
+
+  const cropResolved = useMemo(() => {
+    if (!isCropStage || !params) return null
+    return resolveCropState((params.extra || {}) as Record<string, unknown>, srcNaturalSize)
+  }, [isCropStage, params, srcNaturalSize])
+
+  if (!params) return null
+
   const models: ModelCatalogItem[] = getModelsForTool(toolId, backendModelIds)
   const currentModel = models.find((m) => m.id === params.model) || findModelCatalogItem(params.model)
   const isLocalUtility = toolDef?.tier === 'L0'
   const extra = params.extra || {}
   const setExtra = (key: string, val: string | number | boolean) =>
     onUpdateParams({ extra: { ...extra, [key]: val } })
+  const updateExtraBatch = (patch: Record<string, unknown>) =>
+    onUpdateParams({ extra: { ...extra, ...patch } })
+
+  const editAnnotations = parseEditAnnotations(extra.annotations)
+  const areaAnnotationCount = editAnnotations.filter((a) => a.kind === 'brush' || a.kind === 'box').length
+  const editInvertMask = Boolean(extra.editInvertMask) && areaAnnotationCount > 0
+
+  /** 新增一条主视口标注，并把对应 [区域N]/[框N]/[点N] 标记回传到提示词框 */
+  const handleAddAnnotation = (draft: Omit<EditAnnotation, 'id' | 'n' | 'color'>) => {
+    const existing = parseEditAnnotations(extra.annotations)
+    const nextN = existing.reduce((mx, a) => Math.max(mx, a.n), 0) + 1
+    const color = ANNOTATION_COLORS[(nextN - 1) % ANNOTATION_COLORS.length]
+    const created: EditAnnotation = {
+      id: `an_${Date.now().toString(36)}_${nextN}`,
+      n: nextN,
+      color,
+      ...draft,
+    }
+    const token = annotationTokenOf(created)
+    onUpdateParams({
+      prompt: appendAnnotationToken(params.prompt || '', token),
+      extra: { ...extra, annotations: [...existing, created] },
+    })
+  }
+
+  /** 删除指定 id 的单条画布标注（图像悬浮左上角 × 触发），同步移除提示词中的对应标记 */
+  const handleDeleteAnnotation = (annotId: string) => {
+    const existing = parseEditAnnotations(extra.annotations)
+    const target = existing.find((a) => a.id === annotId)
+    if (!target) return
+    const nextList = existing.filter((a) => a.id !== annotId)
+    const hasArea = nextList.some((a) => a.kind === 'brush' || a.kind === 'box')
+    if (hoveredAnnotN === target.n) setHoveredAnnotN(null)
+    onUpdateParams({
+      prompt: removeAnnotationToken(params.prompt || '', target.n),
+      extra: { ...extra, annotations: nextList, editInvertMask: hasArea ? Boolean(extra.editInvertMask) : false },
+    })
+  }
+
+  /** 切换反选状态（仅对涂抹与框选区域生效：选中涂鸦以外的所有区域） */
+  const handleToggleInvertMask = () => {
+    if (areaAnnotationCount === 0) return
+    onUpdateParams({
+      extra: { ...extra, editInvertMask: !editInvertMask },
+    })
+  }
+
+  /** 智能扩图一键重置：恢复原图比例与居中 1.25× 取景框 */
+  const handleResetOutpaint = () => {
+    const src = resolveSourceSize(srcNaturalSize)
+    const srcAspect = src.w / src.h
+    const nextFrame = computeDefaultOutpaintFrame(srcAspect, srcAspect)
+    updateExtraBatch({
+      outpaintRatio: 'original',
+      outpaintWidth: clampOutpaintPx(src.w),
+      outpaintHeight: clampOutpaintPx(src.h),
+      outpaintFrame: nextFrame,
+      outpaintExpand: analyzeOutpaintFrame(nextFrame).expand,
+    })
+  }
+
+  /** 画面裁切一键重置：恢复自由全幅、0° 旋转、无翻转 */
+  const handleResetCrop = () => {
+    updateExtraBatch({
+      cropRatio: 'free',
+      cropRotate: 0,
+      cropFlipH: false,
+      cropFlipV: false,
+      cropRect: { x: 0, y: 0, w: 1, h: 1 },
+    })
+  }
+
+  /** 重打光：60fps 实时更新（内存态） */
+  const handleLiveUpdateRelight = (id: string, patch: Partial<RelightLight>) => {
+    if (relightTweenRef.current) {
+      window.cancelAnimationFrame(relightTweenRef.current)
+      relightTweenRef.current = null
+    }
+    const base = relightLightsRef.current
+    const next = base.map((l) => (l.id === id ? { ...l, ...patch } : l))
+    relightLightsRef.current = next
+    setRelightLiveLights(next)
+  }
+
+  /** 重打光：结束拖拽 / 点击色块时一次性提交并落盘 */
+  const handleCommitRelight = (id: string, patch: Partial<RelightLight>) => {
+    if (relightTweenRef.current) {
+      window.cancelAnimationFrame(relightTweenRef.current)
+      relightTweenRef.current = null
+    }
+    const base = relightLightsRef.current
+    const next = base.map((l) => (l.id === id ? { ...l, ...patch } : l))
+    relightLightsRef.current = next
+    setRelightLiveLights(null)
+    updateExtraBatch({ relightPreset: 'custom', relightSpots: next })
+  }
+
+  /** 重打光：增删光源列表并即时更新选中项 */
+  const handleReplaceRelightLights = (nextLights: RelightLight[], nextActiveId?: string) => {
+    if (relightTweenRef.current) {
+      window.cancelAnimationFrame(relightTweenRef.current)
+      relightTweenRef.current = null
+    }
+    relightLightsRef.current = nextLights
+    setRelightLiveLights(null)
+    if (nextActiveId) setActiveRelightId(nextActiveId)
+    updateExtraBatch({ relightPreset: 'custom', relightSpots: nextLights })
+  }
+
+  /** 重打光：点击方向快捷预设时，沿球面最短弧线平滑插值到位（340ms ease-out-cubic） */
+  const handleAnimateRelightTo = (id: string, targetAzimuth: number, targetElevation: number) => {
+    if (relightTweenRef.current) {
+      window.cancelAnimationFrame(relightTweenRef.current)
+      relightTweenRef.current = null
+    }
+    const startLights = relightLightsRef.current
+    const target = startLights.find((l) => l.id === id)
+    if (!target) return
+    const startAz = target.azimuth
+    const startEl = target.elevation
+    const dAz = shortestAngleDelta(startAz, targetAzimuth)
+    const dEl = targetElevation - startEl
+    if (Math.abs(dAz) < 0.5 && Math.abs(dEl) < 0.5) return
+
+    const startT = performance.now()
+    const dur = 340
+    const step = (now: number) => {
+      const t = clampNum((now - startT) / dur, 0, 1)
+      const ease = 1 - Math.pow(1 - t, 3)
+      const curAz = wrapAzimuth(startAz + dAz * ease)
+      const curEl = Math.round(clampNum(startEl + dEl * ease, -90, 90))
+      const next = relightLightsRef.current.map((l) =>
+        l.id === id ? { ...l, azimuth: curAz, elevation: curEl } : l,
+      )
+      relightLightsRef.current = next
+      if (t < 1) {
+        setRelightLiveLights(next)
+        relightTweenRef.current = window.requestAnimationFrame(step)
+      } else {
+        relightTweenRef.current = null
+        const snapped = relightLightsRef.current.map((l) =>
+          l.id === id ? { ...l, azimuth: targetAzimuth, elevation: targetElevation } : l,
+        )
+        relightLightsRef.current = snapped
+        setRelightLiveLights(null)
+        updateExtraBatch({ relightPreset: 'custom', relightSpots: snapped })
+      }
+    }
+    relightTweenRef.current = window.requestAnimationFrame(step)
+  }
+
+  /** 撤销最后一条标注并同步清理提示词中的对应标记 */
+  const handleUndoAnnotation = () => {
+    const existing = parseEditAnnotations(extra.annotations)
+    if (!existing.length) return
+    const removed = existing[existing.length - 1]
+    const nextList = existing.slice(0, -1)
+    const hasArea = nextList.some((a) => a.kind === 'brush' || a.kind === 'box')
+    onUpdateParams({
+      prompt: removeAnnotationToken(params.prompt || '', removed.n),
+      extra: { ...extra, annotations: nextList, editInvertMask: hasArea ? Boolean(extra.editInvertMask) : false },
+    })
+  }
+
+  /** 清空全部标注并清理提示词中的全部标注标记 */
+  const handleClearAnnotations = () => {
+    setHoveredAnnotN(null)
+    onUpdateParams({
+      prompt: stripAllAnnotationTokens(params.prompt || ''),
+      extra: { ...extra, annotations: [], editInvertMask: false },
+    })
+  }
+
+  /** 提示词变更：若用户删除了某个 [区域N]/[框N]/[点N] 芯片，同步擦除主视口对应标注 */
+  const handleEditPromptChange = (nextPrompt: string) => {
+    const existing = parseEditAnnotations(extra.annotations)
+    if (existing.length > 0) {
+      const aliveNs = extractAnnotationNumbers(nextPrompt)
+      const filtered = existing.filter((a) => aliveNs.has(a.n))
+      if (filtered.length !== existing.length) {
+        const hasArea = filtered.some((a) => a.kind === 'brush' || a.kind === 'box')
+        onUpdateParams({
+          prompt: nextPrompt,
+          extra: {
+            ...extra,
+            annotations: filtered,
+            editInvertMask: hasArea ? Boolean(extra.editInvertMask) : false,
+          },
+        })
+        return
+      }
+    }
+    onUpdateParams({ prompt: nextPrompt })
+  }
+
+  const processPreviewStyle = isProcess ? buildProcessPreviewStyle(node, isExpanded) : undefined
 
   /** 接入参数：把素材接到指定参数上（复用或新建上游源节点并连线） */
   const bindInput = (key: string, material: WorkspaceNode) => {
@@ -1731,9 +2075,9 @@ export default function WorkflowToolNodeBody({
 
   return (
     <>
-      {/* 顶部结果预览视口：图像 / 视频生成按所选宽高比渲染 */}
+      {/* 顶部结果预览视口：图像 / 视频生成按所选宽高比渲染；智能扩图 / 画面裁切 / 重打光展开时切为独立交互舞台 */}
       <div
-        className={`krea-viewport${isMediaGenTool(toolId) ? ' is-media-ratio' : ''}`}
+        className={`krea-viewport${isMediaGenTool(toolId) ? ' is-media-ratio' : ''}${isOutpaintStage ? ' is-outpaint-stage' : ''}${isCropStage ? ' is-crop-stage' : ''}${isRelightStage ? ' is-relight-stage' : ''}`}
         style={isMediaGenTool(toolId) ? { aspectRatio: mediaAspectCss(params.ratio) } : undefined}
       >
         {node.status === 'running' ? (
@@ -1776,17 +2120,116 @@ export default function WorkflowToolNodeBody({
               重试运行
             </button>
           </div>
+        ) : isOutpaintStage ? (
+          <OutpaintViewportStage
+            node={node}
+            imageUrl={outpaintImageUrl}
+            imageTitle={outpaintImageTitle}
+            srcNaturalSize={srcNaturalSize}
+            onSrcNaturalSize={setSrcNaturalSize}
+            onUpdateExtra={updateExtraBatch}
+          />
+        ) : isCropStage ? (
+          <CropViewportStage
+            node={node}
+            imageUrl={outpaintImageUrl}
+            imageTitle={outpaintImageTitle}
+            srcNaturalSize={srcNaturalSize}
+            smartTrack={node.kind === 'VIDEO' ? Boolean(extra.smartTrack ?? true) : false}
+            onSrcNaturalSize={setSrcNaturalSize}
+            onUpdateExtra={updateExtraBatch}
+          />
+        ) : isRelightStage ? (
+          <RelightViewportStage
+            lights={effectiveRelightLights}
+            activeLightId={effectiveActiveRelightId}
+            imageUrl={outpaintImageUrl}
+            imageTitle={outpaintImageTitle}
+            srcNaturalSize={srcNaturalSize}
+            onSrcNaturalSize={setSrcNaturalSize}
+            onSelectLight={setActiveRelightId}
+            onLiveUpdateLight={handleLiveUpdateRelight}
+            onCommitLight={handleCommitRelight}
+          />
         ) : node.status === 'done' && node.outputUrl ? (
           <>
             {node.kind === 'VIDEO' ? (
-              <video src={node.outputUrl} controls playsInline onClick={(e) => e.stopPropagation()} />
+              <video
+                src={node.outputUrl}
+                controls
+                playsInline
+                style={processPreviewStyle}
+                onClick={(e) => e.stopPropagation()}
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget
+                  if (v.videoWidth > 0 && v.videoHeight > 0) {
+                    setSrcNaturalSize({ w: v.videoWidth, h: v.videoHeight })
+                  }
+                }}
+              />
             ) : (
-              <img src={node.outputUrl} alt={node.title} />
+              <img
+                src={node.outputUrl}
+                alt={node.title}
+                style={processPreviewStyle}
+                onLoad={(e) => {
+                  const im = e.currentTarget
+                  if (im.naturalWidth > 0 && im.naturalHeight > 0) {
+                    setSrcNaturalSize({ w: im.naturalWidth, h: im.naturalHeight })
+                  }
+                }}
+              />
             )}
             {node.savedInLib && <span className="vp-bottom-tag">已存素材</span>}
           </>
+        ) : processSourcePreview ? (
+          <>
+            {node.kind === 'VIDEO' ? (
+              <video
+                src={processSourcePreview.outputUrl}
+                controls
+                playsInline
+                style={processPreviewStyle}
+                onClick={(e) => e.stopPropagation()}
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget
+                  if (v.videoWidth > 0 && v.videoHeight > 0) {
+                    setSrcNaturalSize({ w: v.videoWidth, h: v.videoHeight })
+                  }
+                }}
+              />
+            ) : (
+              <img
+                src={processSourcePreview.outputUrl}
+                alt={processSourcePreview.title}
+                style={processPreviewStyle}
+                onLoad={(e) => {
+                  const im = e.currentTarget
+                  if (im.naturalWidth > 0 && im.naturalHeight > 0) {
+                    setSrcNaturalSize({ w: im.naturalWidth, h: im.naturalHeight })
+                  }
+                }}
+              />
+            )}
+            <span className="vp-bottom-tag is-source">源素材预览</span>
+          </>
         ) : (
           renderPlaceholder()
+        )}
+        {isProcess && (
+          <ProcessViewportOverlay
+            node={node}
+            isExpanded={isExpanded}
+            drawTool={drawTool}
+            brushSize={brushSize}
+            hoveredAnnotN={hoveredAnnotN}
+            invertMask={editInvertMask}
+            onAddAnnotation={handleAddAnnotation}
+            onDeleteAnnotation={handleDeleteAnnotation}
+            onHoverAnnotation={setHoveredAnnotN}
+            onToggleInvertMask={handleToggleInvertMask}
+            onUpdateExtra={updateExtraBatch}
+          />
         )}
       </div>
 
@@ -1802,8 +2245,82 @@ export default function WorkflowToolNodeBody({
         onDragParam={onDragParamWire}
       />
 
-      {/* 参数面板：收起态不显示，仅通过点击节点名称 / 双击节点 / 右键菜单展开 */}
-      {isExpanded && (
+      {/* 处理节点展开态：左侧竖向工具细栏 + 右侧动态编辑栏 + 底部居中外置浮栏（运行按钮 / 涂鸦选项互斥呈现） */}
+      {isProcess && isExpanded && activeSubTool && (
+        <>
+          <ProcessToolRail
+            toolId={node.toolId || toolId}
+            activeSubId={activeSubTool.id}
+            onSelectSubTool={(sub) => {
+              useWorkflowStore.getState().selectProcessSubTool(node.id, sub)
+              onProcessSubToolChanged?.()
+            }}
+          />
+          <ProcessInspectorPanel
+            node={node}
+            upstream={inSources}
+            subTool={activeSubTool}
+            backendModelIds={backendModelIds}
+            srcNaturalSize={srcNaturalSize}
+            relightLights={effectiveRelightLights}
+            activeRelightId={effectiveActiveRelightId}
+            onSelectRelight={setActiveRelightId}
+            onReplaceRelightLights={handleReplaceRelightLights}
+            onLiveUpdateRelight={handleLiveUpdateRelight}
+            onCommitRelight={handleCommitRelight}
+            onAnimateRelightTo={handleAnimateRelightTo}
+            drawTool={drawTool}
+            onToggleDrawTool={(t) => setDrawTool((prev) => (prev === t ? null : t))}
+            onHoverAnnotation={setHoveredAnnotN}
+            onPromptChange={handleEditPromptChange}
+            onUpdateParams={onUpdateParams}
+            onUpdateExtra={updateExtraBatch}
+            onPickRefMaterial={onPickRefMaterial}
+            onBindInput={bindInput}
+            onUnbindInput={unbindInput}
+            onOpenSpatialPaint={onOpenSpatialPaint}
+            onClose={() => useWorkflowStore.getState().toggleExpandedWfNode(node.id)}
+          />
+          <ProcessBottomDock
+            node={node}
+            subTool={activeSubTool}
+            drawTool={drawTool}
+            brushSize={brushSize}
+            annotationCount={editAnnotations.length}
+            areaAnnotationCount={areaAnnotationCount}
+            invertMask={editInvertMask}
+            outpaintInfo={
+              outpaintResolved
+                ? {
+                    isDefault: outpaintResolved.isDefault,
+                    hasExpansion: outpaintResolved.analysis.hasExpansion,
+                    expandAreaPct: outpaintResolved.analysis.expandAreaPct,
+                    scaleFactor: outpaintResolved.analysis.scaleFactor,
+                  }
+                : null
+            }
+            cropInfo={
+              cropResolved
+                ? {
+                    isDefault: cropResolved.isDefault,
+                    outPx: cropResolved.outPx,
+                  }
+                : null
+            }
+            onSetDrawTool={setDrawTool}
+            onSetBrushSize={setBrushSize}
+            onToggleInvertMask={handleToggleInvertMask}
+            onUndoAnnotation={handleUndoAnnotation}
+            onClearAnnotations={handleClearAnnotations}
+            onResetOutpaint={handleResetOutpaint}
+            onResetCrop={handleResetCrop}
+            onRun={onRun}
+          />
+        </>
+      )}
+
+      {/* 普通节点参数面板：收起态不显示，仅通过点击节点名称 / 双击节点 / 右键菜单展开 */}
+      {!isProcess && isExpanded && (
         <div className="krea-params" onClick={(e) => e.stopPropagation()}>
           {/* 提示词输入区：底部一行收模型选择与工具专属参数 */}
           {showPromptBox ? (
@@ -1826,6 +2343,7 @@ export default function WorkflowToolNodeBody({
                 refs={params.refs || []}
                 skills={params.skills || []}
                 upstreams={inSources}
+                allowedModalities={getAllowedRefModalities(node)}
                 onChange={(next) => onUpdateParams({ prompt: next })}
                 onSkillsChange={(next) => onUpdateParams({ skills: next })}
                 onPickMaterial={onPickRefMaterial}
@@ -1839,6 +2357,7 @@ export default function WorkflowToolNodeBody({
                       onUpdateParams({
                         model: m.id,
                         cost: m.cost,
+                        ...alignMediaParamsForModel(m.id, params),
                       })
                     }
                   />
@@ -1856,6 +2375,7 @@ export default function WorkflowToolNodeBody({
                     onUpdateParams({
                       model: m.id,
                       cost: m.cost,
+                      ...alignMediaParamsForModel(m.id, params),
                     })
                   }
                 />

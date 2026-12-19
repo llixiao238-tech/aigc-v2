@@ -91,8 +91,71 @@ export interface AskUserCardData {
   toolCallId?: string
   title: string
   questions: AskUserQuestion[]
-  status: 'PENDING' | 'ANSWERED'
+  status: 'PENDING' | 'ANSWERED' | 'SUPERSEDED'
+  supersededNote?: string
   answers?: Record<string, string | string[]>
+}
+
+export type VisualChoiceUsageMode = 'EXTRACT_FEATURES' | 'DIRECT_REFERENCE'
+
+export interface VisualRefOption {
+  id: string
+  label: string
+  summary: string
+  searchQuery?: string
+  visualTags?: string[]
+  imageUrl?: string
+  fileRef?: string
+  proxyId?: string
+  originalUrl?: string
+  thumbUrl?: string
+  sourceType?: string
+  sourceLabel?: string
+  imageTitle?: string
+  generating?: boolean
+  error?: string
+}
+
+export interface VisualChoiceSelection {
+  skipped?: boolean
+  optionId?: string
+  label: string
+  summary?: string
+  visualTags?: string[]
+  usageMode: VisualChoiceUsageMode
+  customNote?: string
+  fileRef?: string
+  imageUrl?: string
+  sourceLabel?: string
+  warning?: string
+  docNodeId?: number
+  docTitle?: string
+}
+
+export interface VisualChoiceCardData {
+  cardType: 'visual_choice'
+  toolCallId?: string
+  toolName?: string
+  dimension: string
+  title: string
+  stepHint?: string
+  question: string
+  aspectHint?: 'portrait' | 'landscape' | 'square'
+  defaultUsageMode?: VisualChoiceUsageMode
+  page?: number
+  progressiveDraft?: boolean
+  options: VisualRefOption[]
+  status: 'PENDING' | 'ANSWERED' | 'SUPERSEDED'
+  supersededNote?: string
+  selection?: VisualChoiceSelection
+}
+
+export interface VisualChoiceSubmitPayload {
+  optionId?: string
+  usageMode: VisualChoiceUsageMode
+  customNote?: string
+  uploadedFileRef?: string
+  skipped?: boolean
 }
 
 export interface ApprovalItem {
@@ -108,6 +171,7 @@ export interface ApprovalItem {
   durationSec?: number
   mode?: string
   referenceTitles?: string[]
+  referenceFileRefs?: string[]
   estimatedCredits: number
 }
 
@@ -171,6 +235,7 @@ export interface PreviewNodeCardData {
 
 export type AgentUiCard =
   | AskUserCardData
+  | VisualChoiceCardData
   | ApprovalCardData
   | JobBatchCardData
   | ReviewReadyCardData
@@ -190,5 +255,6 @@ export const TOOL_FRIENDLY_NAMES: Record<string, string> = {
   generate_image: '生成图像',
   generate_video: '生成视频',
   ask_user_choices: '向你提问',
+  propose_visual_references: '概念草稿',
   update_plan_checklist: '更新计划',
 }

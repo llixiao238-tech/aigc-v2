@@ -3,8 +3,17 @@ import { createPortal } from 'react-dom'
 import { Box, FileText, Film, Image as ImageIcon, Loader2, Music, Video } from 'lucide-react'
 import { api } from '../../api/client'
 import type { QuickSkillItem } from './agentTypes'
+import { MODALITY_LABEL, type ModalityKind } from './atomicTools'
 import { getBodyZoom, getFixedViewport } from './menuPosition'
-import { getPrimaryTake, isContainerType, type WorkflowNode, type WorkspaceNode } from './types'
+import { materialMatchesModalities } from './toolInputs'
+import {
+  getNodeModality,
+  getPrimaryTake,
+  isContainerType,
+  type WorkflowNode,
+  type WorkflowPromptRef,
+  type WorkspaceNode,
+} from './types'
 import { useWorkflowStore } from './workflowStore'
 import { useWorkspaceStore } from './workspaceStore'
 
@@ -19,16 +28,22 @@ interface TriggerState {
 interface Props {
   value: string
   placeholder: string
-  /** 提示词 @图N 标记 → 上游节点映射（用于渲染 chip 缩略图） */
-  refs: Array<{ n: number; wfNodeId: string }>
+  /** 提示词 @素材名 引用 → 上游节点映射（用于渲染 chip 缩略图与解析素材名称） */
+  refs: WorkflowPromptRef[]
   /** 已挂载的技能（由后端预载正文，不写入提示词文本） */
   skills: Array<{ id: string; name: string }>
-  /** 已连入的上游节点（按 id 查缩略图） */
+  /** 已连入的上游节点（按 id 查缩略图与素材名） */
   upstreams: WorkflowNode[]
+  /** 当前节点允许 @ 引用的素材模态（缺省时不限制） */
+  allowedModalities?: ModalityKind[]
   onChange: (next: string) => void
   onSkillsChange: (next: Array<{ id: string; name: string }>) => void
-  /** @ 选中素材：返回分配到的 @图N 编号 */
-  onPickMaterial: (material: WorkspaceNode) => number | null
+  /** @ 选中素材：返回绑定的引用条目（含素材名称与上游节点 ID） */
+  onPickMaterial: (material: WorkspaceNode) => WorkflowPromptRef | null
+  /** 空间标注编号 → 标记颜色映射（用于渲染 [区域1] / [框2] / [点3] 彩色行内芯片） */
+  annotationColors?: Record<number, string>
+  /** 鼠标悬停到空间标注芯片时回传编号，联动高亮主视口对应标记 */
+  onHoverAnnotation?: (n: number | null) => void
 }
 
 interface ChipThumb {
@@ -36,14 +51,27 @@ interface ChipThumb {
   media?: 'IMAGE' | 'VIDEO'
 }
 
-/** 构造 @图N 行内 chip（不可编辑、原子删除、悬停可移除） */
-function buildChip(n: number, thumb: ChipThumb): HTMLSpanElement {
+interface ResolvedRefEntry {
+  key: string
+  n: number
+  title: string
+  aliases: string[]
+  thumb: ChipThumb
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 构造 @素材名 行内 chip（不可编辑、原子删除、悬停可移除） */
+function buildChip(tokenKey: string, title: string, thumb: ChipThumb): HTMLSpanElement {
   const span = document.createElement('span')
   span.className = `ic-token is-ref${thumb.url ? ' has-thumb' : ''}`
   span.contentEditable = 'false'
   span.dataset.tokenType = 'ref'
-  span.dataset.tokenKey = String(n)
-  span.dataset.tokenTitle = `图${n}`
+  span.dataset.tokenKey = tokenKey
+  span.dataset.tokenTitle = title
+  span.title = `@${title}`
 
   const rmBtn = document.createElement('button')
   rmBtn.type = 'button'
@@ -86,7 +114,7 @@ function buildChip(n: number, thumb: ChipThumb): HTMLSpanElement {
 
   const label = document.createElement('span')
   label.className = 'ic-token-label'
-  label.textContent = `图${n}`
+  label.textContent = title
   span.appendChild(label)
 
   return span
@@ -127,7 +155,39 @@ function buildSkillChip(skill: { id: string; name: string }): HTMLSpanElement {
   return span
 }
 
-/** DOM → 纯文本（@图N 还原为标记；技能 chip 不参与文本） */
+/** 构造空间标注 chip（[区域N] / [框N] / [点N]，带对应标注色点，悬停联动高亮，键盘退格原子删除） */
+function buildAnnotationChip(
+  kindLabel: '区域' | '框' | '点',
+  n: number,
+  color?: string,
+): HTMLSpanElement {
+  const accent = color || '#3a82f6'
+  const span = document.createElement('span')
+  span.className = 'ic-token is-annot'
+  span.contentEditable = 'false'
+  span.dataset.tokenType = 'annot'
+  span.dataset.tokenKey = String(n)
+  span.dataset.tokenTitle = `${kindLabel}${n}`
+  span.style.setProperty('--annot-color', accent)
+  span.title = `画布标注：${kindLabel}${n}（退格键可同步删除）`
+
+  const sigilWrap = document.createElement('span')
+  sigilWrap.className = 'ic-token-sigil'
+  const dot = document.createElement('span')
+  dot.className = 'ic-token-sigil-char ic-annot-dot'
+  dot.style.background = accent
+  sigilWrap.appendChild(dot)
+  span.appendChild(sigilWrap)
+
+  const label = document.createElement('span')
+  label.className = 'ic-token-label'
+  label.textContent = `${kindLabel}${n}`
+  span.appendChild(label)
+
+  return span
+}
+
+/** DOM → 纯文本（@图N 与 [区域N]/[框N]/[点N] 还原为标记；技能 chip 不参与文本） */
 function serializeEditor(root: HTMLElement): string {
   let out = ''
   const walk = (node: Node) => {
@@ -140,6 +200,10 @@ function serializeEditor(root: HTMLElement): string {
     if (el.dataset.tokenType === 'skill') return
     if (el.dataset.tokenType === 'ref') {
       out += `@${el.dataset.tokenTitle || ''}`
+      return
+    }
+    if (el.dataset.tokenType === 'annot') {
+      out += `[${el.dataset.tokenTitle || ''}]`
       return
     }
     if (el.tagName === 'BR') {
@@ -162,16 +226,57 @@ function collectSkillIds(root: HTMLElement): string[] {
   return ids
 }
 
-/** 纯文本 → DOM（@图N 渲染为 chip） */
-function renderValueToDom(root: HTMLElement, value: string, thumbOf: (n: number) => ChipThumb) {
+/** 纯文本 → DOM（@素材名 引用与 [区域N]/[框N]/[点N] 渲染为行内 chip，同时兼容历史 @图N 展示为真实素材名） */
+function renderValueToDom(
+  root: HTMLElement,
+  value: string,
+  refEntries: ResolvedRefEntry[],
+  annotColorOf?: (n: number) => string | undefined,
+) {
   root.innerHTML = ''
   const frag = document.createDocumentFragment()
-  const re = /@图(\d+)/g
+
+  const aliasToEntry = new Map<string, ResolvedRefEntry>()
+  const aliasList: string[] = []
+  for (const entry of refEntries) {
+    for (const alias of entry.aliases) {
+      if (!alias || aliasToEntry.has(alias)) continue
+      aliasToEntry.set(alias, entry)
+      aliasList.push(alias)
+    }
+  }
+  aliasList.sort((a, b) => b.length - a.length)
+
+  const annotPattern = annotColorOf ? '\\[(区域|框|点)(\\d+)\\]' : null
+  const refPattern = aliasList.length > 0 ? `@(${aliasList.map(escapeRegExp).join('|')})` : null
+  if (!refPattern && !annotPattern) {
+    if (value) frag.appendChild(document.createTextNode(value))
+    root.appendChild(frag)
+    return
+  }
+  const combined =
+    refPattern && annotPattern ? `${refPattern}|${annotPattern}` : (refPattern || annotPattern)!
+  const re = new RegExp(combined, 'g')
+
   let last = 0
   let m: RegExpExecArray | null
   while ((m = re.exec(value))) {
     if (m.index > last) frag.appendChild(document.createTextNode(value.slice(last, m.index)))
-    frag.appendChild(buildChip(Number(m[1]), thumbOf(Number(m[1]))))
+    if (refPattern && m[1]) {
+      const entry = aliasToEntry.get(m[1])
+      if (entry) {
+        frag.appendChild(buildChip(entry.key, entry.title, entry.thumb))
+      } else {
+        frag.appendChild(document.createTextNode(m[0]))
+      }
+    } else if (annotPattern) {
+      const kindIdx = refPattern ? 2 : 1
+      const numIdx = refPattern ? 3 : 2
+      if (m[kindIdx] && m[numIdx]) {
+        const n = Number(m[numIdx])
+        frag.appendChild(buildAnnotationChip(m[kindIdx] as '区域' | '框' | '点', n, annotColorOf?.(n)))
+      }
+    }
     last = m.index + m[0].length
   }
   if (last < value.length) frag.appendChild(document.createTextNode(value.slice(last)))
@@ -188,7 +293,7 @@ function materialThumb(mat: WorkspaceNode): ChipThumb {
 
 /**
  * 工具节点提示词输入框（与对话输入框同一套交互）：
- * - @ 引用项目素材 → 自动创建/复用上游 source 节点并连线，插入 @图N 标记
+ * - @ 引用项目素材 → 自动按当前节点支持的模态过滤，创建/复用上游 source 节点并连线，直接插入 @素材名 芯片
  * - / 装载技能 → 挂载为技能 chip，运行时由后端预载技能正文，不污染提示词文本
  * - 标记渲染为带缩略图的行内 chip，可原子删除
  */
@@ -198,9 +303,12 @@ export default function ToolNodeComposer({
   refs,
   skills,
   upstreams,
+  allowedModalities,
   onChange,
   onSkillsChange,
   onPickMaterial,
+  annotationColors,
+  onHoverAnnotation,
 }: Props) {
   const projectId = useWorkflowStore((s) => s.projectId)
   const materials = useWorkspaceStore((s) => s.nodes)
@@ -221,20 +329,40 @@ export default function ToolNodeComposer({
   const triggerRef = useRef<TriggerState | null>(null)
   triggerRef.current = trigger
 
-  const thumbOf = useCallback(
-    (n: number): ChipThumb => {
-      const ref = refs.find((r) => r.n === n)
-      const up = ref ? upstreams.find((u) => u.id === ref.wfNodeId) : undefined
-      if (!up?.outputUrl) return {}
-      if (up.kind === 'VIDEO' || up.kind === 'EDIT') return { url: up.outputUrl, media: 'VIDEO' }
-      if (up.kind === 'IMAGE') return { url: up.outputUrl, media: 'IMAGE' }
-      return {}
-    },
-    [refs, upstreams],
-  )
+  const resolvedRefs = useMemo<ResolvedRefEntry[]>(() => {
+    return refs.map((r) => {
+      const up = upstreams.find((u) => u.id === r.wfNodeId)
+      const thumb: ChipThumb = !up?.outputUrl
+        ? {}
+        : up.kind === 'VIDEO' || up.kind === 'EDIT'
+          ? { url: up.outputUrl, media: 'VIDEO' }
+          : up.kind === 'IMAGE'
+            ? { url: up.outputUrl, media: 'IMAGE' }
+            : {}
+      const title = (r.title || up?.title || '').trim() || `素材${r.n}`
+      const aliases = [title]
+      const legacy = `图${r.n}`
+      if (legacy !== title) aliases.push(legacy)
+      return {
+        key: r.wfNodeId,
+        n: r.n,
+        title,
+        aliases,
+        thumb,
+      }
+    })
+  }, [refs, upstreams])
 
-  const thumbOfRef = useRef(thumbOf)
-  thumbOfRef.current = thumbOf
+  const resolvedRefsRef = useRef(resolvedRefs)
+  resolvedRefsRef.current = resolvedRefs
+
+  const annotColorsRef = useRef(annotationColors)
+  annotColorsRef.current = annotationColors
+  const hasAnnotations = Boolean(annotationColors)
+  const annotColorOf = useMemo(
+    () => (hasAnnotations ? (n: number) => annotColorsRef.current?.[n] : undefined),
+    [hasAnnotations],
+  )
 
   const skillsRef = useRef(skills)
   skillsRef.current = skills
@@ -306,17 +434,17 @@ export default function ToolNodeComposer({
     }
   }, [caretToStart, clearIfBlank, onChange, onSkillsChange])
 
-  // 外部值变化（撤销、标记被同步回收等）时重建 DOM
+  // 外部值变化（撤销、画布标注回传、标记被同步回收等）时重建 DOM
   useLayoutEffect(() => {
     const el = editorRef.current
     if (!el) return
     if (value === lastValueRef.current) return
     lastValueRef.current = value
-    renderValueToDom(el, value, thumbOfRef.current)
+    renderValueToDom(el, value, resolvedRefsRef.current, annotColorOf)
     syncSkillChips(el, skillsRef.current)
     clearIfBlank(el)
     setHasContent(value.trim().length > 0)
-  }, [clearIfBlank, value, syncSkillChips])
+  }, [clearIfBlank, value, syncSkillChips, annotColorOf])
 
   // 技能列表外部变化（撤销、清空）时对齐 chip
   useLayoutEffect(() => {
@@ -329,7 +457,7 @@ export default function ToolNodeComposer({
   useLayoutEffect(() => {
     const el = editorRef.current
     if (!el) return
-    renderValueToDom(el, value, thumbOfRef.current)
+    renderValueToDom(el, value, resolvedRefsRef.current, annotColorOf)
     syncSkillChips(el, skillsRef.current)
     setHasContent(value.trim().length > 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -373,20 +501,25 @@ export default function ToolNodeComposer({
     if (trigger?.kind !== 'ref') return []
     const kw = trigger.query.trim().toLowerCase()
     const rank = (n: WorkspaceNode) => {
-      if (n.nodeType === 'DOCUMENT') return 0
-      if (n.mediaKind === 'VIDEO') return 1
-      if (n.mediaKind === 'IMAGE' || n.mediaKind === 'MIXED') return 2
-      if (n.mediaKind === 'AUDIO' || n.mediaKind === 'MUSIC') return 3
-      if (n.nodeType === 'EDIT') return 4
-      if (n.nodeType === 'SCENE_3D') return 5
-      return 6
+      const m = getNodeModality(n)
+      if (m === 'IMAGE') return 0
+      if (m === 'VIDEO' || m === 'EDIT') return 1
+      if (m === 'AUDIO') return 2
+      if (m === 'DOCUMENT') return 3
+      return 4
     }
     return materials
       .filter((n) => !isContainerType(n.nodeType))
+      .filter((n) => (allowedModalities ? materialMatchesModalities(n, allowedModalities) : true))
       .filter((n) => !kw || `${n.title} ${n.description || ''}`.toLowerCase().includes(kw))
       .sort((a, b) => rank(a) - rank(b))
-      .slice(0, 10)
-  }, [materials, trigger])
+      .slice(0, 12)
+  }, [materials, trigger, allowedModalities])
+
+  const allowedModalityLabel = useMemo(() => {
+    if (!allowedModalities?.length) return '项目'
+    return allowedModalities.map((m) => MODALITY_LABEL[m]).join(' / ')
+  }, [allowedModalities])
 
   // / 技能检索（与对话同一套接口）
   useEffect(() => {
@@ -516,18 +649,23 @@ export default function ToolNodeComposer({
     (mat: WorkspaceNode) => {
       const el = editorRef.current
       if (!el) return
-      const n = onPickMaterial(mat)
+      const picked = onPickMaterial(mat)
       closePop()
-      if (n == null) return
+      if (!picked) return
+      const refTitle = (picked.title || mat.title || '素材').trim()
       // 同一参考已存在标记时不再重复插入
-      if (el.querySelector(`.ic-token[data-token-key="${n}"]`)) {
+      const alreadyExists = Array.from(el.querySelectorAll<HTMLElement>('.ic-token[data-token-type="ref"]')).some(
+        (tok) => tok.dataset.tokenKey === picked.wfNodeId,
+      )
+      if (alreadyExists) {
+        replaceTriggerRange()
         commit()
         return
       }
-      insertAtCaret(buildChip(n, materialThumb(mat)), document.createTextNode(' '))
+      insertAtCaret(buildChip(picked.wfNodeId, refTitle, materialThumb(mat)), document.createTextNode(' '))
       commit()
     },
-    [closePop, commit, insertAtCaret, onPickMaterial],
+    [closePop, commit, insertAtCaret, onPickMaterial, replaceTriggerRange],
   )
 
   const handlePickSkill = useCallback(
@@ -712,6 +850,12 @@ export default function ToolNodeComposer({
           if (!composingRef.current) detectTrigger()
         }}
         onMouseDown={(e) => e.stopPropagation()}
+        onMouseMove={(e) => {
+          if (!onHoverAnnotation) return
+          const chip = (e.target as HTMLElement).closest<HTMLElement>('.ic-token[data-token-type="annot"]')
+          onHoverAnnotation(chip ? Number(chip.dataset.tokenKey) : null)
+        }}
+        onMouseLeave={() => onHoverAnnotation?.(null)}
         onClick={handleEditorClick}
         onFocus={handleEditorFocus}
         onPaste={handlePaste}
@@ -735,7 +879,7 @@ export default function ToolNodeComposer({
             <div className="tn-pop" style={popStyle}>
               <div className="cpop-head">
                 <span>
-                  {trigger.kind === 'ref' ? '引用项目素材' : '装载技能'}
+                  {trigger.kind === 'ref' ? `引用${allowedModalityLabel}素材` : '装载技能'}
                   {trigger.query ? ` · ${trigger.query}` : ''}
                 </span>
                 <span className="tabular">{activeListLen}</span>
@@ -769,7 +913,7 @@ export default function ToolNodeComposer({
                         <span className="cpop-body">
                           <span className="cpop-name">{n.title}</span>
                           <span className="cpop-sub">
-                            {n.nodeType === 'DOCUMENT' ? '文档' : n.mediaKind || n.nodeType}
+                            {MODALITY_LABEL[getNodeModality(n)]}
                             {n.takes.length > 1 ? ` · ${n.takes.length} 版` : ''}
                           </span>
                         </span>
@@ -777,7 +921,11 @@ export default function ToolNodeComposer({
                     )
                   })
                 ) : (
-                  <div className="cpop-empty">没有匹配的素材，换个关键词试试</div>
+                  <div className="cpop-empty">
+                    {trigger.query
+                      ? `没有匹配的${allowedModalityLabel}素材，换个关键词试试`
+                      : `项目暂无可引用的${allowedModalityLabel}素材`}
+                  </div>
                 )
               ) : skillLoading && skillItems.length === 0 ? (
                 <div className="cpop-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>

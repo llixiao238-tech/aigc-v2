@@ -84,7 +84,14 @@ public class AdapterRegistry {
             throw new com.aigc.platform.shared.common.BusinessException(
                     "MODEL_DISABLED", "该模型已暂停服务，请在模型列表中重新选择");
         }
-        PlatformModelCatalog.PlatformModel pm = platformModelCatalog.get(modelId);
+        // 未指定模型时按「目录里该模态第一条」路由：前端选择器的默认值就是这一条，
+        // 否则会落到 yml 的静态默认适配器上，和用户看到的默认模型不是同一个供应商
+        String effectiveModelId = modelId;
+        if (effectiveModelId == null || effectiveModelId.isBlank()) {
+            List<PlatformModelCatalog.PlatformModel> defaults = platformModelCatalog.byModality(modality.name());
+            effectiveModelId = defaults.isEmpty() ? null : defaults.get(0).id();
+        }
+        PlatformModelCatalog.PlatformModel pm = platformModelCatalog.get(effectiveModelId);
         if (pm != null) {
             String providerKey = PlatformModelCatalog.providerKeyOfFamily(pm.family());
             if (providerKey != null) {
@@ -93,7 +100,7 @@ public class AdapterRegistry {
                     return adapter;
                 }
                 log.warn("模型 {} 需要 provider={} 的 {} 适配器，但未注册，回落默认适配器",
-                        modelId, providerKey, modality);
+                        effectiveModelId, providerKey, modality);
             }
         }
         return getAdapter(modality);

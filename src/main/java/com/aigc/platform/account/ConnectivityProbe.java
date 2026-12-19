@@ -96,6 +96,11 @@ public class ConnectivityProbe {
                 // Tokengine 万相：空 prompt 返回 400（prompt is required），不创建任务
                 case "tokengine-video" -> post(videoV1(base) + "/videos", key,
                         "{\"model\":\"" + mid + "\",\"prompt\":\"\"}");
+                // Tokengine 图像：空 prompt 同样被参数校验挡回，不产生出图费用
+                case "tokengine-image" -> post(videoV1(base) + "/images/generations", key,
+                        "{\"model\":\"" + mid + "\",\"prompt\":\"\"}");
+                // 视觉参考检索：按供应商发起轻量探测
+                case "visual-search" -> probeVisualSearch(base, key, mid);
                 default -> new ProbeResponse(-1, "");
             };
             return classify(pr, mid);
@@ -189,6 +194,38 @@ public class ConnectivityProbe {
         }
         HttpResponse<String> resp = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         return new ProbeResponse(resp.statusCode(), resp.body());
+    }
+
+    private ProbeResponse probeVisualSearch(String base, String key, String providerHint) throws Exception {
+        String p = (providerHint == null ? "" : providerHint).toLowerCase(Locale.ROOT);
+        String u = base.toLowerCase(Locale.ROOT);
+        if (p.contains("pexels") || u.contains("pexels.com")) {
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(URI.create(base + "?query=landscape&per_page=1"))
+                    .timeout(Duration.ofSeconds(12))
+                    .GET();
+            if (key != null && !key.isEmpty()) b.header("Authorization", key);
+            HttpResponse<String> r = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofString());
+            return new ProbeResponse(r.statusCode(), r.body());
+        }
+        if (p.contains("unsplash") || u.contains("unsplash.com")) {
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(URI.create(base + "?query=landscape&per_page=1"))
+                    .timeout(Duration.ofSeconds(12))
+                    .GET();
+            if (key != null && !key.isEmpty()) b.header("Authorization", "Client-ID " + key);
+            HttpResponse<String> r = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofString());
+            return new ProbeResponse(r.statusCode(), r.body());
+        }
+        // 默认 Serper Google Images
+        HttpRequest.Builder b = HttpRequest.newBuilder()
+                .uri(URI.create(base))
+                .timeout(Duration.ofSeconds(12))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"q\":\"cinema\",\"num\":1}"));
+        if (key != null && !key.isEmpty()) b.header("X-API-KEY", key);
+        HttpResponse<String> r = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        return new ProbeResponse(r.statusCode(), r.body());
     }
 
     private static boolean isBlank(String s) {

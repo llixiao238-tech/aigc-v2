@@ -30,15 +30,29 @@ export const mediaAspect = (value?: string) => {
 }
 
 /**
- * 节点宽度随比例走：保持图像区面积基本不变（16:9 时取设计宽度 420），
+ * 节点宽度随比例走：保持图像区面积基本不变（16:9 时取设计宽度 630），
  * 竖屏变窄变高、宽银幕变宽变矮；再夹到节点最小/最大宽度之间。
  */
 export const mediaNodeWidth = (value?: string) =>
-  Math.round(Math.min(560, Math.max(360, Math.sqrt(99225 * mediaAspect(value)))))
+  Math.round(Math.min(840, Math.max(540, Math.sqrt(223256.25 * mediaAspect(value)))))
 
 /** 图像 / 视频生成节点：只有这两类工具按比例决定节点尺寸 */
 export const isMediaGenTool = (toolId?: string | null) =>
   toolId === 'image.generate' || toolId === 'video.generate'
+
+/** 竖屏比例（9:16 / 3:4）的图像或视频生成节点：提示词区改放至主卡片右侧、与底边齐平 */
+export const isPortraitSideParams = (toolId?: string | null, ratio?: string) =>
+  isMediaGenTool(toolId) && (ratio === '9:16' || ratio === '3:4')
+
+/** 竖屏节点右侧提示词区的间距与宽度（与 workspace-v4.css 的 .wf-node.is-side-params > .krea-params 保持一致） */
+export const SIDE_PARAMS_GAP = 10
+export const SIDE_PARAMS_WIDTH = 360
+
+/** 处理节点双击展开后：左侧工具选择细栏与右侧动态编辑栏的尺寸常量（与 workspace-v4.css 一致） */
+export const PROC_RAIL_WIDTH = 46
+export const PROC_RAIL_GAP = 20
+export const PROC_PANEL_WIDTH = 260
+export const PROC_PANEL_GAP = 12
 
 /** 一级界面上的摘要按钮文案：只带基本参数 */
 export function mediaSettingsSummary(

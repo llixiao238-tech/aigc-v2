@@ -53,7 +53,7 @@ public class SystemApiConfigService {
             PlatformModelCatalog catalog,
             @Value("${app.model.text.api-key:}") String textKey,
             @Value("${app.model.text.base-url:}") String textUrl,
-            @Value("${app.model.text.model:doubao-seed-2-0-mini-260428}") String textModel,
+            @Value("${app.model.text.model:deepseek-v4.1-flash}") String textModel,
             @Value("${app.model.image.api-key:}") String imageKey,
             @Value("${app.model.image.base-url:}") String imageUrl,
             @Value("${app.model.image.model:doubao-seedream-5-0-260128}") String imageModel,
@@ -66,7 +66,10 @@ public class SystemApiConfigService {
             @Value("${app.model.zealman.base-url:}") String zealmanUrl,
             @Value("${app.model.wan.api-key:}") String wanKey,
             @Value("${app.model.wan.base-url:}") String wanUrl,
-            @Value("${app.model.wan.model:wan3.0-video}") String wanModel) {
+            @Value("${app.model.wan.model:wan3.0-video}") String wanModel,
+            @Value("${app.visual-search.api-key:}") String visualSearchKey,
+            @Value("${app.visual-search.base-url:https://google.serper.dev/images}") String visualSearchUrl,
+            @Value("${app.visual-search.provider:serper}") String visualSearchProvider) {
         this.repository = repository;
         this.logRepository = logRepository;
         this.apiKeyCipher = apiKeyCipher;
@@ -79,6 +82,7 @@ public class SystemApiConfigService {
         seeds.put(SystemApiSlots.THREED, new Seed(threedUrl, threedModel, threedKey));
         seeds.put(SystemApiSlots.ZEALMAN, new Seed(zealmanUrl, null, null));
         seeds.put(SystemApiSlots.WAN, new Seed(wanUrl, wanModel, wanKey));
+        seeds.put(SystemApiSlots.VISUAL_SEARCH, new Seed(visualSearchUrl, visualSearchProvider, visualSearchKey));
     }
 
     /** yml 出厂值 */

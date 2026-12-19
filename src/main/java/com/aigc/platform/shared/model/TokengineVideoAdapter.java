@@ -17,6 +17,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,14 +26,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Tokengine AI 网关视频适配器（万相 3.0）
+ * Tokengine AI 网关视频适配器（万相 3.0 / Seedance 2.5 / MiniMax H3）
  *
  * <p>网关按 OpenAI Video 协议暴露 {@code POST /v1/videos} 提交、{@code GET /v1/videos/{id}} 轮询：
- * 提交返回 {@code {"id":"task_xxx","status":"queued"}}，完成后返回视频地址；
- * 若完成响应里没有直链，再走 {@code GET /v1/videos/{id}/content} 取二进制。
+ * 提交返回 {@code {"id":"task_xxx","status":"queued"}}，完成（status=completed）时响应体
+ * 不带产物直链，需走 {@code GET /v1/videos/{id}/content} 取二进制。
  *
- * <p>参数约束（网关侧 alibaba 插件校验）：
- * seconds 取值 -1 或 2~30；size 仅 480P/720P/1080P；ratio 仅 16:9 / 9:16 / 1:1 / 4:3 / 3:4 / adaptive。
+ * <p>参数约束按上游分别处理，见 {@link #buildBody}。
  */
 @Slf4j
 @Component
@@ -56,6 +56,9 @@ public class TokengineVideoAdapter implements ModelAdapter {
     private static final Set<String> FAIL_STATUS = Set.of("failed", "fail", "error", "cancelled", "canceled");
 
     private static final Set<String> ALLOWED_RATIOS = Set.of("16:9", "9:16", "1:1", "4:3", "3:4", "adaptive");
+    /** MiniMax / Seedance 的上游额外接受 21:9，万相不接受（传了会整单被拒） */
+    private static final Set<String> ALLOWED_RATIOS_WIDE = Set.of(
+            "16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive");
     private static final Set<String> ALLOWED_RESOLUTIONS = Set.of("480P", "720P", "1080P");
 
     private static final String[] VIDEO_URL_PATHS = {
@@ -96,10 +99,14 @@ public class TokengineVideoAdapter implements ModelAdapter {
     public ModelResponse invoke(ModelRequest request) {
         ApiKeyResolver.ResolvedCredential cred = apiKeyResolver.resolve(request, PROVIDER_KEY);
         if (cred.apiKey() == null || cred.apiKey().isBlank()) {
-            throw new RuntimeException("万相视频未配置 API Key，请管理员在「系统配置 → 万相视频」中填写");
+            throw new RuntimeException("Tokengine 视频未配置 API Key，请管理员在「系统配置 → Tokengine 网关」中填写");
         }
         String submitUrl = videosUrl(cred.baseUrl(), "");
-        String useModel = getStringParam(request, "model", "");
+        String useModel = getStringParam(request, "model",
+                cred.modelId() != null ? cred.modelId() : "");
+        if (useModel.isBlank()) {
+            throw new RuntimeException("未指定视频模型，请在节点或审批卡中选择一个 Tokengine 视频模型");
+        }
         String prompt = request.getPrompt() != null ? request.getPrompt() : "";
 
         log.info("Calling Tokengine video model={} promptLen={} keySource={}",
@@ -139,48 +146,136 @@ public class TokengineVideoAdapter implements ModelAdapter {
         }
     }
 
-    /** 组装请求体：仅下发网关认识的字段，避免整个请求被参数校验挡回 */
+    /**
+     * 组装请求体：仅下发网关认识的字段，避免整个请求被参数校验挡回。
+     *
+     * <p>同一网关下三类上游的参数口径不同（均已实测）：
+     * <ul>
+     *   <li>万相：size 仅 480P/720P/1080P，时长 2~30，画幅不支持 21:9</li>
+     *   <li>HappyWan：size 仅 480P/720P/1080P，时长 2~45，画幅同样不支持 21:9</li>
+     *   <li>MiniMax：size 仅 480P/768P，时长 4~15</li>
+     *   <li>Seedance：时长 4~30，不接受万相的 size 档位，故不下发 size</li>
+     * </ul>
+     */
     private Map<String, Object> buildBody(ModelRequest request, String useModel, String prompt) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", useModel);
         body.put("prompt", prompt);
 
+        boolean minimax = isMiniMax(useModel);
+        boolean seedance = isSeedance(useModel);
+        boolean happywan = isHappyWan(useModel);
+
+        List<AssetRef> refs = request.getReferences();
+        boolean hasVideoRef = refs != null && refs.stream().anyMatch(TokengineVideoAdapter::isVideoRef);
+        boolean seedanceVideoEdit = seedance && hasVideoRef;
+
         Integer duration = toInt(getParam(request, "duration"));
-        if (duration != null && duration > 0) {
-            body.put("seconds", Math.max(2, Math.min(30, duration)));
+        if (!seedanceVideoEdit && duration != null && duration > 0) {
+            int min = minimax ? 4 : 2;
+            int max = minimax ? 15 : (happywan ? 45 : 30);
+            body.put("seconds", Math.max(min, Math.min(max, duration)));
         }
 
         String resolution = getStringParam(request, "resolution", null);
         if (resolution != null && !resolution.isBlank()) {
-            String mapped = mapResolution(resolution);
+            String mapped = minimax ? mapMiniMaxResolution(resolution)
+                    : (seedance ? null : mapResolution(resolution));
             if (mapped != null) {
                 body.put("size", mapped);
             }
         }
 
-        String ratio = getStringParam(request, "aspectRatio",
+        String ratio = seedanceVideoEdit ? "adaptive" : getStringParam(request, "aspectRatio",
                 getStringParam(request, "ratio", null));
-        if (ratio != null && ALLOWED_RATIOS.contains(ratio)) {
+        Set<String> ratios = (minimax || seedance) ? ALLOWED_RATIOS_WIDE : ALLOWED_RATIOS;
+        if (ratio != null && ratios.contains(ratio)) {
             body.put("ratio", ratio);
         }
 
-        List<AssetRef> refs = request.getReferences();
         if (refs != null && !refs.isEmpty()) {
-            String image = null;
-            for (AssetRef ref : refs) {
-                if (isVideoRef(ref)) {
-                    // 万相 3.0 在本网关只开放文生与首帧图生；参考视频会让上游直接报参数错误
-                    throw new RuntimeException("万相视频暂不支持参考视频素材，请改用「首帧生成」或文生视频");
+            String mode = getStringParam(request, "mode", "reference").toLowerCase(Locale.ROOT);
+            boolean useSeedanceMultimodal = seedance && (hasVideoRef || refs.size() > 1 || "reference".equals(mode));
+
+            if (useSeedanceMultimodal) {
+                List<Map<String, Object>> content = new ArrayList<>();
+                content.add(Map.of("type", "text", "text", prompt));
+                for (AssetRef ref : refs) {
+                    if (isVideoRef(ref)) {
+                        String videoUrl = toVideoUrl(ref.getFileRef());
+                        if (videoUrl != null) {
+                            content.add(Map.of(
+                                    "type", "video_url",
+                                    "role", "reference_video",
+                                    "video_url", Map.of("url", videoUrl)
+                            ));
+                        }
+                    } else {
+                        String imgUrl = toImageUrl(ref.getFileRef());
+                        if (imgUrl != null) {
+                            content.add(Map.of(
+                                    "type", "image_url",
+                                    "role", "reference_image",
+                                    "image_url", Map.of("url", imgUrl)
+                            ));
+                        }
+                    }
                 }
-                if (image == null) {
-                    image = toImageUrl(ref.getFileRef());
+                Map<String, Object> metadata = new LinkedHashMap<>();
+                metadata.put("content", content);
+                if (resolution != null && !resolution.isBlank()) {
+                    String mappedRes = mapResolution(resolution);
+                    if (mappedRes != null) {
+                        metadata.put("resolution", mappedRes.toLowerCase(Locale.ROOT));
+                    }
                 }
-            }
-            if (image != null) {
-                body.put("image", image);
+                if (ratio != null && ratios.contains(ratio)) {
+                    metadata.put("ratio", ratio);
+                }
+                if (seedanceVideoEdit) {
+                    // Seedance 2.5 视频编辑模式强制要求 ratio=adaptive 且 duration=-1（跟随输入参考视频）
+                    metadata.put("ratio", "adaptive");
+                    metadata.put("duration", -1);
+                }
+                body.put("metadata", metadata);
+            } else {
+                String image = null;
+                for (AssetRef ref : refs) {
+                    if (isVideoRef(ref)) {
+                        // 万相 / HappyWan / MiniMax(Tokengine) 仅开放文生与首帧图生
+                        throw new RuntimeException("该视频模型暂不支持参考视频素材，请改用「首帧生成」、文生视频或切换 Seedance 2.5 / MiniMax H3");
+                    }
+                    if (image == null) {
+                        image = toImageUrl(ref.getFileRef());
+                    }
+                }
+                if (image != null) {
+                    body.put("image", image);
+                }
             }
         }
         return body;
+    }
+
+    private static boolean isMiniMax(String model) {
+        if (model == null) return false;
+        String m = model.toLowerCase(Locale.ROOT);
+        return m.startsWith("minimax/") || m.equals("minimax-h3") || m.startsWith("minimax-h3-");
+    }
+
+    private static boolean isSeedance(String model) {
+        return model != null && model.toLowerCase(Locale.ROOT).startsWith("doubao-seedance");
+    }
+
+    /** 网关上的 HappyWan（万相快乐版）：模型 ID 为 alibaba/happywan 与 alibaba/happywan-prime */
+    private static boolean isHappyWan(String model) {
+        return model != null && model.toLowerCase(Locale.ROOT).contains("happywan");
+    }
+
+    /** MiniMax H3 只认 480P / 768P：720P 与 1080P 以上统一降到 768P，避免整单被拒 */
+    private static String mapMiniMaxResolution(String resolution) {
+        String r = resolution.trim().toUpperCase(Locale.ROOT);
+        return "480P".equals(r) || "480".equals(r) ? "480P" : "768P";
     }
 
     /** 轮询任务；成功后下载产物，必要时回退到 /content 端点 */
@@ -291,7 +386,7 @@ public class TokengineVideoAdapter implements ModelAdapter {
             base = base.substring(0, base.length() - 1);
         }
         if (base.isEmpty()) {
-            throw new RuntimeException("万相视频未配置接口地址，请管理员在「系统配置 → 万相视频」中填写");
+            throw new RuntimeException("Tokengine 网关未配置接口地址，请管理员在「系统配置 → Tokengine 网关」中填写");
         }
         if (!base.endsWith("/v1")) {
             base = base + "/v1";
@@ -309,16 +404,36 @@ public class TokengineVideoAdapter implements ModelAdapter {
     }
 
     private static boolean isVideoRef(AssetRef ref) {
-        String type = ref.getContentType();
-        if (type != null && type.startsWith("video/")) {
-            return true;
-        }
         String fileRef = ref.getFileRef();
-        if (fileRef == null) {
-            return false;
+        if (fileRef != null) {
+            String lowerAll = fileRef.toLowerCase(Locale.ROOT);
+            String clean = lowerAll.split("\\?")[0];
+            if (clean.endsWith(".mp4") || clean.endsWith(".mov") || clean.endsWith(".webm") || clean.endsWith(".m4v")
+                    || lowerAll.contains("content-type=video") || lowerAll.contains("video%2fmp4")) {
+                return true;
+            }
         }
-        String lower = fileRef.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") || lower.endsWith(".m4v");
+        String type = ref.getContentType();
+        return type != null && type.startsWith("video/");
+    }
+
+    /** 参考视频地址：http(s) / asset:// 直传，本地文件尝试 Base64 Data URI 内联 */
+    private String toVideoUrl(String fileRef) {
+        if (fileRef == null || fileRef.isBlank() || fileRef.startsWith("mock://")) {
+            return null;
+        }
+        if (fileRef.startsWith("http://") || fileRef.startsWith("https://") || fileRef.startsWith("asset://")) {
+            return fileRef;
+        }
+        try (InputStream is = assetStorage.get(fileRef)) {
+            byte[] bytes = is.readAllBytes();
+            String lower = fileRef.toLowerCase(Locale.ROOT);
+            String mime = lower.endsWith(".mov") ? "video/quicktime"
+                    : lower.endsWith(".webm") ? "video/webm" : "video/mp4";
+            return "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(bytes);
+        } catch (Exception e) {
+            throw new RuntimeException("读取参考视频失败（" + fileRef + "）：" + e.getMessage(), e);
+        }
     }
 
     /** 本地 fileRef 转图片地址：http 直链透传，其余转 Base64 Data URI */

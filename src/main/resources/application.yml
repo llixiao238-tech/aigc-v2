@@ -64,6 +64,19 @@ app:
   # 技能库快照（存在外部文件时优先用它，便于更新数据时无需重发 jar）
   skills:
     seed-path: ${AIGC_SKILLS_SEED:/opt/aigc/skills/skills-catalog.json}
+  # 零积分视觉参考检索（已默认切为纯 Qwen-Image 草稿模式；如需恢复外部图搜可改 mode=search）
+  visual-search:
+    provider: ${VISUAL_SEARCH_PROVIDER:serper}
+    base-url: ${VISUAL_SEARCH_BASE_URL:https://google.serper.dev/images}
+    api-key: ${VISUAL_SEARCH_API_KEY:}
+    bing-enabled: ${VISUAL_SEARCH_BING_ENABLED:false}
+  # 视觉参考生成与 VLM 识图（mode=draft 纯 Qwen-Image 1K 零积分概念草稿；VLM 选中后反推视觉特征）
+  visual-ref:
+    mode: ${VISUAL_REF_MODE:draft}
+    vlm-enabled: ${VISUAL_REF_VLM_ENABLED:true}
+    vlm-model: ${VISUAL_REF_VLM_MODEL:qwen/qwen4-max}
+    vlm-rerank-enabled: ${VISUAL_REF_VLM_RERANK_ENABLED:true}
+    vlm-extract-enabled: ${VISUAL_REF_VLM_EXTRACT_ENABLED:true}
   # 默认用户配置（原型阶段）
   account:
     default-username: admin
@@ -71,17 +84,18 @@ app:
     initial-token-balance: 1000000
   # 模型适配配置
   model:
-    # 文本模型 — DeepSeek V4.1 Flash via OpenAI-compatible API（火山方舟 Coding 端点）
+    # 文本模型 — DeepSeek V4.1 Flash via Tokengine AI 网关（OpenAI 兼容）
+    # Key 落库在「系统配置 → Tokengine 网关」槽位；此处仅作出厂兜底
     text:
       default-provider: deepseek
       provider-key: deepseek
-      api-key: ${TEXT_API_KEY:}
-      base-url: https://ark.cn-beijing.volces.com/api/coding/v3
+      api-key: ${TOKENGINE_API_KEY:}
+      base-url: https://tokengineai.cn/v1
       model: deepseek-v4.1-flash
       # 常规表单单轮优化关闭思考；Workspace Agent 独立控制推理与 Tool-Calling
       thinking-enabled: false
-    # 图像：默认走优云 Qwen-Image（Key 与视频共用「视频生成」槽位，同一积分账户）
-    # 下面的 volcengine 段仅保留给方舟存量模型（Seedream）兜底，不再是默认生图通道
+    # 图像：默认出图模型为 Seedream 5.5（Tokengine 网关，按平台模型目录路由）；
+    # 下面的 volcengine 段仅保留给方舟存量 Seedream 模型兜底与「本地重绘」使用
     image:
       default-provider: compshare-image
       provider-key: volcengine
@@ -96,8 +110,8 @@ app:
       api-key: ${COMPSHARE_API_KEY:}
       base-url: https://cp.compshare.cn
       model: MiniMax-H3
-    # 万相 3.0 视频 — Tokengine AI 网关（OpenAI Video 协议：/v1/videos 提交 + 轮询）
-    # Key 落库在「系统配置 -> 万相视频」槽位（AES 加密），此处仅作出厂兜底
+    # Tokengine AI 网关 — 视频（万相 / Seedance / MiniMax）与 Seedream 5.5 图像共用一把 Key
+    # Key 落库在「系统配置 -> Tokengine 网关」槽位（AES 加密），此处仅作出厂兜底
     wan:
       provider-key: tokengine-video
       api-key: ${TOKENGINE_API_KEY:}

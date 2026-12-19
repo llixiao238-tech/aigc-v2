@@ -31,6 +31,8 @@ import {
   MODALITY_COLOR,
   findToolById,
   getToolMenuGroups,
+  isProcessTool,
+  resolveProcessSubTool,
   type ModalityKind,
   type ToolMenuModality,
 } from './atomicTools'
@@ -40,7 +42,18 @@ import {
 } from './modelCatalog'
 import { getFixedViewport, toFixedCoord } from './menuPosition'
 import ModelSpecCard from './ModelSpecCard'
-import { isMediaGenTool, mediaAspect, mediaNodeWidth } from './mediaRatios'
+import {
+  PROC_PANEL_GAP,
+  PROC_PANEL_WIDTH,
+  PROC_RAIL_GAP,
+  PROC_RAIL_WIDTH,
+  SIDE_PARAMS_GAP,
+  SIDE_PARAMS_WIDTH,
+  isMediaGenTool,
+  isPortraitSideParams,
+  mediaAspect,
+  mediaNodeWidth,
+} from './mediaRatios'
 import WorkflowToolNodeBody from './WorkflowToolNodeBody'
 import { resolveInputBindings } from './toolInputs'
 import {
@@ -79,7 +92,7 @@ interface NodeCtxMenuState {
 }
 
 const CAM_MIN_SCALE = 0.3
-const CAM_MAX_SCALE = 1.6
+const CAM_MAX_SCALE = 2.0
 /** 镜头缓动时长（毫秒），与 workspace-v4.css 的 .wf-canvas-world.is-gliding 保持一致 */
 const CAM_GLIDE_MS = 380
 const clampScale = (s: number) => Math.min(CAM_MAX_SCALE, Math.max(CAM_MIN_SCALE, s))
@@ -94,7 +107,7 @@ const NODE_MIN_W = 200
 const NODE_MIN_H = 132
 /** 工具节点的设计宽度与最小宽度（与 workspace-v4.css 的 .wf-node.is-tool 一致）：
  *  提示词区底部的参数行需要这个宽度才能一行放下，不被过度压缩 */
-const TOOL_W = 420
+const TOOL_W = 630
 const TOOL_MIN_W = 360
 /** 展开参数面板时的最小尺寸基准：工具节点最小宽度、视口最小高度（参数行已收进二级浮层，不再需要设计宽度） */
 const EXPANDED_MIN_W = TOOL_MIN_W
@@ -102,8 +115,8 @@ const VIEWPORT_MIN_H = 96
 
 /** 节点未挂载到 DOM 时的估算尺寸 */
 const nodeFallbackSize = (n: WorkflowNode) => ({
-  w: n.type === 'tool' ? TOOL_W : 256,
-  h: n.type === 'tool' ? 400 : n.type === 'source' ? 172 : 150,
+  w: n.type === 'tool' ? TOOL_W : 384,
+  h: n.type === 'tool' ? 540 : n.type === 'source' ? 258 : 225,
 })
 
 const measureNode = (n: WorkflowNode) => {
@@ -273,10 +286,10 @@ export default function WorkflowCanvasView() {
 
   // 平台可用真实模型目录（按模态分组，直接作为工具节点的模型下拉源）
   const [modelCatalog, setModelCatalog] = useState<Record<'image' | 'video' | 'threed' | 'text' | 'audio', string[]>>({
-    image: ['qwen-image', 'doubao-seedream-5-0-260128'],
-    video: ['MiniMax-H3', 'doubao-seedance-2-0-260128', 'wan3.0-video'],
+    image: ['doubao-seedream-5-5-261028', 'qwen-image'],
+    video: ['MiniMax-H3', 'doubao-seedance-2-5-260628', 'wan3.0-video', 'minimax/minimax-h3-highspeed'],
     threed: ['hy-3d-3.0', 'hy-3d-3.1'],
-    text: ['deepseek-v4.1-flash', 'doubao-seed-2.0-mini'],
+    text: ['deepseek-v4.1-flash', 'qwen/qwen4-max', 'z-ai/glm-5.4', 'kimi-k3'],
     audio: [],
   })
 
@@ -437,7 +450,7 @@ export default function WorkflowCanvasView() {
     else setWfCam(next)
   }
 
-  /** 以整张节点卡片（图像区 + 参数区，含上侧外置标题）为参考单位取景：完整可见并居中 */
+  /** 以整张节点卡片（含上侧外置标题；竖屏侧置提示词包含右侧面板；处理节点包含左细栏 + 主卡 + 右编辑栏整体）为参考单位取景 */
   const focusNodeView = (id: string) => {
     const layer = layerRef.current
     const st = useWorkflowStore.getState()
@@ -446,24 +459,57 @@ export default function WorkflowCanvasView() {
     const el = document.getElementById(`wfnode_${id}`)
     const fb = nodeFallbackSize(node)
     const w = el?.offsetWidth || fb.w
-    // 节点高度按实际渲染量取：参数区完整铺开（不滚动），自定义高度只是下限
-    const h = Math.max(el?.offsetHeight || 0, fb.h)
+    // 按节点真实渲染高度取景（避免处理节点等紧凑卡片被 400px 兜底高度撑高，导致取景偏上且放大不足）
+    const h = el?.offsetHeight || fb.h
     const titleH = 24 // 标题在节点外部上侧，取景框要把标题一起算进去
-    const bw = Math.max(1, w)
-    const bh = Math.max(1, h + titleH)
+    const isNodeExpanded = st.expandedWfNodeIds.includes(id)
+    const isProcExp = node.type === 'tool' && isNodeExpanded && isProcessTool(node.toolId)
+    const sideParams =
+      node.type === 'tool' &&
+      isNodeExpanded &&
+      !isProcExp &&
+      isPortraitSideParams(node.toolId, node.params?.ratio)
+
+    let leftExtra = 0
+    let rightExtra = 0
+    let extraTop = titleH
+    let extraBottom = 0
+    if (isProcExp) {
+      const railEl = el?.querySelector('.krea-proc-rail') as HTMLElement | null
+      const panelEl = el?.querySelector('.krea-proc-panel') as HTMLElement | null
+      const dockEl = el?.querySelector('.krea-proc-bottom-dock') as HTMLElement | null
+      leftExtra = PROC_RAIL_GAP + (railEl?.offsetWidth || PROC_RAIL_WIDTH)
+      rightExtra = PROC_PANEL_GAP + (panelEl?.offsetWidth || PROC_PANEL_WIDTH)
+      const sideMaxH = Math.max(panelEl?.offsetHeight || 0, railEl?.offsetHeight || 0)
+      const verticalOverflow = Math.max(0, Math.ceil((sideMaxH - h) / 2))
+      const dockExtra = dockEl ? 14 + dockEl.offsetHeight : 46
+      extraTop = Math.max(titleH, verticalOverflow)
+      extraBottom = Math.max(dockExtra, verticalOverflow)
+    } else if (sideParams) {
+      const sideEl = el?.querySelector('.krea-params') as HTMLElement | null
+      rightExtra = SIDE_PARAMS_GAP + (sideEl?.offsetWidth || SIDE_PARAMS_WIDTH)
+    }
+
+    const bw = Math.max(1, leftExtra + w + rightExtra)
+    const bh = Math.max(1, h + extraTop + extraBottom)
     const vw = layer.clientWidth || 1200
     const vh = layer.clientHeight || 720
-    // 画布层顶部紧贴页头，底部被工具条占去约 58px，其余空间尽量给卡片
-    const leftInset = st.asideOpen ? 312 : 16
-    const topInset = 12
-    const availW = Math.max(240, vw - leftInset - 16)
-    const availH = Math.max(200, vh - topInset - 58)
-    // 可视区域 96% 给卡片：既完整呈现，又占满画面主体
-    const scale = Number(clampScale(Math.min((availW * 0.96) / bw, (availH * 0.96) / bh)).toFixed(3))
+    // 选中节点期间底部工具坞会自动隐藏，处理节点四边保持对称舒展边距，确保整套工作台居中且占据主体画面
+    const leftInset = st.asideOpen ? 304 : isProcExp ? 24 : 16
+    const rightInset = isProcExp ? 24 : 16
+    const topInset = isProcExp ? 20 : 12
+    const bottomInset = isProcExp ? 20 : 58
+    const availW = Math.max(240, vw - leftInset - rightInset)
+    const availH = Math.max(200, vh - topInset - bottomInset)
+    const fillRatio = isProcExp ? 0.94 : 0.96
+    const rawScale = Math.min((availW * fillRatio) / bw, (availH * fillRatio) / bh)
+    const scale = Number(clampScale(Math.min(1.85, rawScale)).toFixed(3))
+    const originX = node.x - leftExtra
+    const originY = node.y - extraTop
     glideCam({
       scale,
-      x: Math.round(leftInset + (availW - bw * scale) / 2 - node.x * scale),
-      y: Math.round(topInset + (availH - bh * scale) / 2 - (node.y - titleH) * scale),
+      x: Math.round(leftInset + (availW - bw * scale) / 2 - originX * scale),
+      y: Math.round(topInset + (availH - bh * scale) / 2 - originY * scale),
     })
   }
 
@@ -761,7 +807,11 @@ export default function WorkflowCanvasView() {
           // 拖动过画布背景 → 激活底部工具坞
           setHudArmed(true)
         }
-        setWfCam({ ...useWorkflowStore.getState().wfCam, x: d.ox + (e.clientX - d.sx) / lp.k, y: d.oy + (e.clientY - d.sy) / lp.k })
+        setWfCam({
+          ...useWorkflowStore.getState().wfCam,
+          x: Math.round(d.ox + (e.clientX - d.sx) / lp.k),
+          y: Math.round(d.oy + (e.clientY - d.sy) / lp.k),
+        })
       } else if (d.kind === 'nodes') {
         const cam = useWorkflowStore.getState().wfCam
         const dx = (e.clientX - d.sx) / (cam.scale * lp.k)
@@ -1007,7 +1057,6 @@ export default function WorkflowCanvasView() {
     const srcNode = sourceWfNodeId ? wfNodes.find((n) => n.id === sourceWfNodeId) : null
     const groups = getToolMenuGroups(srcNode?.kind ?? null)
     const firstGroup = groups[0] ?? null
-    const firstTool = firstGroup?.sections[0]?.items[0] ?? null
     const btnRect = mode !== 'context' ? (e.currentTarget as HTMLElement).getBoundingClientRect() : null
     const anchorX =
       mode === 'context'
@@ -1035,7 +1084,7 @@ export default function WorkflowCanvasView() {
       sourceWfNodeId,
       pos,
       activeModality: firstGroup?.modality ?? 'IMAGE',
-      activeToolId: firstTool && firstTool.tier !== 'L0' ? firstTool.id : null,
+      activeToolId: null,
       hoveredModelId: null,
     })
   }
@@ -1299,19 +1348,18 @@ export default function WorkflowCanvasView() {
     () => (addMenu ? getToolMenuGroups(addMenuSourceNode?.kind ?? null) : []),
     [addMenu, addMenuSourceNode?.kind],
   )
-  const activeAddGroup = addMenu
-    ? addMenuGroups.find((g) => g.modality === addMenu.activeModality) ?? addMenuGroups[0] ?? null
-    : null
   const activeAddTool = useMemo(() => {
-    if (!addMenu?.activeToolId || !activeAddGroup) return null
-    for (const sec of activeAddGroup.sections) {
-      const hit = sec.items.find((t) => t.id === addMenu.activeToolId)
-      if (hit) return hit
+    if (!addMenu?.activeToolId) return null
+    for (const grp of addMenuGroups) {
+      for (const sec of grp.sections) {
+        const hit = sec.items.find((t) => t.id === addMenu.activeToolId)
+        if (hit) return hit
+      }
     }
     return null
-  }, [addMenu?.activeToolId, activeAddGroup])
+  }, [addMenu?.activeToolId, addMenuGroups])
   const activeToolModels = useMemo(() => {
-    if (!activeAddTool || activeAddTool.tier === 'L0') return []
+    if (!activeAddTool || activeAddTool.tier === 'L0' || isProcessTool(activeAddTool.id)) return []
     const backendIds = activeAddTool.catalogKey ? modelCatalog[activeAddTool.catalogKey] : []
     return getModelsForTool(activeAddTool.id, backendIds)
   }, [activeAddTool, modelCatalog])
@@ -1345,6 +1393,16 @@ export default function WorkflowCanvasView() {
         ['--cam-y' as string]: `${Math.round(wfCam.y)}px`,
         ['--cam-grid' as string]: `${gridStepPx}px`,
         ['--cam-dot-alpha' as string]: String(gridDotAlpha),
+      }}
+      onDoubleClick={(e) => {
+        if (
+          (e.target as HTMLElement).closest(
+            '.wf-node, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-sel-bar, .wf-group-bar, .wf-group-collapsed, .wf-empty-guide, .wf-minimap, .wf-edge-hit, button, input, textarea',
+          )
+        )
+          return
+        e.preventDefault()
+        fitView()
       }}
       onContextMenu={(e) => {
         if ((e.target as HTMLElement).closest('.wf-node, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-sel-bar, .wf-group-bar, .wf-group-collapsed, .wf-empty-guide')) return
@@ -1427,10 +1485,10 @@ export default function WorkflowCanvasView() {
         showToast(`已将「${mat.title}」作为引用源头放入画布`)
       }}
     >
-      {/* 画布世界容器 */}
+      {/* 画布世界容器：使用纯 2D translate + 整数像素对齐，避免 translate3d 强制 3D 位图缓存导致放大模糊 */}
       <div
         className={`wf-canvas-world ${panning ? 'is-panning' : ''} ${glide ? 'is-gliding' : ''}`}
-        style={{ transform: `translate3d(${wfCam.x}px, ${wfCam.y}px, 0) scale(${wfCam.scale})` }}
+        style={{ transform: `translate(${Math.round(wfCam.x)}px, ${Math.round(wfCam.y)}px) scale(${wfCam.scale})` }}
       >
         {/* 自由分组层 */}
         <div>
@@ -1450,7 +1508,7 @@ export default function WorkflowCanvasView() {
                     <FolderSvg size={16} />
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontSize: 12.5, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{group.label}</div>
-                      <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>已折叠 {group.nodeIds.length} 节点 · 跨组连线已收敛</div>
+                      <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{group.nodeIds.length} 节点</div>
                     </div>
                   </div>
                   <span className="count-pill">展开</span>
@@ -1598,12 +1656,10 @@ export default function WorkflowCanvasView() {
             const enterDelay = initialMountRef.current ? `${Math.min(idx, 6) * 28}ms` : '0ms'
             const hoverHint =
               n.type === 'tool'
-                ? isMediaGenTool(n.toolId)
-                  ? '拖拽边角等比例缩放 · 双击展开并聚焦视图 · 右键更多操作'
-                  : '拖拽边角自由缩放 · 双击展开并聚焦视图 · 右键更多操作'
+                ? '双击展开 · 右键菜单'
                 : n.type === 'scene3d'
-                  ? '拖拽边角自由缩放 · 右键更多操作'
-                  : '拖拽边角自由缩放 · 双击预览 · 右键更多操作'
+                  ? '右键菜单'
+                  : '双击预览 · 右键菜单'
 
             return (
               <div
@@ -1613,6 +1669,8 @@ export default function WorkflowCanvasView() {
                   'wf-node',
                   n.type === 'tool' ? 'is-tool' : '',
                   isExp ? 'is-expanded' : '',
+                  n.type === 'tool' && isExp && isProcessTool(n.toolId) ? 'is-process-expanded' : '',
+                  n.type === 'tool' && isExp && !isProcessTool(n.toolId) && isPortraitSideParams(n.toolId, n.params?.ratio) ? 'is-side-params' : '',
                   isSel ? 'is-selected' : '',
                   isSel && nodeDragging ? 'is-dragging' : '',
                   n.h != null || (isMediaGenTool(n.toolId) && n.w != null) ? 'is-sized' : '',
@@ -1640,11 +1698,18 @@ export default function WorkflowCanvasView() {
                   ['--node-accent' as string]: n.badgeColor || n.color,
                   ['--enter-delay' as string]: enterDelay,
                 }}
+                onMouseEnter={(e) => {
+                  const hint = e.currentTarget.querySelector<HTMLElement>('.wf-node-hint')
+                  const lr = layerRef.current?.getBoundingClientRect()
+                  if (!hint || !lr) return
+                  const r = e.currentTarget.getBoundingClientRect()
+                  hint.classList.toggle('is-above', lr.bottom - r.bottom < 44)
+                }}
                 onMouseDown={(e) => {
                   if (e.button !== 0 || spacePan) return
                   if (
                     (e.target as HTMLElement).closest(
-                      'button, textarea, select, input, label, video, .port-in, .port-out, .np-toggle-cell, .wf-rs',
+                      'button, textarea, select, input, label, video, .port-in, .port-out, .np-toggle-cell, .wf-rs, .krea-proc-rail, .krea-proc-panel, .krea-proc-overlay, .krea-proc-bottom-dock',
                     )
                   )
                     return
@@ -1690,7 +1755,12 @@ export default function WorkflowCanvasView() {
                   endDraftWire()
                 }}
                 onDoubleClick={(e) => {
-                  if ((e.target as HTMLElement).closest('button, textarea, select, input, .krea-params, .krea-inputs, .wf-rs, .wf-node-name')) return
+                  if (
+                    (e.target as HTMLElement).closest(
+                      'button, textarea, select, input, label, .krea-params, .krea-inputs, .wf-rs, .wf-node-name, .krea-proc-rail, .krea-proc-panel, .krea-proc-bottom-dock, .krea-annot-del, .krea-invert-pill',
+                    )
+                  )
+                    return
                   if (n.type === 'tool') expandAndFocus(n.id)
                   else if ((n.type === 'spec' || n.type === 'source') && n.materialNodeId) openPreviewModal(n.materialNodeId)
                 }}
@@ -1734,6 +1804,15 @@ export default function WorkflowCanvasView() {
                     <ModalitySolidIcon kind={n.kind} color={n.badgeColor || n.color} size={14} />
                     <span
                       className={`wf-node-name ${n.type === 'tool' ? 'is-clickable' : ''}`}
+                      onMouseEnter={(e) => {
+                        if (n.type !== 'tool') return
+                        const tip = e.currentTarget.parentElement?.querySelector<HTMLElement>('.wf-name-tip')
+                        const lr = layerRef.current?.getBoundingClientRect()
+                        if (!tip || !lr) return
+                        const r = e.currentTarget.getBoundingClientRect()
+                        tip.classList.toggle('is-below', r.top - lr.top < 36)
+                        tip.classList.toggle('is-right', lr.right - r.left < 110)
+                      }}
                       onMouseDown={(e) => {
                         nameDownRef.current = { x: e.clientX, y: e.clientY }
                       }}
@@ -1764,11 +1843,17 @@ export default function WorkflowCanvasView() {
                     {n.type === 'tool' && <span className="wf-name-tip">{isExp ? '点击收起参数' : '点击展开参数'}</span>}
                   </div>
                   <div className="wf-node-right">
-                    {n.type === 'tool' && n.params && (
-                      <span className="node-cu">
-                        {toolDef?.tier === 'L0' ? '本地' : `⚡${n.params.cost}`}
-                      </span>
-                    )}
+                    {n.type === 'tool' && n.params && (() => {
+                      const procSub = isProcessTool(n.toolId)
+                        ? resolveProcessSubTool(n.toolId, n.params.extra?.subTool)
+                        : undefined
+                      const isLoc = procSub ? Boolean(procSub.isLocal) : toolDef?.tier === 'L0'
+                      return (
+                        <span className="node-cu">
+                          {isLoc ? '本地' : `⚡${n.params.cost}`}
+                        </span>
+                      )
+                    })()}
                   </div>
                 </div>
 
@@ -1786,7 +1871,7 @@ export default function WorkflowCanvasView() {
                       {n.excerpt}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, fontWeight: 600 }}>
-                      <span>自动全局注入工具与助手</span>
+                      <span>全局注入</span>
                       <button
                         type="button"
                         className={`pika-toggle ${globalSpecInject ? 'is-on' : ''}`}
@@ -1801,9 +1886,11 @@ export default function WorkflowCanvasView() {
 
                 {n.type === 'scene3d' && (
                   <div className="wf-node-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <div style={{ fontSize: 11.5, color: 'var(--c-violet)', background: 'var(--c-violet-soft)', padding: '9px 10px', borderRadius: 10, lineHeight: 1.5 }}>
-                      {n.excerpt || '进入 3D 导演分镜台摆机位与 14 关节姿态'}
-                    </div>
+                    {n.excerpt && (
+                      <div style={{ fontSize: 11.5, color: 'var(--c-violet)', background: 'var(--c-violet-soft)', padding: '9px 10px', borderRadius: 10, lineHeight: 1.5 }}>
+                        {n.excerpt}
+                      </div>
+                    )}
                     {projectId && (
                       <button
                         type="button"
@@ -1824,7 +1911,7 @@ export default function WorkflowCanvasView() {
                 {n.type === 'source' && (
                   n.kind === 'DOCUMENT' ? (
                     <div className="wf-node-body" style={{ fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.55 }}>
-                      {n.excerpt || '文档参考源'}
+                      {n.excerpt || '空文档'}
                     </div>
                   ) : (
                     <div className="krea-viewport is-short" title="右键呼出节点菜单 · 拖入同类型素材可一键换料">
@@ -1848,14 +1935,21 @@ export default function WorkflowCanvasView() {
                     onPickRefMaterial={(mat) => pickRefForToolNode(n.id, mat)}
                     onOpenSpatialPaint={() => setSpatialPaintNodeId(n.id)}
                     onDragParamWire={(e, key, srcId) => startParamDetach(e, n.id, key, srcId)}
+                    onProcessSubToolChanged={() => {
+                      window.requestAnimationFrame(() =>
+                        window.requestAnimationFrame(() => focusNodeView(n.id)),
+                      )
+                    }}
                     onRun={() => requestRunWfToolNode(n.id)}
                     onCancel={() => void cancelWfToolNode(n.id)}
                   />
                 )}
 
-                {/* 运行按钮：悬浮在卡片及周围时出现在卡片外侧垂直中部；右侧越界则翻到左侧 */}
-                {n.type === 'tool' && (() => {
+                {/* 运行按钮：处理节点展开态由 ProcessBottomDock 在底部外侧居中独立渲染（与涂鸦选项条互斥）；其余态悬浮靠近浮现 */}
+                {n.type === 'tool' && !(isExp && isProcessTool(n.toolId)) && (() => {
                   const size = nodeSizeMap.get(n.id)
+                  const isProc = isProcessTool(n.toolId)
+                  const procSub = isProc ? resolveProcessSubTool(n.toolId, n.params?.extra?.subTool) : undefined
                   const rightEdge = wfCam.x + (n.x + (size?.w || 328) + 148) * wfCam.scale
                   const onLeft = rightEdge > viewport.w - 8
                   return (
@@ -1871,7 +1965,7 @@ export default function WorkflowCanvasView() {
                     >
                       <Play size={11} />
                       <span>{n.status === 'done' ? '重新运行' : '运行节点'}</span>
-                      <span className="tabular">⚡{n.params?.cost}</span>
+                      <span className="tabular">{procSub?.isLocal ? '本地' : `⚡${n.params?.cost}`}</span>
                     </button>
                   )
                 })()}
@@ -2192,8 +2286,8 @@ export default function WorkflowCanvasView() {
             <span className="wf-em-wire" />
             <span className="wf-em-dot is-3d" />
           </div>
-          <div className="wf-empty-title">从这里编排你的创作工作流</div>
-          <div className="wf-empty-desc">右键任意空白处添加工具，或将素材从左侧抽屉直接拖入画布</div>
+          <div className="wf-empty-title">从这里编排工作流</div>
+          <div className="wf-empty-desc">右键添加节点，或拖入素材</div>
           <div className="wf-empty-quick">
             {(['image.generate', 'video.generate', 'threed.generate'] as const).map((tid) => {
               const t = findToolById(tid)
@@ -2333,44 +2427,35 @@ export default function WorkflowCanvasView() {
           document.body,
         )}
 
-      {/* 添加节点三级工具菜单（Portal 到 body：精准落点于鼠标/按钮处，底部按钮向上锚定绝不溢出，且随画布缩放平滑适配大小） */}
+      {/* 添加节点单层直选清单（悬停生成节点时按需展出一层模型清单与模型简介卡） */}
       {addMenu &&
         createPortal(
           (() => {
-            // 随画布远近视图平滑缩放菜单比例（远距离缩小时菜单自动缩小，保持清晰可读）
-            const menuScale = Math.max(0.66, Math.min(1.06, Number((0.35 + wfCam.scale * 0.65).toFixed(3))))
-            const l1W = 192
-            const l2W = 264
+            const menuScale = Math.max(0.68, Math.min(1.06, Number((0.35 + wfCam.scale * 0.65).toFixed(3))))
+            const l1W = 246
             const l3W = 248
             const specW = 316
             const l1VisW = Math.round(l1W * menuScale)
-            const l2VisW = Math.round(l2W * menuScale)
             const l3VisW = Math.round(l3W * menuScale)
             const specVisW = Math.round(specW * menuScale)
             const gap = Math.max(4, Math.round(6 * menuScale))
             const { width: vw, height: vh } = getFixedViewport()
 
+            const totalItems = addMenuGroups.reduce((s, g) => s + g.totalCount, 0)
             const isHudAbove = addMenu.anchor === 'above'
-            // 一级菜单严格在鼠标处打开；仅当鼠标离底边太近放不下一级菜单时向上翻转
-            const estL1VisH = Math.round((46 + addMenuGroups.length * 36) * menuScale)
+            const estL1VisH = Math.round((54 + addMenuGroups.length * 24 + totalItems * 34) * menuScale)
             const flipL1Up = isHudAbove || addMenu.y + estL1VisH > vh - 12
-            const flipL2Up = isHudAbove || flipL1Up || addMenu.y + Math.round(440 * menuScale) > vh - 12
-            const flipL3Up = isHudAbove || flipL2Up || addMenu.y + Math.round(400 * menuScale) > vh - 12
+            const flipL3Up = isHudAbove || flipL1Up || addMenu.y + Math.round(400 * menuScale) > vh - 12
             const flipSpecUp = isHudAbove || flipL3Up || addMenu.y + Math.round(370 * menuScale) > vh - 12
 
             const l1Left = Math.max(10, Math.min(addMenu.x, vw - l1VisW - 10))
-            const l2RightFit = l1Left + l1VisW + gap + l2VisW <= vw - 10
-            const l2Left = l2RightFit ? l1Left + l1VisW + gap : Math.max(10, l1Left - l2VisW - gap)
-
-            const min12 = Math.min(l1Left, l2Left)
-            const max12 = Math.max(l1Left + l1VisW, l2Left + l2VisW)
             const l3Left =
-              max12 + gap + l3VisW <= vw - 10
-                ? max12 + gap
-                : Math.max(10, min12 - l3VisW - gap)
+              l1Left + l1VisW + gap + l3VisW <= vw - 10
+                ? l1Left + l1VisW + gap
+                : Math.max(10, l1Left - l3VisW - gap)
 
-            const minAll = Math.min(min12, l3Left)
-            const maxAll = Math.max(max12, l3Left + l3VisW)
+            const minAll = Math.min(l1Left, l3Left)
+            const maxAll = Math.max(l1Left + l1VisW, l3Left + l3VisW)
             const specLeft =
               maxAll + gap + specVisW <= vw - 10
                 ? maxAll + gap
@@ -2378,7 +2463,6 @@ export default function WorkflowCanvasView() {
                   ? minAll - specVisW - gap
                   : Math.max(10, vw - specVisW - 12)
 
-            // 使用 CSS bottom 向上锚定时，底部位置物理锁死在按钮/底边上方，绝不超出画面
             const hudBottomOffset = Math.max(12, vh - addMenu.y + 8)
             const cursorBottomOffset = Math.max(12, vh - addMenu.y)
             const maxHAboveHud = Math.max(180, Math.floor((addMenu.y - 20) / menuScale))
@@ -2419,12 +2503,7 @@ export default function WorkflowCanvasView() {
               }
             }
 
-            const l1MaxH = isHudAbove
-              ? maxHAboveHud
-              : flipL1Up
-                ? Math.max(160, Math.floor((addMenu.y - 16) / menuScale))
-                : Math.max(160, Math.floor((vh - addMenu.y - 16) / menuScale))
-            const l2MaxH = isHudAbove ? maxHAboveHud : Math.min(460, maxHFull)
+            const l1MaxH = isHudAbove ? maxHAboveHud : Math.min(520, maxHFull)
             const l3MaxH = isHudAbove ? maxHAboveHud : Math.min(430, maxHFull)
 
             return (
@@ -2434,80 +2513,28 @@ export default function WorkflowCanvasView() {
                 onClick={(e) => e.stopPropagation()}
                 onWheel={(e) => e.stopPropagation()}
               >
-                {/* 一级：模态 */}
+                {/* 单层直选清单：按模态分组平铺，点击即建节点 */}
                 <div style={panelWrapStyle(l1Left, flipL1Up, true)}>
                   <div
-                    className="ctx-menu ws-menu-reveal"
+                    className="ctx-menu tool-sub ws-menu-reveal"
                     style={{ position: 'static', width: l1W, minWidth: l1W, maxHeight: l1MaxH, overflowY: 'auto' }}
                   >
                     <div className="ctx-head">
-                      <span>{addMenuSourceNode ? `串联下游` : '添加工具节点'}</span>
-                      <span>{addMenuGroups.reduce((s, g) => s + g.totalCount, 0)}</span>
+                      <span>{addMenuSourceNode ? '串联下游节点' : '添加节点'}</span>
+                      <span>{totalItems}</span>
                     </div>
-                    {addMenuGroups.map((group) => (
-                      <button
-                        type="button"
-                        key={group.modality}
-                        className={`ctx-item ${activeAddGroup?.modality === group.modality ? 'is-open' : ''}`}
-                        onMouseEnter={() => {
-                          const firstT = group.sections[0]?.items[0]
-                          setAddMenu((cur) =>
-                            cur
-                              ? {
-                                  ...cur,
-                                  activeModality: group.modality,
-                                  activeToolId: firstT && firstT.tier !== 'L0' ? firstT.id : null,
-                                  hoveredModelId: null,
-                                }
-                              : null,
-                          )
-                        }}
-                        onClick={() => {
-                          const firstT = group.sections[0]?.items[0]
-                          setAddMenu((cur) =>
-                            cur
-                              ? {
-                                  ...cur,
-                                  activeModality: group.modality,
-                                  activeToolId: firstT && firstT.tier !== 'L0' ? firstT.id : null,
-                                  hoveredModelId: null,
-                                }
-                              : null,
-                          )
-                        }}
-                      >
-                        <span className="ctx-item-left">
-                          <ModalityIcon kind={group.modality} size={14} />
-                          <span>{group.label}</span>
-                        </span>
-                        <span className="ctx-sub">
-                          {group.totalCount}
-                          <ChevronRight size={11} />
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 二级：工具（按生成 / 专用模型 / 媒体工具显式分隔） */}
-                {activeAddGroup && (
-                  <div style={panelWrapStyle(l2Left, flipL2Up, flipL1Up)}>
-                    <div
-                      className="ctx-menu tool-sub ws-menu-reveal"
-                      style={{ position: 'static', width: l2W, minWidth: l2W, maxHeight: l2MaxH }}
-                    >
-                      <div className="ctx-head">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          <span className="sec-dot" style={{ background: activeAddGroup.color }} />
-                          <span>{activeAddGroup.label}工具</span>
-                        </span>
-                        <span>{activeAddGroup.totalCount}</span>
-                      </div>
-                      {activeAddGroup.sections.map((sec, secIdx) => (
-                        <div key={sec.section} className={secIdx > 0 ? 'ctx-sec-group' : undefined}>
-                          <div className="ctx-sec-label">{sec.label}</div>
-                          {sec.items.map((tool) => {
+                    {addMenuGroups.map((group, gIdx) => {
+                      const items = group.sections.flatMap((s) => s.items)
+                      return (
+                        <div key={group.modality} className={gIdx > 0 ? 'ctx-sec-group' : undefined}>
+                          <div className="ctx-sec-label" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <ModalityIcon kind={group.modality} size={12} />
+                            <span>{group.label}</span>
+                          </div>
+                          {items.map((tool) => {
+                            const isProc = isProcessTool(tool.id)
                             const hasModels =
+                              !isProc &&
                               tool.tier !== 'L0' &&
                               getModelsForTool(tool.id, tool.catalogKey ? modelCatalog[tool.catalogKey] : []).length > 0
                             const isOpenTool = activeAddTool?.id === tool.id
@@ -2515,12 +2542,23 @@ export default function WorkflowCanvasView() {
                               <button
                                 type="button"
                                 key={tool.id}
-                                className={`ctx-item ${isOpenTool ? 'is-open' : ''} ${!tool.backendReady ? 'is-planned' : ''}`}
-                                title={`点击直接添加默认模型（${tool.defaultModel}），悬停右侧可选具体模型`}
+                                className={`ctx-item ${isOpenTool ? 'is-open' : ''} ${!tool.backendReady && !isProc ? 'is-planned' : ''}`}
+                                title={
+                                  isProc
+                                    ? `点击挂载「${tool.label}」，双击节点可在左侧切换内置处理工具`
+                                    : hasModels
+                                      ? `点击直接添加默认模型（${tool.defaultModel}），悬停右侧可选具体模型`
+                                      : tool.label
+                                }
                                 onMouseEnter={() =>
                                   setAddMenu((cur) =>
                                     cur
-                                      ? { ...cur, activeToolId: hasModels ? tool.id : null, hoveredModelId: null }
+                                      ? {
+                                          ...cur,
+                                          activeModality: group.modality,
+                                          activeToolId: hasModels ? tool.id : null,
+                                          hoveredModelId: null,
+                                        }
                                       : null,
                                   )
                                 }
@@ -2532,11 +2570,19 @@ export default function WorkflowCanvasView() {
                                     return
                                   }
                                   const newId = appendToolNode(ctx.sourceWfNodeId, tool, ctx.pos || undefined)
-                                  focusWfNode(newId)
+                                  if (isProc) {
+                                    window.requestAnimationFrame(() =>
+                                      window.requestAnimationFrame(() => focusNodeView(newId)),
+                                    )
+                                  } else {
+                                    focusWfNode(newId)
+                                  }
                                   showToast(
-                                    tool.backendReady
-                                      ? `已在画布挂载「${tool.label}」并展开调参`
-                                      : `已挂载「${tool.label}」（待接入后端，可先编排参数）`,
+                                    isProc
+                                      ? `已添加「${tool.label}」，可在左侧细栏切换具体工具`
+                                      : tool.backendReady
+                                        ? `已在画布挂载「${tool.label}」并展开调参`
+                                        : `已挂载「${tool.label}」（待接入后端，可先编排参数）`,
                                   )
                                 }}
                               >
@@ -2545,26 +2591,38 @@ export default function WorkflowCanvasView() {
                                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tool.label}</span>
                                   {tool.sourceHint && <span className="tool-hint-chip">{tool.sourceHint}</span>}
                                 </span>
-                                <span className={`ctx-sub ${tool.id === 'edit.timeline' ? 'is-local' : !tool.backendReady ? 'is-planned' : tool.tier === 'L0' ? 'is-local' : ''}`}>
+                                <span
+                                  className={`ctx-sub ${
+                                    tool.id === 'edit.timeline' || isProc
+                                      ? 'is-local'
+                                      : !tool.backendReady
+                                        ? 'is-planned'
+                                        : tool.tier === 'L0'
+                                          ? 'is-local'
+                                          : ''
+                                  }`}
+                                >
                                   {tool.id === 'edit.timeline'
-                                    ? '剪辑'
-                                    : !tool.backendReady
-                                      ? '待接入'
-                                      : tool.tier === 'L0'
-                                        ? '本地'
-                                        : `⚡${tool.cost}`}
+                                    ? '剪辑台'
+                                    : isProc
+                                      ? '多工具'
+                                      : !tool.backendReady
+                                        ? '待接入'
+                                        : tool.tier === 'L0'
+                                          ? '本地'
+                                          : `⚡${tool.cost}`}
                                   {hasModels && <ChevronRight size={11} style={{ color: 'var(--ink-3)' }} />}
                                 </span>
                               </button>
                             )
                           })}
                         </div>
-                      ))}
-                    </div>
+                      )
+                    })}
                   </div>
-                )}
+                </div>
 
-                {/* 三级：该工具可选主流模型清单（带各模型品牌图标，悬停显示 Krea 风格模型简介卡） */}
+                {/* 侧栏：生成节点可选主流模型清单（带各模型品牌图标，悬停显示模型简介卡） */}
                 {activeAddTool && activeToolModels.length > 0 && (
                   <div style={panelWrapStyle(l3Left, flipL3Up, flipL1Up)}>
                     <div
@@ -2614,7 +2672,7 @@ export default function WorkflowCanvasView() {
                   </div>
                 )}
 
-                {/* 侧边 Krea 风格模型简介预览卡（悬停三级菜单任一模型时浮现） */}
+                {/* 侧边模型简介预览卡（悬停任一模型时浮现） */}
                 {hoveredMenuModel && (
                   <div style={{ ...panelWrapStyle(specLeft, flipSpecUp, flipL1Up), zIndex: 295 }}>
                     <ModelSpecCard

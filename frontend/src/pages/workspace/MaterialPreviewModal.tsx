@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Box, ChevronDown, Columns2, Download, Save } from 'lucide-react'
+import { Box, Columns2, Download, Eye, Pencil, Save } from 'lucide-react'
+import { marked } from 'marked'
+import DOMPurify from 'dompurify'
 import {
   MODALITY_COLOR,
   MODALITY_LABEL,
   findToolById,
   getToolMenuGroups,
-  type ToolMenuModality,
 } from './atomicTools'
 import {
   getNodeModality,
@@ -52,6 +53,7 @@ export default function MaterialPreviewModal() {
   const { projectId, nodes, updateNode, addNodesToChat, toggleTimeline } = useWorkspaceStore()
   const {
     previewModalNodeId,
+    previewModalTakeId,
     previewRecentIds,
     wfNodes,
     openPreviewModal,
@@ -67,13 +69,13 @@ export default function MaterialPreviewModal() {
     [nodes, previewModalNodeId],
   )
 
-  const [openModality, setOpenModality] = useState<ToolMenuModality | null>(null)
   const [compareOn, setCompareOn] = useState(false)
   const [compareId, setCompareId] = useState<number | null>(null)
   const [split, setSplit] = useState(0.5)
   const [draggingSplit, setDraggingSplit] = useState(false)
   const [docDraft, setDocDraft] = useState('')
   const [docDirty, setDocDirty] = useState(false)
+  const [docEditMode, setDocEditMode] = useState(true)
   const [savingDoc, setSavingDoc] = useState(false)
   const [stageWidth, setStageWidth] = useState(890)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -85,24 +87,21 @@ export default function MaterialPreviewModal() {
 
   useEffect(() => {
     if (!mainNode) return
-    setDocDraft(typeof mainNode.content?.markdown === 'string' ? mainNode.content.markdown : mainNode.description || '')
+    const md = typeof mainNode.content?.markdown === 'string' ? mainNode.content.markdown : mainNode.description || ''
+    setDocDraft(md)
     setDocDirty(false)
+    // 含内嵌图片或视觉参考设定文档默认展示富文本渲染视图，方便直接看参考图
+    const hasEmbeddedImg = md.includes('![') || mainNode.content?.docKind === 'VISUAL_REF'
+    setDocEditMode(!hasEmbeddedImg)
   }, [mainNode?.id])
 
   useEffect(() => {
     if (!previewModalNodeId) {
       setCompareOn(false)
       setCompareId(null)
-      setOpenModality(null)
       setSplit(0.5)
     }
   }, [previewModalNodeId])
-
-  useEffect(() => {
-    if (!mainNode) return
-    const first = getToolMenuGroups(getNodeModality(mainNode))[0]?.modality ?? null
-    setOpenModality(first)
-  }, [mainNode?.id])
 
   useEffect(() => {
     const el = stageRef.current
@@ -254,7 +253,10 @@ export default function MaterialPreviewModal() {
 
   const renderPaneContent = (node: WorkspaceNode, editableDoc: boolean) => {
     const kind = getNodeModality(node)
-    const take = getPrimaryTake(node)
+    const requestedTake = node.id === previewModalNodeId && previewModalTakeId
+      ? node.takes.find((t) => t.id === previewModalTakeId)
+      : undefined
+    const take = requestedTake ?? getPrimaryTake(node)
     const snap = getSingleRecipeSnapshot(node)
 
     return (
@@ -294,41 +296,75 @@ export default function MaterialPreviewModal() {
                   <strong style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.title}</strong>
                   {isAgentsSpecNode(node) && (
                     <span className="count-pill" style={{ background: 'var(--c-brown-soft)', color: 'var(--c-brown)' }}>
-                      全局规范 · 受保护
+                      全局规范
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  className="dark-cta"
-                  style={{ height: 28, padding: '0 12px', fontSize: 11.5 }}
-                  disabled={!docDirty || savingDoc}
-                  onClick={() => void handleSaveDoc()}
-                >
-                  <Save size={12.5} />
-                  <span>{savingDoc ? '保存中...' : docDirty ? '保存修改' : '已保存'}</span>
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    style={{ height: 28, padding: '0 10px', fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                    onClick={() => setDocEditMode((v) => !v)}
+                  >
+                    {docEditMode ? <Eye size={12.5} /> : <Pencil size={12.5} />}
+                    <span>{docEditMode ? '渲染预览' : '编辑源码'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="dark-cta"
+                    style={{ height: 28, padding: '0 12px', fontSize: 11.5 }}
+                    disabled={!docDirty || savingDoc}
+                    onClick={() => void handleSaveDoc()}
+                  >
+                    <Save size={12.5} />
+                    <span>{savingDoc ? '保存中...' : docDirty ? '保存修改' : '已保存'}</span>
+                  </button>
+                </div>
               </div>
-              <textarea
-                className="rvm-doc-textarea"
-                value={docDraft}
-                placeholder="在此直接编辑 Markdown 文档内容..."
-                onChange={(e) => {
-                  setDocDraft(e.target.value)
-                  setDocDirty(true)
-                }}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                    e.preventDefault()
-                    void handleSaveDoc()
-                  }
-                }}
-              />
+              {docEditMode ? (
+                <textarea
+                  className="rvm-doc-textarea"
+                  value={docDraft}
+                  placeholder="在此直接编辑 Markdown 文档内容..."
+                  onChange={(e) => {
+                    setDocDraft(e.target.value)
+                    setDocDirty(true)
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                      e.preventDefault()
+                      void handleSaveDoc()
+                    }
+                  }}
+                />
+              ) : (
+                <div
+                  className="fws-md-prose"
+                  style={{ height: '100%', overflowY: 'auto', border: 'none', borderRadius: 0 }}
+                  dangerouslySetInnerHTML={{
+                    __html: DOMPurify.sanitize(
+                      marked.parse(docDraft || '*（文档暂无内容）*', { async: false, breaks: true }) as string,
+                    ),
+                  }}
+                />
+              )}
             </div>
           ) : (
-            <div style={{ height: '100%', overflowY: 'auto', padding: '18px 18px 66px', whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: 13 }}>
-              {typeof node.content?.markdown === 'string' ? node.content.markdown : node.description || '（空文档）'}
-            </div>
+            <div
+              className="fws-md-prose"
+              style={{ height: '100%', overflowY: 'auto', padding: '18px 18px 66px', border: 'none', borderRadius: 0 }}
+              dangerouslySetInnerHTML={{
+                __html: DOMPurify.sanitize(
+                  marked.parse(
+                    typeof node.content?.markdown === 'string'
+                      ? node.content.markdown
+                      : node.description || '（空文档）',
+                    { async: false, breaks: true },
+                  ) as string,
+                ),
+              }}
+            />
           )
         ) : node.nodeType === 'SCENE_3D' ? (
           <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, padding: 24, textAlign: 'center' }}>
@@ -337,7 +373,9 @@ export default function MaterialPreviewModal() {
             </div>
             <div>
               <div style={{ fontSize: 15, fontWeight: 700 }}>{node.title}</div>
-              <div style={{ fontSize: 12.5, color: 'var(--ink-2)', marginTop: 4 }}>{node.content?.hint || '进入 3D 导演分镜台摆机位与姿态，并截图存回素材'}</div>
+              {node.content?.hint && (
+                <div style={{ fontSize: 12.5, color: 'var(--ink-2)', marginTop: 4 }}>{node.content.hint}</div>
+              )}
             </div>
             {projectId && (
               <button
@@ -360,9 +398,9 @@ export default function MaterialPreviewModal() {
             {take?.url ? <audio controls src={take.url} style={{ width: '76%', maxWidth: 420 }} /> : <span style={{ color: 'var(--ink-3)', fontSize: 12 }}>暂无音频文件</span>}
           </div>
         ) : kind === 'VIDEO' && take?.url ? (
-          <video src={take.url} controls playsInline />
+          <video key={take.id} src={take.url} controls playsInline />
         ) : take?.url ? (
-          <img src={take.url} alt={node.title} />
+          <img key={take.id} src={take.url} alt={node.title} />
         ) : (
           <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: 'var(--ink-3)', fontSize: 13 }}>
             暂无可预览画面
@@ -456,61 +494,47 @@ export default function MaterialPreviewModal() {
                 <rect x="19" y="9" width="2.8" height="7" rx="1.4" fill="#fff" transform="rotate(-14 20 12)" />
               </svg>
               <span className="rvm-agent-text">
-                <span className="rvm-agent-name">创作助手 · 引用处理</span>
-                <span className="rvm-agent-tip">@ 引用到对话，说需求交给助手</span>
+                <span className="rvm-agent-name">引用到对话</span>
               </span>
             </button>
 
             <div className="rvm-tools">
-              {toolGroups.map((g) => {
-                const isOpen = openModality === g.modality
-                return (
-                  <div key={g.modality} className={`rvm-box-card ${isOpen ? 'is-open' : ''}`}>
-                    <button
-                      type="button"
-                      className="rvm-box-head"
-                      onClick={() => setOpenModality(isOpen ? null : g.modality)}
-                    >
-                      <span className="rvm-box-ico" style={{ background: g.soft }}>
-                        <ModalityIcon kind={g.modality} size={15} />
-                      </span>
-                      <span className="rvm-box-name">{g.label}</span>
-                      <span className="rvm-box-cnt">{g.totalCount}</span>
-                      <ChevronDown size={12} style={{ color: 'var(--ink-3)', transform: isOpen ? 'rotate(180deg)' : 'none', transition: 'transform 200ms' }} />
-                    </button>
-                    {isOpen && (
-                      <div className="rvm-box-tools">
-                        {g.sections.map((sec, secIdx) => (
-                          <div key={sec.section} className={secIdx > 0 ? 'rvm-sec-group' : undefined}>
-                            <div className="rvm-sec-label">{sec.label}</div>
-                            {sec.items.map((t) => (
-                              <button
-                                type="button"
-                                key={t.id}
-                                className={`rvm-tool-item ${!t.backendReady ? 'is-planned' : ''}`}
-                                onClick={() => handleInvokeTool(t.id)}
-                                title={`默认模型：${t.defaultModel} · 输入：${t.slots.join(' + ')}${!t.backendReady ? '（待接入后端）' : ''}`}
-                              >
-                                <span className="sec-dot" style={{ background: MODALITY_COLOR[t.kind] }} />
-                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.label}</span>
-                                <span className={`rvm-tool-cost ${t.id === 'edit.timeline' ? 'is-local' : !t.backendReady ? 'is-planned' : t.tier === 'L0' ? 'is-local' : ''}`}>
-                                  {t.id === 'edit.timeline'
-                                    ? '剪辑'
-                                    : !t.backendReady
-                                      ? '待接入'
-                                      : t.tier === 'L0'
-                                        ? '本地'
-                                        : `⚡${t.cost}`}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        ))}
-                      </div>
-                    )}
+              {toolGroups.map((g) => (
+                <div key={g.modality} className="rvm-box-card is-open">
+                  <div className="rvm-box-head" style={{ cursor: 'default' }}>
+                    <span className="rvm-box-ico" style={{ background: g.soft }}>
+                      <ModalityIcon kind={g.modality} size={15} />
+                    </span>
+                    <span className="rvm-box-name">{g.label}</span>
+                    <span className="rvm-box-cnt">{g.totalCount}</span>
                   </div>
-                )
-              })}
+                  <div className="rvm-box-tools">
+                    {g.sections.flatMap((sec) => sec.items).map((t) => (
+                      <button
+                        type="button"
+                        key={t.id}
+                        className={`rvm-tool-item ${!t.backendReady ? 'is-planned' : ''}`}
+                        onClick={() => handleInvokeTool(t.id)}
+                        title={`默认模型：${t.defaultModel} · 输入：${t.slots.join(' + ')}${!t.backendReady ? '（待接入后端）' : ''}`}
+                      >
+                        <span className="sec-dot" style={{ background: MODALITY_COLOR[t.kind] }} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.label}</span>
+                        <span className={`rvm-tool-cost ${t.id === 'edit.timeline' ? 'is-local' : !t.backendReady ? 'is-planned' : t.tier === 'L0' ? 'is-local' : ''}`}>
+                          {t.id === 'edit.timeline'
+                            ? '剪辑台'
+                            : t.sourceHint
+                              ? t.sourceHint
+                              : !t.backendReady
+                                ? '待接入'
+                                : t.tier === 'L0'
+                                  ? '本地'
+                                  : `⚡${t.cost}`}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
 
             <div className="rvm-rail-foot">
@@ -572,7 +596,7 @@ export default function MaterialPreviewModal() {
               )}
 
               {compareOn && !compareNode && (
-                <div className="rvm-hint">对照模式已开启 · 点击底部浮层中的另一个素材开始对照</div>
+                <div className="rvm-hint">点击下方另一个素材开始对照</div>
               )}
 
               {/* 底部浮层：同容器 | 最近跨容器 + 对照开关 */}
@@ -581,7 +605,7 @@ export default function MaterialPreviewModal() {
                   {sameContainerSiblings.length ? (
                     sameContainerSiblings.map(renderThumb)
                   ) : (
-                    <span className="rvm-strip-empty">同容器暂无其他素材</span>
+                    <span className="rvm-strip-empty">无其他素材</span>
                   )}
                 </div>
                 <span className="rvm-strip-div" />
@@ -589,7 +613,7 @@ export default function MaterialPreviewModal() {
                   {recentCrossItems.length ? (
                     recentCrossItems.map(renderThumb)
                   ) : (
-                    <span className="rvm-strip-empty">暂无其他容器预览记录</span>
+                    <span className="rvm-strip-empty">无最近预览</span>
                   )}
                 </div>
                 <button

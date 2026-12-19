@@ -555,9 +555,9 @@
 /* 多选模式：节点上显示指针，提示点击即增删选择 */
 .ws-v4-root .workflow-layer.is-multiselect .wf-node { cursor: pointer; }
 
+/* 移除常驻 will-change: transform，避免 Chromium 将画布锁死在 1x 位图纹理导致放大后文字与卡片发糊 */
 .ws-v4-root .wf-canvas-world {
   position: absolute; inset: 0; transform-origin: 0 0; cursor: grab;
-  will-change: transform;
 }
 .ws-v4-root .wf-canvas-world.is-panning { cursor: grabbing; }
 .ws-v4-root .wf-canvas-world.is-gliding {
@@ -797,7 +797,7 @@
 /* 画布节点：无边框悬浮卡片（标题在节点外部上侧，八向手柄拖拽自由缩放；工具节点展开/收起保持恒定 328px 宽度） */
 /* 画布节点：无白色外框，图像区与参数区上下直角衔接（标题在节点外部上侧，八向手柄拖拽自由缩放） */
 .ws-v4-root .wf-node {
-  position: absolute; width: 256px;
+  position: absolute; width: 384px;
   background: transparent; border: none;
   border-radius: 16px;
   box-shadow: 0 1px 2px rgba(26, 26, 24, 0.05), 0 6px 18px rgba(26, 26, 24, 0.045);
@@ -805,7 +805,7 @@
   animation: wsNodeEnter 240ms var(--ease-out-expo) var(--enter-delay, 0ms) backwards;
   cursor: default;
 }
-.ws-v4-root .wf-node.is-tool { width: 420px; min-width: 360px; }
+.ws-v4-root .wf-node.is-tool { width: 630px; min-width: 360px; }
 .ws-v4-root .wf-node:hover {
   box-shadow: 0 2px 6px rgba(26, 26, 24, 0.07), 0 10px 28px rgba(26, 26, 24, 0.075);
 }
@@ -909,6 +909,7 @@
   opacity: 0; transition: opacity 160ms ease 260ms;
 }
 .ws-v4-root .wf-node:hover .wf-node-hint { opacity: 1; }
+.ws-v4-root .wf-node-hint.is-above { top: auto; bottom: calc(100% + 34px); }
 .ws-v4-root .wf-node.is-dragging .wf-node-hint,
 .ws-v4-root .wf-node.is-resizing .wf-node-hint { opacity: 0; transition-delay: 0ms; }
 
@@ -932,6 +933,8 @@
   opacity: 0; transition: opacity 140ms ease 200ms;
 }
 .ws-v4-root .wf-node-name.is-clickable:hover ~ .wf-name-tip { opacity: 1; }
+.ws-v4-root .wf-name-tip.is-below { bottom: auto; top: calc(100% + 6px); }
+.ws-v4-root .wf-name-tip.is-right { left: auto; right: 0; }
 .ws-v4-root .wf-node-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
 .ws-v4-root .node-cu { font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink-2); }
 
@@ -943,7 +946,7 @@
   overflow: hidden;
   display: flex; align-items: center; justify-content: center;
 }
-.ws-v4-root .krea-viewport.is-short { aspect-ratio: auto; height: 118px; }
+.ws-v4-root .krea-viewport.is-short { aspect-ratio: auto; height: 177px; }
 /* 工具卡片下方永远跟着接入参数摘要栏，收起态图像区的下沿要让位给它（不能收圆角） */
 .ws-v4-root .wf-node.is-tool > .krea-viewport { border-radius: 16px 16px 0 0; }
 .ws-v4-root .krea-viewport img,
@@ -1013,6 +1016,20 @@
   border-top: 1px solid var(--bd-subtle);
   animation: wsExpandIn 200ms var(--ease-out-expo);
 }
+/* 竖屏（9:16 / 3:4）图像与视频生成节点：提示词区独立置放于主卡片右侧、与底边齐平 */
+.ws-v4-root .wf-node.is-side-params > .krea-params {
+  position: absolute;
+  left: calc(100% + 10px);
+  bottom: 0;
+  width: 360px;
+  border-radius: 16px;
+  border: 1px solid var(--bd-subtle);
+  box-shadow: 0 14px 36px rgba(26, 26, 24, 0.11), 0 2px 8px rgba(26, 26, 24, 0.05);
+  z-index: 3;
+}
+.ws-v4-root .wf-node.is-side-params.is-selected > .krea-params {
+  border-color: rgba(26, 26, 24, 0.18);
+}
 /* 规范 / 3D / 文档类节点：正文区自身即卡片 */
 .ws-v4-root .wf-node-body {
   padding: 11px; background: var(--bg-surface); border-radius: 16px; box-sizing: border-box;
@@ -1039,8 +1056,10 @@
   background: var(--bg-surface);
   border-top: 1px solid var(--bd-subtle);
 }
-/* 收起态时它就是卡片最后一块，需要把下表圆角收回来 */
-.ws-v4-root .wf-node.is-tool:not(.is-expanded) > .krea-inputs { border-radius: 0 0 16px 16px; }
+/* 收起态、竖屏侧置提示词或处理节点展开态，接入参数块都是主卡片最后一块，保留底部圆角 */
+.ws-v4-root .wf-node.is-tool:not(.is-expanded) > .krea-inputs,
+.ws-v4-root .wf-node.is-tool.is-side-params > .krea-inputs,
+.ws-v4-root .wf-node.is-tool.is-process-expanded > .krea-inputs { border-radius: 0 0 16px 16px; }
 .ws-v4-root .krea-inputs-head {
   width: 100%; display: flex; align-items: center; gap: 6px;
   height: 36px; padding: 0 12px; border: none; background: transparent; cursor: pointer;
@@ -1225,7 +1244,16 @@
   color: var(--ink-3);
   pointer-events: none; user-select: none;
 }
-.ws-v4-root .tn-composer-editor .ic-token-label { font-size: 12px; }
+.ws-v4-root .tn-composer-editor .ic-token { max-width: 100%; }
+.ws-v4-root .tn-composer-editor .ic-token-label {
+  font-size: 12px;
+  max-width: 176px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  vertical-align: bottom;
+}
 .ws-v4-root .tn-pop {
   z-index: 320; background: var(--bg-surface); border: 1px solid var(--bd-default);
   border-radius: 14px; box-shadow: var(--sh-float); max-height: 268px; overflow-y: auto;
@@ -1473,6 +1501,36 @@
 .ws-v4-root .wf-run-fab.is-near:hover,
 .ws-v4-root .wf-node:hover .wf-run-fab:hover { background: var(--cta-bg); color: var(--cta-fg); border-color: var(--cta-bg); }
 .ws-v4-root .wf-run-fab:disabled { opacity: 0.5; cursor: default; }
+/* 处理节点展开态外置居中运行按钮：默认位于主卡片底部居中外侧，底边不足时自动翻至顶部居中外侧 */
+.ws-v4-root .wf-run-fab.is-proc-ext {
+  left: 50%;
+  height: 32px;
+  padding: 0 14px;
+  gap: 6px;
+  font-size: 12px;
+  background: var(--cta-bg, var(--ink-1));
+  color: var(--cta-fg, #fff);
+  border-color: var(--cta-bg, var(--ink-1));
+  box-shadow: 0 8px 24px rgba(26, 26, 24, 0.16), 0 2px 6px rgba(26, 26, 24, 0.08);
+  opacity: 1;
+  pointer-events: auto;
+  z-index: 8;
+}
+.ws-v4-root .wf-run-fab.is-proc-ext.is-proc-bottom {
+  top: calc(100% + 14px);
+  transform: translateX(-50%);
+}
+.ws-v4-root .wf-run-fab.is-proc-ext.is-proc-top {
+  top: auto;
+  bottom: calc(100% + 34px);
+  transform: translateX(-50%);
+}
+.ws-v4-root .wf-run-fab.is-proc-ext:hover:not(:disabled) {
+  opacity: 0.92;
+  transform: translateX(-50%) scale(1.02);
+}
+/* 处理节点展开态底部外置了常驻运行按钮，隐藏底边新手提示条避免重叠遮挡 */
+.ws-v4-root .wf-node.is-process-expanded .wf-node-hint { display: none !important; }
 
 .ws-v4-root .port-out {
   position: absolute; top: calc(50% - 6px); right: -6px; width: 12px; height: 12px; border-radius: 50%;
@@ -2576,6 +2634,2287 @@
   100% { opacity: 0; transform: scale(1.055); }
 }
 @keyframes wsPopIn { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+
+/* ============================================================================
+   处理节点三段式编辑工作室（参考视频：左侧竖向工具细栏 + 中间交互视口 + 右侧动态编辑栏）
+   ============================================================================ */
+
+/* 1. 左侧竖向工具选择细栏（与主卡片垂直居中对齐，留 20px 通道避让左侧端口与连线） */
+.ws-v4-root .krea-proc-rail {
+  position: absolute;
+  right: calc(100% + 20px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 46px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--bd-subtle);
+  box-shadow: 0 10px 28px rgba(26, 26, 24, 0.09), 0 2px 6px rgba(26, 26, 24, 0.04);
+  z-index: 6;
+  animation: wsCenterPopIn 180ms var(--ease-out-expo);
+}
+.ws-v4-root .krea-proc-rail-btn {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 160ms var(--ease-out-expo);
+}
+.ws-v4-root .krea-proc-rail-btn:hover {
+  background: var(--bg-well);
+  color: var(--ink-1);
+}
+.ws-v4-root .krea-proc-rail-btn.is-active {
+  background: var(--ink-1);
+  color: var(--bg-surface);
+  box-shadow: 0 2px 8px rgba(26, 26, 24, 0.16);
+}
+.ws-v4-root .krea-proc-rail-tip {
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(24, 24, 22, 0.94);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
+}
+.ws-v4-root .krea-proc-rail-tip.is-portal {
+  transform: translateY(-50%);
+  animation: wsRailTipIn 130ms var(--ease-out-expo);
+}
+.ws-v4-root .krea-proc-rail-tip.is-portal.is-right {
+  animation: wsRailTipInRight 130ms var(--ease-out-expo);
+}
+.ws-v4-root .krea-proc-rail-tip strong { font-size: 11.5px; font-weight: 600; line-height: 1.25; }
+.ws-v4-root .krea-proc-rail-tip span { font-size: 10px; color: rgba(255, 255, 255, 0.72); line-height: 1.25; }
+@keyframes wsRailTipIn {
+  from { opacity: 0; transform: translateY(-50%) translateX(4px); }
+  to { opacity: 1; transform: translateY(-50%) translateX(0); }
+}
+@keyframes wsRailTipInRight {
+  from { opacity: 0; transform: translateY(-50%) translateX(-4px); }
+  to { opacity: 1; transform: translateY(-50%) translateX(0); }
+}
+
+/* 2. 右侧动态属性编辑栏（与主卡片垂直居中对齐、留 12px 间距、独立 16px 圆角悬浮卡） */
+.ws-v4-root .krea-proc-panel {
+  position: absolute;
+  left: calc(100% + 12px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 260px;
+  border-radius: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--bd-subtle);
+  box-shadow: 0 14px 36px rgba(26, 26, 24, 0.11), 0 2px 8px rgba(26, 26, 24, 0.05);
+  display: flex;
+  flex-direction: column;
+  z-index: 6;
+  animation: wsCenterPopIn 180ms var(--ease-out-expo);
+}
+.ws-v4-root .krea-proc-panel.is-prompt-only { width: 260px; }
+.ws-v4-root .proc-draw-switcher-head {
+  padding: 8px 8px 0;
+}
+/* 顶部涂抹 / 框选 / 标点分段切换栏：沿用顶栏「对话 / 画布」.mode-switcher 同源滑块设计 */
+.ws-v4-root .proc-draw-switcher {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--bg-well);
+}
+.ws-v4-root .proc-draw-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow: var(--sh-xs);
+  opacity: 0;
+  transform: translateX(0%) scale(0.94);
+  transition: transform 280ms var(--spring-morph), opacity 160ms ease;
+  pointer-events: none;
+}
+.ws-v4-root .proc-draw-switcher.has-active .proc-draw-thumb {
+  opacity: 1;
+}
+.ws-v4-root .proc-draw-switcher.is-2col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ws-v4-root .proc-draw-switcher.is-2col .proc-draw-thumb {
+  width: calc((100% - 6px) / 2);
+}
+.ws-v4-root .proc-draw-tab {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+.ws-v4-root .proc-draw-tab:hover { color: var(--ink-1); }
+.ws-v4-root .proc-draw-tab.is-active { color: var(--ink-1); font-weight: 600; }
+
+.ws-v4-root .krea-proc-panel.is-prompt-only .krea-proc-panel-body {
+  padding: 10px 10px 8px;
+  gap: 0;
+  max-height: none;
+  overflow: visible;
+}
+.ws-v4-root .proc-edit-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* 局部编辑提示词区：默认高度更舒展，并随输入内容自然撑高（最高 320px 后滚动） */
+.ws-v4-root .proc-edit-composer .tn-composer-editor {
+  min-height: 112px;
+  max-height: 320px;
+  height: auto;
+  padding: 0 2px;
+}
+/* 底部栏与生成节点 .krea-prompt-foot 保持一致的极简无框风格，模型选择器占满整行宽度 */
+.ws-v4-root .proc-edit-foot {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  padding-top: 4px;
+}
+.ws-v4-root .proc-edit-foot .node-model-trigger {
+  flex: 1 1 100%;
+  width: 100%;
+  max-width: none;
+  justify-content: space-between;
+  height: 28px;
+  padding: 0 6px;
+}
+
+/* 主卡片底部居中外侧浮栏：非绘制态显示运行按钮，绘制态平滑切换为涂鸦选项条（不遮挡图像画面） */
+.ws-v4-root .krea-proc-bottom-dock {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 14px);
+  transform: translateX(-50%);
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+.ws-v4-root .krea-proc-ext-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 99px;
+  border: 1px solid var(--bd-default);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(26, 26, 24, 0.1), 0 1px 4px rgba(26, 26, 24, 0.06);
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 160ms var(--ease-out-expo), box-shadow 160ms ease;
+}
+.ws-v4-root .krea-proc-ext-run:hover:not(:disabled) {
+  background: var(--cta-bg, var(--ink-1));
+  color: var(--cta-fg, #fff);
+  border-color: var(--cta-bg, var(--ink-1));
+  transform: translateY(-1px);
+  box-shadow: 0 10px 26px rgba(26, 26, 24, 0.16);
+}
+.ws-v4-root .krea-proc-ext-run:disabled { opacity: 0.52; cursor: default; }
+.ws-v4-root .krea-proc-run-tri {
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 4.5px 0 4.5px 7.5px;
+  border-color: transparent transparent transparent currentColor;
+  flex-shrink: 0;
+}
+.ws-v4-root .krea-proc-run-cost {
+  font-size: 11px;
+  opacity: 0.78;
+}
+/* 空间标注彩色芯片（[区域1]/[框2]/[点3]）：无悬浮 × 按钮，直接键盘删除，悬停保持色点可见 */
+.ws-v4-root .ic-token.is-annot {
+  background: color-mix(in srgb, var(--annot-color, #3a82f6) 12%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--annot-color, #3a82f6) 36%, transparent);
+  color: var(--ink-1);
+}
+.ws-v4-root .ic-token.is-annot .ic-token-label { text-decoration: none; }
+.ws-v4-root .ic-token.is-annot:hover .ic-token-sigil-char { opacity: 1; }
+.ws-v4-root .ic-annot-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.ws-v4-root .krea-proc-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--bd-subtle);
+}
+.ws-v4-root .krea-proc-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ws-v4-root .krea-proc-panel-title strong {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+  letter-spacing: -0.01em;
+}
+.ws-v4-root .proc-tier-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 99px;
+  background: var(--bg-well);
+  color: var(--ink-3);
+}
+.ws-v4-root .proc-tier-tag.is-local {
+  background: #ecf8f6;
+  color: #167a6c;
+}
+.ws-v4-root .proc-close-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.ws-v4-root .proc-close-btn:hover { background: var(--bg-well); color: var(--ink-1); }
+
+.ws-v4-root .krea-proc-panel-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 440px;
+  overflow-y: auto;
+}
+.ws-v4-root .krea-proc-panel-foot {
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--bd-subtle);
+}
+.ws-v4-root .proc-run-btn {
+  width: 100%;
+  height: 36px;
+  border-radius: 10px;
+  border: none;
+  background: var(--cta-bg, var(--ink-1));
+  color: var(--cta-fg, #fff);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  cursor: pointer;
+  transition: opacity 150ms ease, transform 150ms var(--ease-out-expo);
+}
+.ws-v4-root .proc-run-btn:hover:not(:disabled) { opacity: 0.92; }
+.ws-v4-root .proc-run-btn:active:not(:disabled) { transform: scale(0.99); }
+.ws-v4-root .proc-run-btn:disabled { opacity: 0.52; cursor: default; }
+.ws-v4-root .proc-run-cost { font-size: 11px; opacity: 0.85; font-variant-numeric: tabular-nums; }
+
+/* 编辑栏内部通用控件 */
+.ws-v4-root .proc-sec-stack { display: flex; flex-direction: column; gap: 11px; }
+.ws-v4-root .proc-field { display: flex; flex-direction: column; gap: 6px; }
+.ws-v4-root .proc-field > label { font-size: 11px; font-weight: 600; color: var(--ink-2); }
+.ws-v4-root .proc-row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ws-v4-root .proc-kv { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ws-v4-root .proc-kv strong { font-size: 12px; font-weight: 600; color: var(--ink-1); }
+.ws-v4-root .proc-kv span { font-size: 10.5px; color: var(--ink-3); }
+.ws-v4-root .proc-muted-tag { font-size: 11px; color: var(--ink-3); }
+
+.ws-v4-root .proc-seg {
+  display: flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  gap: 2px;
+}
+.ws-v4-root .proc-seg > button {
+  flex: 1;
+  height: 26px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 0 6px;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.ws-v4-root .proc-seg.is-compact > button { flex: none; padding: 0 9px; }
+.ws-v4-root .proc-seg > button.is-active {
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(26, 26, 24, 0.08);
+}
+
+.ws-v4-root .proc-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--bd-subtle);
+  gap: 4px;
+}
+.ws-v4-root .proc-tabs > button {
+  height: 30px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ws-v4-root .proc-tabs > button.is-active {
+  color: var(--ink-1);
+  border-bottom-color: var(--ink-1);
+}
+
+.ws-v4-root .proc-chip-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.ws-v4-root .proc-chip-grid.is-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ws-v4-root .proc-chip-grid > button {
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.ws-v4-root .proc-chip-grid > button:hover { border-color: var(--bd-default); color: var(--ink-1); }
+.ws-v4-root .proc-chip-grid > button.is-active {
+  background: var(--ink-1);
+  color: var(--bg-surface);
+  border-color: var(--ink-1);
+  font-weight: 600;
+}
+
+.ws-v4-root .proc-spatial-btn {
+  width: 100%;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px dashed var(--bd-default);
+  background: var(--bg-well);
+  color: var(--ink-1);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.ws-v4-root .proc-spatial-btn:hover { background: var(--bg-well-hover); border-color: var(--ink-1); }
+
+.ws-v4-root .proc-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+  color: var(--ink-1);
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  resize: none;
+  font-family: inherit;
+}
+.ws-v4-root .proc-textarea:focus { border-color: var(--ink-1); background: var(--bg-surface); outline: none; }
+
+.ws-v4-root .proc-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ws-v4-root .proc-select-wrap { display: flex; flex-direction: column; gap: 4px; }
+.ws-v4-root .proc-select-wrap > span { font-size: 10.5px; color: var(--ink-3); font-weight: 600; }
+.ws-v4-root .proc-select-wrap > select {
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+  color: var(--ink-1);
+  padding: 0 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ws-v4-root .proc-switch-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  cursor: pointer;
+}
+.ws-v4-root .proc-switch-card input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ink-1);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.ws-v4-root .proc-slider-row { display: flex; flex-direction: column; gap: 4px; }
+.ws-v4-root .proc-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.ws-v4-root .proc-slider-head strong { color: var(--ink-1); font-weight: 600; }
+.ws-v4-root .proc-slider-row input[type='range'] { width: 100%; accent-color: var(--ink-1); cursor: pointer; }
+
+.ws-v4-root .proc-accordion {
+  border-top: 1px solid var(--bd-subtle);
+  padding-top: 8px;
+}
+.ws-v4-root .proc-acc-head {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.ws-v4-root .proc-acc-body {
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 裁切工具条（视频画幅重构备用） */
+.ws-v4-root .proc-icon-bar { display: flex; align-items: center; gap: 6px; }
+.ws-v4-root .proc-icon-bar > button {
+  height: 30px;
+  min-width: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 11px;
+}
+.ws-v4-root .proc-icon-bar > button.is-active { background: var(--ink-1); color: var(--bg-surface); border-color: var(--ink-1); }
+.ws-v4-root .proc-icon-bar .proc-reset-btn { margin-left: auto; font-weight: 600; }
+
+/* 重打光九宫格预设与光源滑块 */
+.ws-v4-root .proc-relight-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.ws-v4-root .proc-relight-tile {
+  height: 54px;
+  border-radius: 10px;
+  border: 1.5px solid transparent;
+  padding: 6px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+  transition: transform 140ms ease, border-color 140ms ease;
+}
+.ws-v4-root .proc-relight-tile span {
+  font-size: 10px;
+  font-weight: 600;
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
+.ws-v4-root .proc-relight-tile:hover { transform: translateY(-1px); }
+.ws-v4-root .proc-relight-tile.is-active {
+  border-color: var(--ink-1);
+  box-shadow: 0 0 0 1.5px var(--bg-surface), 0 0 0 3px var(--ink-1);
+}
+.ws-v4-root .proc-light-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.ws-v4-root .proc-light-item input[type='color'] {
+  width: 20px;
+  height: 20px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+.ws-v4-root .proc-light-item input[type='range'] { flex: 1; accent-color: var(--ink-1); }
+
+/* 双向同步参考素材槽 */
+.ws-v4-root .proc-ref-slot { display: flex; flex-direction: column; gap: 6px; }
+.ws-v4-root .proc-ref-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.ws-v4-root .proc-ref-clear {
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ws-v4-root .proc-ref-clear:hover { color: var(--c-red); }
+.ws-v4-root .proc-ref-bound {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+}
+.ws-v4-root .proc-ref-thumb { width: 36px; height: 36px; border-radius: 7px; object-fit: cover; flex-shrink: 0; }
+.ws-v4-root .proc-ref-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+.ws-v4-root .proc-ref-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ws-v4-root .proc-ref-meta strong { font-size: 11.5px; color: var(--ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-v4-root .proc-ref-meta span { font-size: 10px; color: var(--ink-3); }
+.ws-v4-root .proc-ref-empty-box {
+  padding: 14px 10px;
+  border-radius: 12px;
+  border: 1px dashed var(--bd-default);
+  background: var(--bg-well);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+  color: var(--ink-2);
+}
+.ws-v4-root .proc-ref-empty-box strong { font-size: 11.5px; color: var(--ink-1); }
+.ws-v4-root .proc-ref-empty-box span { font-size: 10px; color: var(--ink-3); }
+.ws-v4-root .proc-ref-actions { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.ws-v4-root .proc-mini-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.ws-v4-root .proc-mini-btn:hover { border-color: var(--ink-1); }
+.ws-v4-root .proc-ref-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-surface);
+  max-height: 150px;
+  overflow-y: auto;
+}
+.ws-v4-root .proc-ref-picker-empty { font-size: 10.5px; color: var(--ink-3); padding: 6px; text-align: center; }
+.ws-v4-root .proc-ref-pick-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-1);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+}
+.ws-v4-root .proc-ref-pick-item:hover { background: var(--bg-well); }
+.ws-v4-root .proc-ref-pick-item img,
+.ws-v4-root .proc-ref-pick-ph {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: cover;
+  background: var(--bg-well);
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ws-v4-root .proc-ref-pick-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ws-v4-root .proc-model-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--bd-subtle);
+}
+.ws-v4-root .proc-model-label { font-size: 11px; font-weight: 600; color: var(--ink-3); white-space: nowrap; }
+
+/* 3. 主视口叠加预览层（视频裁切安全框 / 重打光可拖拽光源球） */
+.ws-v4-root .krea-proc-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ws-v4-root .krea-proc-overlay.is-crop {
+  background: rgba(16, 16, 18, 0.36);
+}
+.ws-v4-root .krea-proc-crop-box {
+  position: relative;
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.22);
+  border-radius: 3px;
+}
+.ws-v4-root .crop-grid-v,
+.ws-v4-root .crop-grid-h { position: absolute; background: rgba(255, 255, 255, 0.32); }
+.ws-v4-root .crop-grid-v { top: 0; bottom: 0; width: 1px; }
+.ws-v4-root .crop-grid-v.l1 { left: 33.33%; }
+.ws-v4-root .crop-grid-v.l2 { left: 66.66%; }
+.ws-v4-root .crop-grid-h { left: 0; right: 0; height: 1px; }
+.ws-v4-root .crop-grid-h.l1 { top: 33.33%; }
+.ws-v4-root .crop-grid-h.l2 { top: 66.66%; }
+.ws-v4-root .crop-corner { position: absolute; width: 10px; height: 10px; border-color: #fff; border-style: solid; }
+.ws-v4-root .crop-corner.tl { top: -2px; left: -2px; border-width: 2.5px 0 0 2.5px; }
+.ws-v4-root .crop-corner.tr { top: -2px; right: -2px; border-width: 2.5px 2.5px 0 0; }
+.ws-v4-root .crop-corner.bl { bottom: -2px; left: -2px; border-width: 0 0 2.5px 2.5px; }
+.ws-v4-root .crop-corner.br { bottom: -2px; right: -2px; border-width: 0 2.5px 2.5px 0; }
+.ws-v4-root .crop-badge {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: rgba(16, 16, 18, 0.72);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+}
+.ws-v4-root .krea-proc-overlay.is-relight {
+  pointer-events: auto;
+  background-color: rgba(14, 15, 22, 0.44);
+}
+.ws-v4-root .krea-relight-orb {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  transform: translate(-50%, -50%);
+  cursor: grab;
+  transition: transform 120ms ease;
+}
+.ws-v4-root .krea-relight-orb:hover,
+.ws-v4-root .krea-relight-orb.is-dragging {
+  transform: translate(-50%, -50%) scale(1.22);
+  cursor: grabbing;
+}
+.ws-v4-root .krea-proc-vp-pill {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--ink-1);
+  font-size: 10px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(26, 26, 24, 0.08);
+}
+.ws-v4-root .krea-proc-vp-pill.is-dark {
+  background: rgba(18, 18, 20, 0.76);
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.ws-v4-root .vp-bottom-tag.is-source {
+  background: rgba(24, 24, 22, 0.72);
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+/* 主视口原位空间标注层（涂抹 / 框选 / 标点 + 反选蒙版 + 悬浮左上角删除） */
+.ws-v4-root .krea-proc-overlay.is-annot { pointer-events: none; }
+.ws-v4-root .krea-proc-overlay.is-annot.is-drawing { pointer-events: auto; cursor: crosshair; }
+.ws-v4-root .krea-annot-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.ws-v4-root .krea-annot-item {
+  position: absolute;
+  pointer-events: auto;
+  z-index: 2;
+}
+.ws-v4-root .krea-proc-overlay.is-annot.is-drawing .krea-annot-item { cursor: crosshair; }
+.ws-v4-root .krea-proc-overlay.is-annot.is-drafting .krea-annot-item { pointer-events: none; }
+.ws-v4-root .krea-annot-item.is-brush {
+  border-radius: 6px;
+  transition: outline-color 140ms ease;
+}
+.ws-v4-root .krea-annot-item.is-brush:hover {
+  outline: 1px dashed color-mix(in srgb, var(--annot-color, #3a82f6) 55%, transparent);
+}
+.ws-v4-root .krea-annot-item.is-point {
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+}
+.ws-v4-root .krea-annot-badge,
+.ws-v4-root .krea-annot-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+  transition: transform 150ms var(--ease-out-expo), box-shadow 150ms ease;
+}
+.ws-v4-root .krea-annot-badge.is-box-corner {
+  left: 100%;
+  top: 0;
+}
+.ws-v4-root .krea-annot-item.is-point .krea-annot-pin {
+  position: relative;
+  left: auto;
+  top: auto;
+  transform: none;
+  width: 20px;
+  height: 20px;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.45), 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+.ws-v4-root .krea-annot-item.is-highlighted .krea-annot-badge {
+  transform: translate(-50%, -50%) scale(1.24);
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.85), 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.ws-v4-root .krea-annot-item.is-point.is-highlighted .krea-annot-pin {
+  transform: scale(1.22);
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.85), 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+/* 图像内标注悬浮删除按钮（锚定在标注左上角） */
+.ws-v4-root .krea-annot-del {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%) scale(0.8);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid #fff;
+  background: rgba(24, 24, 24, 0.9);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  z-index: 6;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  transition: opacity 130ms ease, transform 150ms var(--ease-out-expo), background-color 120ms ease;
+}
+.ws-v4-root .krea-annot-item.is-point .krea-annot-del {
+  left: 1px;
+  top: 1px;
+  width: 16px;
+  height: 16px;
+  transform: scale(0.8);
+}
+.ws-v4-root .krea-annot-item:hover .krea-annot-del,
+.ws-v4-root .krea-annot-del:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, -50%) scale(1);
+}
+.ws-v4-root .krea-annot-item.is-point:hover .krea-annot-del,
+.ws-v4-root .krea-annot-item.is-point .krea-annot-del:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: scale(1);
+}
+.ws-v4-root .krea-annot-del:hover {
+  background: var(--c-red, #e5484d);
+}
+/* 反选状态提示胶囊 */
+.ws-v4-root .krea-invert-pill {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 4px 0 8px;
+  border-radius: 99px;
+  background: rgba(24, 24, 24, 0.78);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.ws-v4-root .krea-invert-pill-x {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.ws-v4-root .krea-invert-pill-x:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+.ws-v4-root .krea-draw-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 99px;
+  white-space: nowrap;
+  background: var(--bg-surface);
+  border: 1px solid var(--bd-default);
+  box-shadow: 0 8px 24px rgba(26, 26, 24, 0.12), 0 2px 6px rgba(26, 26, 24, 0.06);
+  color: var(--ink-1);
+  pointer-events: auto;
+  animation: wsPopIn 140ms var(--ease-out-expo);
+}
+.ws-v4-root .krea-draw-mode-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-1);
+  padding-right: 2px;
+  flex-shrink: 0;
+}
+.ws-v4-root .krea-draw-sizes { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.ws-v4-root .krea-draw-sz-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ws-v4-root .krea-draw-sz-btn > span { border-radius: 50%; background: var(--ink-3); display: block; }
+.ws-v4-root .krea-draw-sz-btn.is-active { background: var(--bg-well); }
+.ws-v4-root .krea-draw-sz-btn.is-active > span { background: var(--ink-1); }
+.ws-v4-root .krea-draw-sep { width: 1px; height: 14px; background: var(--bd-subtle); margin: 0 2px; flex-shrink: 0; }
+.ws-v4-root .krea-draw-act {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 99px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.ws-v4-root .krea-draw-act:hover:not(:disabled) { background: var(--bg-well); color: var(--ink-1); }
+.ws-v4-root .krea-draw-act.is-active {
+  background: var(--c-blue-soft, #eef4ff);
+  color: var(--c-blue, #3a82f6);
+  font-weight: 600;
+}
+.ws-v4-root .krea-draw-act.is-active:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c-blue, #3a82f6) 16%, var(--bg-surface));
+  color: var(--c-blue, #3a82f6);
+}
+.ws-v4-root .krea-draw-act:disabled { opacity: 0.38; cursor: default; }
+.ws-v4-root .krea-draw-done {
+  height: 24px;
+  padding: 0 11px;
+  border-radius: 99px;
+  border: none;
+  background: var(--cta-bg, var(--ink-1));
+  color: var(--cta-fg, #fff);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+.ws-v4-root .krea-draw-done:hover { opacity: 0.92; }
+
+/* ==================== 智能扩图：视口微缩舞台 + 260px 比例/自定义宽高顶栏 ==================== */
+/* 保持节点卡片原有比例与尺寸不变，仅在视口内按原图比例自适应微缩呈现 */
+.ws-v4-root .krea-viewport.is-outpaint-stage {
+  background: #f2f1ed;
+}
+.ws-v4-root .krea-outpaint-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  background: radial-gradient(circle at 50% 45%, #f7f6f3 0%, #efeee9 100%);
+}
+.ws-v4-root .krea-outpaint-checker,
+.ws-v4-root .krea-outpaint-src,
+.ws-v4-root .krea-outpaint-frame {
+  position: absolute;
+  box-sizing: border-box;
+  transition:
+    left 210ms var(--ease-out-expo),
+    top 210ms var(--ease-out-expo),
+    width 210ms var(--ease-out-expo),
+    height 210ms var(--ease-out-expo);
+}
+.ws-v4-root .krea-outpaint-stage.is-dragging .krea-outpaint-checker,
+.ws-v4-root .krea-outpaint-stage.is-dragging .krea-outpaint-src,
+.ws-v4-root .krea-outpaint-stage.is-dragging .krea-outpaint-frame {
+  transition: none;
+}
+/* 扩展区域透明棋盘格（位于源图下方，仅在框体超出原图处自然显露） */
+.ws-v4-root .krea-outpaint-checker {
+  z-index: 1;
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #e1e0db 25%, transparent 25%),
+    linear-gradient(-45deg, #e1e0db 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e1e0db 75%),
+    linear-gradient(-45deg, transparent 75%, #e1e0db 75%);
+  background-size: 10px 10px;
+  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+}
+/* 源图本体：完整展示不裁切，轻微立体投影 */
+.ws-v4-root .krea-outpaint-src {
+  z-index: 2;
+  background: #ffffff;
+  box-shadow: 0 6px 22px rgba(26, 26, 24, 0.1), 0 1px 4px rgba(26, 26, 24, 0.06);
+  pointer-events: none;
+}
+.ws-v4-root .krea-outpaint-src img {
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  display: block;
+}
+.ws-v4-root .krea-outpaint-src.is-placeholder {
+  border: 1px solid rgba(26, 26, 24, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ws-v4-root .krea-outpaint-src-ph {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 500;
+}
+/* 裁切区柔和退晕遮罩 */
+.ws-v4-root .krea-outpaint-dim-svg {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+/* 平移磁吸对齐参考线 */
+.ws-v4-root .krea-outpaint-guide {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+}
+.ws-v4-root .krea-outpaint-guide.is-v {
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed rgba(58, 130, 246, 0.78);
+}
+.ws-v4-root .krea-outpaint-guide.is-h {
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1px dashed rgba(58, 130, 246, 0.78);
+}
+/* 可平移 + 固定比例缩放取景框（对齐图 2 细框 + 三分线 + 8 手柄） */
+.ws-v4-root .krea-outpaint-frame {
+  z-index: 5;
+  border: 1px solid rgba(26, 26, 24, 0.38);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.78),
+    0 0 0 1px rgba(255, 255, 255, 0.45);
+  cursor: grab;
+}
+.ws-v4-root .krea-outpaint-stage.is-dragging .krea-outpaint-frame {
+  cursor: grabbing;
+  border-color: rgba(58, 130, 246, 0.72);
+}
+.ws-v4-root .krea-outpaint-frame.is-no-expand {
+  border-color: rgba(234, 88, 12, 0.75);
+}
+.ws-v4-root .outpaint-grid-v,
+.ws-v4-root .outpaint-grid-h {
+  position: absolute;
+  pointer-events: none;
+  background: rgba(255, 255, 255, 0.76);
+  box-shadow: 0 0 1px rgba(26, 26, 24, 0.16);
+}
+.ws-v4-root .outpaint-grid-v { top: 0; bottom: 0; width: 1px; }
+.ws-v4-root .outpaint-grid-v.l1 { left: 33.333%; }
+.ws-v4-root .outpaint-grid-v.l2 { left: 66.666%; }
+.ws-v4-root .outpaint-grid-h { left: 0; right: 0; height: 1px; }
+.ws-v4-root .outpaint-grid-h.l1 { top: 33.333%; }
+.ws-v4-root .outpaint-grid-h.l2 { top: 66.666%; }
+
+/* 8 向白色手柄：4 圆角小方块 + 4 白色边胶囊 */
+.ws-v4-root .krea-outpaint-handle {
+  position: absolute;
+  z-index: 6;
+  background: #ffffff;
+  border: 1px solid rgba(26, 26, 24, 0.24);
+  box-shadow: 0 1px 4px rgba(26, 26, 24, 0.22);
+  transform: translate(-50%, -50%);
+  transition: transform 120ms var(--ease-out-expo), border-color 120ms ease, background-color 120ms ease;
+}
+.ws-v4-root .krea-outpaint-handle::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+.ws-v4-root .krea-outpaint-handle:hover {
+  border-color: var(--ink-1);
+  transform: translate(-50%, -50%) scale(1.16);
+}
+.ws-v4-root .krea-outpaint-handle.is-corner {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+.ws-v4-root .krea-outpaint-handle.is-nw { left: 0; top: 0; cursor: nwse-resize; }
+.ws-v4-root .krea-outpaint-handle.is-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.ws-v4-root .krea-outpaint-handle.is-se { left: 100%; top: 100%; cursor: nwse-resize; }
+.ws-v4-root .krea-outpaint-handle.is-sw { left: 0; top: 100%; cursor: nesw-resize; }
+
+.ws-v4-root .krea-outpaint-handle.is-n,
+.ws-v4-root .krea-outpaint-handle.is-s {
+  width: 16px;
+  height: 5px;
+  border-radius: 99px;
+  left: 50%;
+  cursor: ns-resize;
+}
+.ws-v4-root .krea-outpaint-handle.is-n { top: 0; }
+.ws-v4-root .krea-outpaint-handle.is-s { top: 100%; }
+
+.ws-v4-root .krea-outpaint-handle.is-e,
+.ws-v4-root .krea-outpaint-handle.is-w {
+  width: 5px;
+  height: 16px;
+  border-radius: 99px;
+  top: 50%;
+  cursor: ew-resize;
+}
+.ws-v4-root .krea-outpaint-handle.is-e { left: 100%; }
+.ws-v4-root .krea-outpaint-handle.is-w { left: 0; }
+
+/* 舞台顶部状态提示胶囊 */
+.ws-v4-root .krea-outpaint-warn-pill,
+.ws-v4-root .krea-outpaint-live-pill {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 7;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 2px 8px rgba(26, 26, 24, 0.14);
+}
+.ws-v4-root .krea-outpaint-warn-pill {
+  background: rgba(234, 88, 12, 0.88);
+  color: #ffffff;
+}
+.ws-v4-root .krea-outpaint-live-pill {
+  background: rgba(24, 24, 24, 0.78);
+  color: #ffffff;
+}
+
+/* 260px 右侧操作栏顶栏：左侧比例示意按钮 + 右侧 [W 2848] ⇄ [H 1600] 胶囊 */
+.ws-v4-root .proc-outpaint-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 8px 0;
+}
+.ws-v4-root .proc-ratio-btn {
+  width: 32px;
+  height: 28px;
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+  color: var(--ink-1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+.ws-v4-root .proc-ratio-btn:hover {
+  background: var(--bg-well-hover);
+  border-color: var(--bd-default);
+}
+.ws-v4-root .proc-ratio-btn.is-open {
+  background: var(--bg-surface);
+  border-color: var(--ink-1);
+  box-shadow: var(--sh-xs);
+}
+.ws-v4-root .outpaint-ratio-glyph {
+  display: block;
+  border: 1.5px solid var(--ink-2);
+  border-radius: 3px;
+  box-sizing: border-box;
+  transition: width 160ms var(--ease-out-expo), height 160ms var(--ease-out-expo), border-color 140ms ease;
+}
+.ws-v4-root .proc-ratio-btn:hover .outpaint-ratio-glyph,
+.ws-v4-root .proc-ratio-btn.is-open .outpaint-ratio-glyph,
+.ws-v4-root .proc-ratio-card.is-on .outpaint-ratio-glyph {
+  border-color: var(--ink-1);
+}
+.ws-v4-root .proc-dim-group {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.ws-v4-root .proc-dim-pill {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px 0 8px;
+  border-radius: 99px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: text;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.ws-v4-root .proc-dim-pill:hover {
+  background: var(--bg-well-hover);
+  border-color: var(--bd-default);
+}
+.ws-v4-root .proc-dim-pill:focus-within {
+  background: var(--bg-surface);
+  border-color: var(--ink-1);
+}
+.ws-v4-root .proc-dim-pill > span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  line-height: 1;
+}
+.ws-v4-root .proc-dim-pill > input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-1);
+  font-family: inherit;
+}
+.ws-v4-root .proc-dim-swap {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease, transform 150ms var(--ease-out-expo);
+}
+.ws-v4-root .proc-dim-swap:hover {
+  background: var(--bg-well);
+  color: var(--ink-1);
+}
+.ws-v4-root .proc-dim-swap:active {
+  transform: scale(0.92);
+}
+
+/* 比例选择二级浮层（Portal，视口边缘自适应） */
+.ws-v4-root .proc-ratio-pop {
+  width: 228px;
+  box-sizing: border-box;
+  padding: 10px;
+  border-radius: 15px;
+  background: var(--bg-surface);
+  border: 1px solid var(--bd-subtle);
+  box-shadow: 0 18px 44px rgba(26, 26, 24, 0.14), 0 2px 8px rgba(26, 26, 24, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: wsPopIn 140ms var(--ease-out-expo);
+}
+.ws-v4-root .proc-ratio-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-1);
+}
+.ws-v4-root .proc-ratio-pop-cur {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+.ws-v4-root .proc-ratio-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.ws-v4-root .proc-ratio-card {
+  height: 52px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.ws-v4-root .proc-ratio-card:hover {
+  border-color: var(--bd-strong);
+  background: var(--bg-well);
+  color: var(--ink-1);
+}
+.ws-v4-root .proc-ratio-card.is-on {
+  border-color: var(--ink-1);
+  border-width: 1.5px;
+  background: var(--bg-well);
+  color: var(--ink-1);
+}
+.ws-v4-root .proc-ratio-card > span:last-child {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* 底部外置栏并排容器（运行按钮 + 智能扩图状态/重置胶囊） */
+.ws-v4-root .krea-proc-dock-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-v4-root .krea-proc-outpaint-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  border-radius: 99px;
+  border: 1px solid var(--bd-default);
+  background: var(--bg-surface);
+  box-shadow: 0 6px 20px rgba(26, 26, 24, 0.08), 0 1px 4px rgba(26, 26, 24, 0.05);
+  white-space: nowrap;
+}
+.ws-v4-root .krea-proc-outpaint-stat {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.ws-v4-root .krea-proc-outpaint-stat.is-warn {
+  color: #ea580c;
+}
+.ws-v4-root .krea-proc-outpaint-reset {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 99px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+.ws-v4-root .krea-proc-outpaint-reset:hover:not(:disabled) {
+  background: var(--bg-well);
+  color: var(--ink-1);
+}
+.ws-v4-root .krea-proc-outpaint-reset:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+/* ==================== 图像超分（260px 统一面板 + 平铺填充条滑块） ==================== */
+.ws-v4-root .proc-upscale-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 2px 2px 4px;
+}
+.ws-v4-root .proc-upscale-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 0.85fr);
+  gap: 8px;
+  align-items: end;
+}
+.ws-v4-root .proc-upscale-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ws-v4-root .proc-upscale-field-lbl {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  line-height: 1.2;
+}
+.ws-v4-root .proc-upscale-model .node-model-trigger {
+  height: 30px;
+  padding: 0 7px;
+  border-radius: 9px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+  gap: 6px;
+}
+.ws-v4-root .proc-upscale-model .node-model-trigger:hover {
+  background: var(--bg-well-hover);
+  border-color: var(--bd-default);
+}
+.ws-v4-root .proc-upscale-model .node-model-trigger.is-open {
+  background: var(--bg-surface);
+  border-color: var(--ink-1);
+}
+.ws-v4-root .proc-upscale-model .nmt-left {
+  gap: 6px;
+}
+.ws-v4-root .proc-upscale-model .nmt-left > svg,
+.ws-v4-root .proc-upscale-model .nmt-left > span:first-child {
+  flex-shrink: 0;
+  transform: scale(0.85);
+}
+.ws-v4-root .proc-upscale-model .nmt-name {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.ws-v4-root .proc-upscale-model .nmt-meta,
+.ws-v4-root .proc-upscale-model .mp-plan-pill {
+  display: none;
+}
+.ws-v4-root .proc-upscale-select-btn {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+  color: var(--ink-1);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.ws-v4-root .proc-upscale-select-btn:hover {
+  background: var(--bg-well-hover);
+  border-color: var(--bd-default);
+}
+.ws-v4-root .proc-upscale-select-btn.is-open {
+  background: var(--bg-surface);
+  border-color: var(--ink-1);
+}
+.ws-v4-root .proc-upscale-select-caret {
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: transform 160ms var(--ease-out-expo);
+}
+.ws-v4-root .proc-upscale-select-btn.is-open .proc-upscale-select-caret {
+  transform: rotate(180deg);
+}
+
+/* 平铺式圆角填充条滑块（参考截图 UI：浅灰槽 + 柔和深灰填充 + 右端白色竖条 + 左右文字） */
+.ws-v4-root .proc-fill-slider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ws-v4-root .proc-fill-slider {
+  position: relative;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 11px;
+  background: #f5f5f3;
+  border: 1px solid rgba(26, 26, 24, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+  cursor: ew-resize;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.ws-v4-root .proc-fill-slider:hover {
+  border-color: rgba(26, 26, 24, 0.11);
+}
+.ws-v4-root .proc-fill-slider:focus-visible,
+.ws-v4-root .proc-fill-slider.is-dragging {
+  border-color: rgba(26, 26, 24, 0.24);
+}
+.ws-v4-root .proc-fill-slider-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 10px;
+  background: #e7e6e2;
+  pointer-events: none;
+  transition: background-color 120ms ease;
+}
+.ws-v4-root .proc-fill-slider:hover .proc-fill-slider-bar,
+.ws-v4-root .proc-fill-slider.is-dragging .proc-fill-slider-bar {
+  background: #dfded9;
+}
+.ws-v4-root .proc-fill-slider-knob {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 15px;
+  border-radius: 99px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(26, 26, 24, 0.14);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+.ws-v4-root .proc-fill-slider-bar.is-tiny .proc-fill-slider-knob {
+  opacity: 0;
+}
+.ws-v4-root .proc-fill-slider.is-dragging .proc-fill-slider-knob {
+  transform: translateY(-50%) scaleY(1.12);
+}
+.ws-v4-root .proc-fill-slider-label,
+.ws-v4-root .proc-fill-slider-val {
+  position: relative;
+  z-index: 1;
+  font-size: 12px;
+  line-height: 1;
+  pointer-events: none;
+}
+.ws-v4-root .proc-fill-slider-label {
+  font-weight: 500;
+  color: var(--ink-1);
+}
+.ws-v4-root .proc-fill-slider-val {
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+/* ==================== 画面裁切（260px 统一面板 + 可拖拽交互舞台） ==================== */
+.ws-v4-root .krea-viewport.is-crop-stage {
+  background: #ecebe6;
+}
+.ws-v4-root .krea-crop-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  background: radial-gradient(circle at 50% 45%, #f5f4f0 0%, #eae9e3 100%);
+}
+.ws-v4-root .krea-crop-src {
+  position: absolute;
+  z-index: 1;
+  overflow: hidden;
+  background: #ffffff;
+  box-shadow: 0 6px 20px rgba(26, 26, 24, 0.1), 0 1px 4px rgba(26, 26, 24, 0.06);
+  pointer-events: none;
+}
+.ws-v4-root .krea-crop-src > img,
+.ws-v4-root .krea-crop-src > video {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  object-fit: fill;
+  display: block;
+  transition: transform 200ms var(--ease-out-expo);
+}
+.ws-v4-root .krea-crop-play-btn {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 6;
+  width: 26px;
+  height: 26px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(24, 24, 22, 0.68);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: background-color 140ms ease, transform 120ms ease;
+}
+.ws-v4-root .krea-crop-play-btn:hover {
+  background: rgba(24, 24, 22, 0.88);
+  transform: scale(1.06);
+}
+.ws-v4-root .krea-crop-track-badge {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 99px;
+  background: rgba(24, 24, 22, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #f7f6f2;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
+
+/* 极简圆角药丸开关行（与 ProcFillSlider 同源材质） */
+.ws-v4-root .proc-toggle-row {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 11px;
+  border-radius: 11px;
+  border: 1px solid rgba(26, 26, 24, 0.05);
+  background: #f5f5f3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.ws-v4-root .proc-toggle-row:hover {
+  border-color: rgba(26, 26, 24, 0.12);
+  background: #efeee9;
+}
+.ws-v4-root .proc-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ws-v4-root .proc-toggle-copy strong {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-1);
+  line-height: 1.25;
+}
+.ws-v4-root .proc-toggle-copy span {
+  font-size: 10px;
+  color: var(--ink-3);
+  line-height: 1.25;
+}
+.ws-v4-root .proc-toggle-track {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border-radius: 99px;
+  background: #d8d7d2;
+  flex-shrink: 0;
+  transition: background-color 180ms ease;
+}
+.ws-v4-root .proc-toggle-row.is-on .proc-toggle-track {
+  background: var(--ink-1);
+}
+.ws-v4-root .proc-toggle-knob {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 99px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(26, 26, 24, 0.2);
+  transition: transform 200ms var(--ease-out-expo);
+}
+.ws-v4-root .proc-toggle-row.is-on .proc-toggle-knob {
+  transform: translateX(14px);
+}
+.ws-v4-root .krea-crop-src.is-placeholder {
+  border: 1px solid rgba(26, 26, 24, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ws-v4-root .krea-crop-dim-svg {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.ws-v4-root .krea-crop-frame {
+  position: absolute;
+  z-index: 4;
+  box-sizing: border-box;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 0 0 1px rgba(26, 26, 24, 0.32), inset 0 0 0 1px rgba(26, 26, 24, 0.12);
+  cursor: grab;
+}
+.ws-v4-root .krea-crop-stage.is-dragging .krea-crop-frame {
+  cursor: grabbing;
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1.5px rgba(58, 130, 246, 0.78);
+}
+
+/* 画面裁切 260px 右侧操作栏：可视化比例卡片网格 + 舒展 2×2 旋转翻转按钮 */
+.ws-v4-root .proc-crop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ws-v4-root .proc-crop-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 1px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.ws-v4-root .proc-crop-sec-val {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+.ws-v4-root .proc-crop-ratio-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.ws-v4-root .proc-crop-ratio-card {
+  height: 50px;
+}
+.ws-v4-root .crop-free-glyph {
+  width: 18px;
+  height: 14px;
+  border: 1.5px dashed var(--ink-2);
+  border-radius: 3px;
+  box-sizing: border-box;
+}
+.ws-v4-root .proc-ratio-card.is-on .crop-free-glyph {
+  border-color: var(--ink-1);
+}
+.ws-v4-root .proc-crop-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.ws-v4-root .proc-crop-act-btn {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+  color: var(--ink-1);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+.ws-v4-root .proc-crop-act-btn:hover {
+  background: var(--bg-well-hover);
+  border-color: var(--bd-default);
+}
+.ws-v4-root .proc-crop-act-btn:active {
+  transform: scale(0.97);
+}
+.ws-v4-root .proc-crop-act-btn.is-active {
+  background: var(--ink-1);
+  border-color: var(--ink-1);
+  color: var(--bg-surface);
+}
+
+/* ==================== 重打光 3D 球面舞台 + 260px 操作栏（参考视频 & 截图复刻） ==================== */
+.ws-v4-root .krea-viewport.is-relight-stage {
+  background: #0e1014;
+}
+.ws-v4-root .krea-relight-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  background: #0c0e12;
+}
+.ws-v4-root .krea-relight-stage.is-orbiting {
+  cursor: grabbing;
+}
+.ws-v4-root .krea-relight-stage.is-dragging-orb {
+  cursor: grabbing;
+}
+.ws-v4-root .krea-rl-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.ws-v4-root .krea-rl-canvas.is-back {
+  z-index: 1;
+}
+.ws-v4-root .krea-rl-canvas.is-front {
+  z-index: 5;
+}
+.ws-v4-root .krea-rl-orbs {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.ws-v4-root .krea-rl-orbs.is-back {
+  z-index: 2;
+}
+.ws-v4-root .krea-rl-orbs.is-front {
+  z-index: 6;
+}
+.ws-v4-root .krea-rl-card-anchor {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.ws-v4-root .krea-rl-card {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #dcdcd8;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+.ws-v4-root .krea-rl-card > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ws-v4-root .krea-rl-card-ph {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: linear-gradient(155deg, #ecebe7 0%, #cfcec9 100%);
+  color: rgba(26, 26, 24, 0.56);
+  font-size: 11px;
+  font-weight: 600;
+}
+.ws-v4-root .krea-rl-ph-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #b5b4ae 100%);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+}
+.ws-v4-root .krea-rl-card-wash {
+  position: absolute;
+  inset: 0;
+  mix-blend-mode: screen;
+  pointer-events: none;
+  opacity: 0.92;
+}
+.ws-v4-root .krea-rl-card-bevel {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), inset 0 -1px 0 rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+}
+
+/* 3D 玻璃光球 */
+.ws-v4-root .krea-rl-orb {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  padding: 0;
+  cursor: grab;
+  pointer-events: auto;
+  transition: transform 140ms var(--ease-out-expo), opacity 140ms ease;
+}
+.ws-v4-root .krea-rl-orb::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+}
+.ws-v4-root .krea-rl-orb:hover {
+  transform: translate(-50%, -50%) scale(1.14);
+}
+.ws-v4-root .krea-rl-orb.is-dragging {
+  cursor: grabbing;
+  transform: translate(-50%, -50%) scale(1.18);
+  transition: none;
+}
+.ws-v4-root .krea-rl-orb-ring {
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.45);
+  pointer-events: none;
+}
+
+/* 瞬态读数 & 视角复位按钮 */
+.ws-v4-root .krea-rl-live-pill {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 8;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: rgba(16, 18, 22, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 10.5px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.ws-v4-root .krea-rl-cam-reset {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 8;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(18, 20, 24, 0.68);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
+}
+.ws-v4-root .krea-rl-cam-reset:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: #fff;
+}
+
+/* 260px 重打光右侧面板（严格对齐用户截图） */
+.ws-v4-root .proc-relight-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 2px 1px 3px;
+}
+.ws-v4-root .rl-tabs-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ws-v4-root .rl-light-pill {
+  height: 27px;
+  padding: 0 9px 0 8px;
+  border-radius: 99px;
+  border: none;
+  background: #f3f3f1;
+  color: var(--ink-1);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+.ws-v4-root .rl-light-pill:hover {
+  background: #e9e8e4;
+}
+.ws-v4-root .rl-light-pill.is-active {
+  background: #141413;
+  color: #ffffff;
+}
+.ws-v4-root .rl-light-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.1);
+}
+.ws-v4-root .rl-light-pill.is-active .rl-light-dot {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+.ws-v4-root .rl-light-rm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 1px;
+  margin-right: -3px;
+  border-radius: 50%;
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ws-v4-root .rl-light-rm:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+.ws-v4-root .rl-add-light-btn {
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 99px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+.ws-v4-root .rl-add-light-btn:hover {
+  background: #f3f3f1;
+  color: var(--ink-1);
+}
+
+/* 2×3 方向预设按钮 */
+.ws-v4-root .rl-dir-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.ws-v4-root .rl-dir-btn {
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: #f3f3f1;
+  color: var(--ink-1);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease, transform 120ms ease;
+}
+.ws-v4-root .rl-dir-btn:hover {
+  background: #e9e8e4;
+}
+.ws-v4-root .rl-dir-btn:active {
+  transform: scale(0.96);
+}
+.ws-v4-root .rl-dir-btn.is-active {
+  background: var(--bg-surface);
+  border-color: var(--ink-1);
+  box-shadow: var(--sh-xs);
+}
+
+/* Color 行与配色弹窗 */
+.ws-v4-root .rl-color-row {
+  width: 100%;
+  height: 34px;
+  padding: 0 6px 0 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(26, 26, 24, 0.05);
+  background: #f5f5f3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+.ws-v4-root .rl-color-row:hover {
+  background: #eeede9;
+  border-color: rgba(26, 26, 24, 0.1);
+}
+.ws-v4-root .rl-color-row.is-open {
+  background: var(--bg-surface);
+  border-color: var(--ink-1);
+}
+.ws-v4-root .rl-color-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-1);
+}
+.ws-v4-root .rl-color-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-v4-root .rl-color-hex {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  letter-spacing: 0.02em;
+}
+.ws-v4-root .rl-color-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(26, 26, 24, 0.1);
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.45);
+  flex-shrink: 0;
+}
+.ws-v4-root .rl-color-pop {
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--bd-default);
+  box-shadow: var(--sh-float);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  animation: wsPopIn 140ms var(--ease-out-expo);
+}
+.ws-v4-root .rl-color-swatches {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+}
+.ws-v4-root .rl-swatch-btn {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 1.5px solid rgba(26, 26, 24, 0.08);
+  cursor: pointer;
+  transition: transform 130ms var(--ease-out-expo), box-shadow 130ms ease;
+}
+.ws-v4-root .rl-swatch-btn:hover {
+  transform: scale(1.1);
+}
+.ws-v4-root .rl-swatch-btn.is-active {
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3.5px var(--ink-1);
+}
+.ws-v4-root .rl-color-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-v4-root .rl-native-picker {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: conic-gradient(#ef4444, #f59e0b, #22c55e, #3b82f6, #a855f7, #ef4444);
+  cursor: pointer;
+  flex-shrink: 0;
+  border: 1px solid rgba(26, 26, 24, 0.1);
+}
+.ws-v4-root .rl-native-picker input {
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.ws-v4-root .rl-hex-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--bd-subtle);
+  background: var(--bg-well);
+  color: var(--ink-1);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  outline: none;
+}
+.ws-v4-root .rl-hex-input:focus {
+  border-color: var(--ink-1);
+  background: var(--bg-surface);
+}
+
+@keyframes wsCenterPopIn {
+  from { opacity: 0; transform: translateY(-50%) scale(0.96); }
+  to { opacity: 1; transform: translateY(-50%) scale(1); }
+}
 
 /* 尊重系统减弱动态效果偏好 */
 @media (prefers-reduced-motion: reduce) {

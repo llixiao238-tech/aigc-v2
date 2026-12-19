@@ -215,7 +215,7 @@ export function KindBadge({ kind }: { kind: ModalityKind }) {
 function docExcerpt(node: WorkspaceNode): string {
   const raw = typeof node.content?.markdown === 'string' ? node.content.markdown : node.description || ''
   const cleaned = raw.replace(/^#+\s*/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\s*\n+\s*/g, ' ').trim()
-  return cleaned || (isAgentsSpecNode(node) ? '项目全局创作规范（单击编辑内容）' : '（空文档，单击开始编辑）')
+  return cleaned || (isAgentsSpecNode(node) ? '项目创作规范' : '空文档')
 }
 
 interface CtxMenuState {
@@ -700,7 +700,7 @@ export default function MaterialPanel() {
             {renderedSubContainers}
             {renderItemGroupList(childLeaves)}
             {!renderedSubContainers.length && !childLeaves.length && (
-              <div style={{ fontSize: 12, color: 'var(--ink-3)', padding: '6px 4px' }}>空容器（右键可新建子容器、空白文档或上传素材）</div>
+              <div style={{ fontSize: 12, color: 'var(--ink-3)', padding: '6px 4px' }}>空分组</div>
             )}
           </div>
         )}
@@ -804,7 +804,7 @@ export default function MaterialPanel() {
             <Search size={13} strokeWidth={2} />
             <input
               value={query}
-              placeholder="搜索素材 · 单击看预览与快照 · 右键呼出菜单"
+              placeholder="搜索素材…"
               onFocus={() => {
                 if (!query.trim()) setRecentOpen(true)
               }}
@@ -886,7 +886,7 @@ export default function MaterialPanel() {
       {/* 多选操作栏 */}
       {selectedIds.length > 1 && (
         <div className="bulk-bar">
-          <span>已选 {selectedIds.length} 项（多图组合请进画布）</span>
+          <span>已选 {selectedIds.length} 项</span>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               type="button"
@@ -915,7 +915,7 @@ export default function MaterialPanel() {
                 }
                 openConfirm({
                   title: `移出所选 ${removable.length} 项素材？`,
-                  message: '画布上已引用的节点将自动软解绑保留快照，不破坏工作流。',
+                  message: '已关联的画布节点会保留快照。',
                   confirmLabel: '确认移出',
                   danger: true,
                   onConfirm: async () => {
@@ -1338,7 +1338,7 @@ export default function MaterialPanel() {
               {libModal.loading ? (
                 <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 28, color: 'var(--ink-3)' }}>正在加载资产库...</div>
               ) : !libModal.items.length ? (
-                <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 28, color: 'var(--ink-3)' }}>个人资产库暂无可用素材</div>
+                <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 28, color: 'var(--ink-3)' }}>暂无可用素材</div>
               ) : (
                 libModal.items.map((item) => {
                   const picked = libModal.picked.includes(item.id)

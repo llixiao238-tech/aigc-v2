@@ -67,6 +67,15 @@ public class AgentSession {
     @Column(name = "pinned_skills_json", columnDefinition = "TEXT")
     private String pinnedSkillsJson;
 
+    /**
+     * 会话设置里勾选的可用模型 ID JSON 数组
+     *
+     * 空值/NULL 表示不限制（沿用平台全部可用模型）；一旦非空，Agent 的模型清单、
+     * 工具调用指引与生成的文档都只能引用这些模型。
+     */
+    @Column(name = "allowed_models_json", columnDefinition = "TEXT")
+    private String allowedModelsJson;
+
     /** 长对话滚动摘要（预留压缩用） */
     @Column(name = "summary_md", columnDefinition = "TEXT")
     private String summaryMd;

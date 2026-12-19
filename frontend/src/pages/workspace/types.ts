@@ -63,27 +63,36 @@ export interface WorkflowNode {
   savedInLib?: boolean
   /** 3D 导演分镜跳转参数 */
   directorEpisodeId?: number | null
-  /** 该节点由哪个工具节点通过 @图N 标记自动创建；手动连线/拖拽创建的节点没有此字段 */
+  /** 该节点由哪个工具节点通过 @素材名 引用自动创建；手动连线/拖拽创建的节点没有此字段 */
   autoRefOf?: string
-  params?: {
-    subMode?: string
-    model: string
-    ratio: string
-    resolution: string
-    durationSec?: number
-    audioOn?: boolean
-    seed?: string
-    prompt: string
-    cost: number
-    /** 提示词 @图N 标记 → 上游节点映射；n 为稳定编号（只增不复用） */
-    refs?: Array<{ n: number; wfNodeId: string }>
-    /** 接入参数显式绑定：接入参数 key → 上游节点 ID 列表（参考图 / 视频 / 音频可接多个；未绑定的按模态顺序自动落位） */
-    inputs?: Record<string, string[]>
-    /** 通过 / 挂载的技能；运行节点时把 externalId 交给后端预载技能正文 */
-    skills?: Array<{ id: string; name: string }>
-    /** 各工具专属扩展参数（生成张数、运镜、超分倍率、音色、语速、导出格式等） */
-    extra?: Record<string, string | number | boolean>
-  }
+  params?: WorkflowNodeParams
+}
+
+export interface WorkflowPromptRef {
+  n: number
+  wfNodeId: string
+  /** 提示词中展示与序列化的素材名称（缺省时兼容旧数据回退至上游节点 title） */
+  title?: string
+}
+
+export interface WorkflowNodeParams {
+  subMode?: string
+  model: string
+  ratio: string
+  resolution: string
+  durationSec?: number
+  audioOn?: boolean
+  seed?: string
+  prompt: string
+  cost: number
+  /** 提示词 @素材名 引用 → 上游节点映射 */
+  refs?: WorkflowPromptRef[]
+  /** 接入参数显式绑定：接入参数 key → 上游节点 ID 列表（参考图 / 视频 / 音频可接多个；未绑定的按模态顺序自动落位） */
+  inputs?: Record<string, string[]>
+  /** 通过 / 挂载的技能；运行节点时把 externalId 交给后端预载技能正文 */
+  skills?: Array<{ id: string; name: string }>
+  /** 各工具专属扩展参数（生成张数、运镜、超分倍率、二级处理工具、灯光坐标等） */
+  extra?: Record<string, unknown>
 }
 
 export interface WorkflowEdge {

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AlertCircle,
   Box,
@@ -17,11 +18,15 @@ import {
   Loader2,
   Music,
   Play,
+  Send,
   Video,
   Wrench,
+  X,
   XCircle,
 } from 'lucide-react'
 import { getPrimaryTake, type WorkspaceNode } from './types'
+import { clampResolutionToSpec, getModelParamSpec } from './modelCatalog'
+import { getBodyZoom, getFixedViewport } from './menuPosition'
 import { api } from '../../api/client'
 import type {
   ApprovalCardData,
@@ -137,6 +142,7 @@ export function ThinkingAndToolTrace({
   if (!hasReasoning && !hasTools) return null
 
   const isStillThinking = Boolean(thinkingActive ?? (streaming && hasReasoning && !hasTools))
+  const runningTool = dedupedTools.find((tc) => tc.status === 'running')
   const effectiveSec =
     typeof durationSec === 'number' && durationSec > 0
       ? Math.round(durationSec)
@@ -144,11 +150,18 @@ export function ThinkingAndToolTrace({
         ? Math.max(1, Math.round(reasoning!.trim().length / 45))
         : 1
 
-  const headerLabel = isStillThinking ? `思考中 ${effectiveSec} 秒` : `已思考 ${effectiveSec} 秒`
+  const headerLabel = runningTool
+    ? `正在${shortToolName(runningTool.name)}…`
+    : isStillThinking
+      ? `思考中 ${effectiveSec} 秒`
+      : hasReasoning
+        ? `已思考 ${effectiveSec} 秒`
+        : `已执行 ${dedupedTools.length} 项操作`
 
   return (
     <div className="fws-agent-trace">
       <button type="button" className="fws-agent-think-toggle" onClick={() => setOpen((v) => !v)}>
+        {runningTool && <Loader2 size={11.5} className="fws-spin" style={{ color: 'var(--ws-accent)' }} />}
         <span>{headerLabel}</span>
         <ChevronDown size={13} className={`fws-agent-think-chevron ${open ? 'is-open' : ''}`} />
       </button>
@@ -215,7 +228,8 @@ export function AskUserCard({
     }
   }, [])
 
-  const isAnswered = card.status === 'ANSWERED'
+  const isSuperseded = card.status === 'SUPERSEDED'
+  const isAnswered = card.status === 'ANSWERED' || isSuperseded
   const total = card.questions.length
   const safeStepIdx = Math.min(stepIdx, Math.max(0, total - 1))
   const currentQ = card.questions[safeStepIdx]
@@ -266,13 +280,16 @@ export function AskUserCard({
   }
 
   const hasCurrentAnswer = currentQ ? isQuestionAnswered(currentQ.id, currentQ.multiSelect) : false
+  // 手填的补充意见本身也是一种有效回答：只要写了，就允许发送
+  const customText = currentQ ? (customs[currentQ.id] || '').trim() : ''
+  const canSubmit = hasCurrentAnswer || customText.length > 0
 
   return (
     <div className={`fws-agent-card ${isAnswered ? 'is-settled' : ''}`}>
       <div className="fws-agent-card-head">
         <span className="fws-agent-card-title">{card.title || '请确认以下创作细节'}</span>
         {isAnswered ? (
-          <span className="fws-badge is-seq">已确认</span>
+          <span className="fws-badge is-seq">{isSuperseded ? '已改用对话继续' : '已确认'}</span>
         ) : (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             {onRequestComposer && (
@@ -281,15 +298,29 @@ export function AskUserCard({
               </button>
             )}
             {total > 1 && (
-              <span className="fws-mono" style={{ fontSize: 11, color: 'var(--ws-text-3)' }}>
-                {safeStepIdx + 1} / {total}
+              <span className="fws-agent-q-dots" aria-label={`第 ${safeStepIdx + 1} 题，共 ${total} 题`}>
+                {card.questions.map((q, idx) => {
+                  const answered = isQuestionAnswered(q.id, q.multiSelect)
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      className={`fws-agent-q-dot ${idx === safeStepIdx ? 'is-current' : ''} ${answered ? 'is-done' : ''}`}
+                      onClick={() => setStepIdx(idx)}
+                      title={`第 ${idx + 1} 题：${q.question}`}
+                    />
+                  )
+                })}
+                <span className="fws-mono" style={{ fontSize: 10.5, color: 'var(--ws-text-3)', marginLeft: 3 }}>
+                  {safeStepIdx + 1}/{total}
+                </span>
               </span>
             )}
           </span>
         )}
       </div>
 
-      {isAnswered ? (
+      {isSuperseded ? null : isAnswered ? (
         <div className="fws-agent-q-summary">
           {card.questions.map((q, idx) => {
             const curVal = card.answers?.[q.id]
@@ -355,11 +386,11 @@ export function AskUserCard({
                 <input
                   className="fws-input"
                   style={{ height: 28, fontSize: 11.5, marginTop: 4 }}
-                  placeholder="或输入你的自定义补充要求（可选）..."
+                  placeholder="自定义补充（可选）…"
                   value={customs[currentQ.id] || ''}
                   onChange={(e) => setCustoms((p) => ({ ...p, [currentQ.id]: e.target.value }))}
                   onKeyDown={(e) => {
-                    if (e.key !== 'Enter' || !hasCurrentAnswer) return
+                    if (e.key !== 'Enter' || !canSubmit) return
                     e.preventDefault()
                     if (safeStepIdx < total - 1) {
                       setStepIdx((idx) => Math.min(idx + 1, total - 1))
@@ -391,7 +422,7 @@ export function AskUserCard({
             <button
               type="button"
               className="fws-btn is-sm is-cta"
-              disabled={!hasCurrentAnswer}
+              disabled={!canSubmit}
               onClick={() => setStepIdx((idx) => Math.min(idx + 1, total - 1))}
             >
               下一题
@@ -400,11 +431,17 @@ export function AskUserCard({
             <button
               type="button"
               className="fws-btn is-sm is-cta"
-              disabled={submitting || !hasCurrentAnswer}
+              disabled={submitting || !canSubmit}
               onClick={handleConfirm}
             >
-              {submitting ? <Loader2 size={12} className="fws-spin" /> : <Check size={12.5} />}
-              确认并继续
+              {submitting ? (
+                <Loader2 size={12} className="fws-spin" />
+              ) : customText ? (
+                <Send size={11.5} />
+              ) : (
+                <Check size={12.5} />
+              )}
+              {customText ? '发送' : '确认'}
             </button>
           )}
         </div>
@@ -414,12 +451,6 @@ export function AskUserCard({
 }
 
 /* ==================== 4. 积分明细审批卡 ==================== */
-const APV_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
-const APV_IMAGE_RESOLUTIONS = ['1K', '2K']
-const APV_VIDEO_RESOLUTIONS = ['480P', '768P', '1080P', '2K', '4K']
-const APV_MIN_SECONDS = 4
-const APV_MAX_SECONDS = 10
-const APV_MAX_COUNT = 4
 /** 超过该积分或改过参数时，批准前二次确认 */
 const APV_CONFIRM_THRESHOLD = 2000
 
@@ -436,14 +467,197 @@ function apvFmt(n: number): string {
   return Number.isFinite(n) ? Math.round(n).toLocaleString('zh-CN') : '0'
 }
 
+/**
+ * 把「草稿 + 原始条目」收敛成该模型真正合法的参数。
+ * 展示、报价、提交三处共用同一份结果，避免「界面显示一个值、实际提交另一个值」。
+ */
+function apvResolve(it: ApprovalItem, d?: ApvDraft) {
+  const model = d?.model ?? it.model
+  const spec = getModelParamSpec(model, it.mediaType)
+  const rawAspect = d?.aspectRatio ?? it.aspectRatio
+  const rawResolution = d?.resolution ?? it.resolution
+  const rawDuration = d?.durationSec ?? it.durationSec ?? spec.minSec ?? 4
+  const rawCount = d?.count ?? it.count ?? 1
+
+  const aspectRatio = spec.aspects.includes(rawAspect) ? rawAspect : (spec.aspects[0] ?? rawAspect)
+  const resolution = clampResolutionToSpec(rawResolution, spec)
+  const durationSec = it.mediaType === 'VIDEO'
+    ? Math.min(spec.maxSec ?? 30, Math.max(spec.minSec ?? 4, rawDuration))
+    : 0
+  const count = it.mediaType === 'IMAGE'
+    ? Math.min(spec.maxCount ?? 4, Math.max(1, rawCount))
+    : 1
+  return { model, spec, aspectRatio, resolution, durationSec, count }
+}
+
 /** 决定积分的参数指纹：只有它变化才需要重新报价 */
 function apvPriceKey(it: ApprovalItem, d?: ApvDraft): string {
-  const model = d?.model ?? it.model
-  const resolution = d?.resolution ?? it.resolution
-  const durationSec = it.mediaType === 'VIDEO' ? d?.durationSec ?? it.durationSec ?? 5 : 0
-  const count = it.mediaType === 'IMAGE' ? d?.count ?? it.count ?? 1 : 1
+  const p = apvResolve(it, d)
   const refs = it.referenceTitles?.length ?? 0
-  return [it.mediaType, model, resolution, durationSec, count, refs].join('|')
+  return [it.mediaType, p.model, p.resolution, p.durationSec, p.count, refs].join('|')
+}
+
+/** 提示词输入框：随内容自动长高（上限由 CSS max-height 兜住），尽量让整段提示词一屏可见 */
+function ApvTextarea({
+  value,
+  onChange,
+  open,
+}: {
+  value: string
+  onChange: (v: string) => void
+  open: boolean
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+
+  const fit = useCallback(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+  }, [])
+
+  useLayoutEffect(() => {
+    fit()
+  }, [value, open, fit])
+
+  // 面板是高度动画展开的，动画过程中量到的 scrollHeight 会偏小，结束后再校正一次
+  useEffect(() => {
+    if (!open) return
+    const timer = window.setTimeout(fit, 260)
+    return () => window.clearTimeout(timer)
+  }, [open, fit])
+
+  return (
+    <textarea
+      ref={ref}
+      className="fws-apv-textarea"
+      rows={1}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder="补充或修改这条生成的描述…"
+    />
+  )
+}
+
+/**
+ * 审批卡自绘下拉
+ *
+ * 原生 select 的展开层由系统绘制，样式不可控（Windows 下是白底系统菜单，与卡片风格脱节），
+ * 这里统一成 portal 浮层：锚点按 body zoom 换算，空间不够时向上展开。
+ */
+function ApvSelect({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+  title,
+}: {
+  value: string
+  options: Array<{ value: string; label: string }>
+  onChange: (v: string) => void
+  ariaLabel: string
+  title?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const [anchor, setAnchor] = useState<{ left: number; top: number; bottom: number; width: number } | null>(null)
+  const btnRef = useRef<HTMLButtonElement>(null)
+
+  const label = options.find((o) => o.value === value)?.label ?? value
+
+  const measure = useCallback(() => {
+    const r = btnRef.current?.getBoundingClientRect()
+    if (!r) return
+    const z = getBodyZoom()
+    setAnchor({ left: r.left / z, top: r.top / z, bottom: r.bottom / z, width: r.width / z })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    measure()
+    const onMove = () => measure()
+    window.addEventListener('resize', onMove)
+    window.addEventListener('scroll', onMove, true)
+    return () => {
+      window.removeEventListener('resize', onMove)
+      window.removeEventListener('scroll', onMove, true)
+    }
+  }, [open, measure])
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+
+  const { width: vw, height: vh } = open ? getFixedViewport() : { width: 0, height: 0 }
+  const menuW = anchor ? Math.max(100, anchor.width) : 120
+  const listH = Math.min(options.length * 28 + 8, 232)
+  const openAbove = Boolean(anchor && anchor.bottom + 6 + listH > vh - 8 && anchor.top > listH + 16)
+  const menuStyle: React.CSSProperties = {
+    position: 'fixed',
+    left: anchor ? Math.max(8, Math.min(anchor.left, vw - menuW - 8)) : 8,
+    width: menuW,
+    ...(openAbove
+      ? { bottom: Math.max(8, vh - (anchor?.top ?? 0) + 6) }
+      : { top: anchor ? anchor.bottom + 6 : 0 }),
+  }
+
+  return (
+    <span className="fws-apv-dd">
+      <button
+        ref={btnRef}
+        type="button"
+        className={`fws-apv-dd-btn${open ? ' is-open' : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        title={title ?? ariaLabel}
+        onClick={(e) => {
+          e.stopPropagation()
+          setOpen((v) => !v)
+        }}
+      >
+        <span className="fws-apv-dd-value">{label}</span>
+        <ChevronDown size={11} className="fws-apv-dd-caret" />
+      </button>
+
+      {open && anchor &&
+        createPortal(
+          <div
+            className="ws-v4-root"
+            style={{ position: 'fixed', inset: 0, zIndex: 322 }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              setOpen(false)
+            }}
+          >
+            <div className="fws-apv-dd-menu" role="listbox" style={menuStyle}>
+              {options.map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  role="option"
+                  aria-selected={o.value === value}
+                  className={`fws-apv-dd-item${o.value === value ? ' is-on' : ''}`}
+                  onClick={() => {
+                    onChange(o.value)
+                    setOpen(false)
+                  }}
+                >
+                  <span className="fws-apv-dd-item-label">{o.label}</span>
+                  {o.value === value && <Check size={11} className="fws-apv-dd-item-check" />}
+                </button>
+              ))}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </span>
+  )
 }
 
 function renderApvRefThumb(node?: WorkspaceNode) {
@@ -473,7 +687,7 @@ export function ApprovalCard({
   models: AvailableModelItem[]
   nodes?: WorkspaceNode[]
   submitting: boolean
-  onOpenNode?: (nodeId: number) => void
+  onOpenNode?: (nodeId: number, takeId?: string) => void
   onApprove: (
     selectedItemIds: string[],
     itemOverrides: Record<string, ApprovalItemOverride>,
@@ -497,6 +711,7 @@ export function ApprovalCard({
   const [note, setNote] = useState('')
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [refLightbox, setRefLightbox] = useState<{ url: string; title: string } | null>(null)
 
   const showDetails = isPending || expanded
   const fetchedRef = useRef<Record<string, string>>({})
@@ -522,16 +737,17 @@ export function ApprovalCard({
       const sig = signatures[idx]
       if (fetchedRef.current[it.itemId] === sig) return
       const d = drafts[it.itemId]
+      const p = apvResolve(it, d)
       timers.push(window.setTimeout(() => {
         fetchedRef.current[it.itemId] = sig
         const qs = new URLSearchParams({
           mediaType: it.mediaType === 'IMAGE' ? 'image' : 'video',
-          model: d?.model ?? it.model,
-          resolution: d?.resolution ?? it.resolution,
+          model: p.model,
+          resolution: p.resolution,
           references: String(it.referenceTitles?.length ?? 0),
         })
-        if (it.mediaType === 'VIDEO') qs.set('duration', String(d?.durationSec ?? it.durationSec ?? 5))
-        if (it.mediaType === 'IMAGE') qs.set('count', String(d?.count ?? it.count ?? 1))
+        if (it.mediaType === 'VIDEO') qs.set('duration', String(p.durationSec))
+        if (it.mediaType === 'IMAGE') qs.set('count', String(p.count))
         setQuoting((p) => ({ ...p, [it.itemId]: true }))
         void api<{ tokens?: number }>(`/api/pricing/quote?${qs.toString()}`)
           .then((res) => {
@@ -563,15 +779,16 @@ export function ApprovalCard({
     const out: Record<string, ApprovalItemOverride> = {}
     card.items.forEach((it) => {
       const d = drafts[it.itemId]
-      if (!d) return
+      const base = apvResolve(it)
+      const p = apvResolve(it, d)
       const ov: ApprovalItemOverride = {}
-      const p = d.prompt?.trim()
-      if (p && p !== it.prompt.trim()) ov.prompt = p
-      if (d.model && d.model !== it.model) ov.model = d.model
-      if (d.aspectRatio && d.aspectRatio !== it.aspectRatio) ov.aspectRatio = d.aspectRatio
-      if (d.resolution && d.resolution !== it.resolution) ov.resolution = d.resolution
-      if (d.durationSec !== undefined && d.durationSec !== (it.durationSec ?? 5)) ov.durationSec = d.durationSec
-      if (d.count !== undefined && d.count !== (it.count ?? 1)) ov.count = d.count
+      const prompt = d?.prompt?.trim()
+      if (prompt && prompt !== it.prompt.trim()) ov.prompt = prompt
+      if (p.model !== it.model) ov.model = p.model
+      if (p.aspectRatio !== base.aspectRatio) ov.aspectRatio = p.aspectRatio
+      if (p.resolution !== base.resolution) ov.resolution = p.resolution
+      if (p.durationSec !== base.durationSec) ov.durationSec = p.durationSec
+      if (p.count !== base.count) ov.count = p.count
       if (Object.keys(ov).length > 0) out[it.itemId] = ov
     })
     return out
@@ -595,17 +812,6 @@ export function ApprovalCard({
   }
 
   const modelName = (id: string) => models.find((m) => m.id === id)?.name || id
-  const isDirty = (it: ApprovalItem) => {
-    const d = drafts[it.itemId]
-    if (!d) return false
-    if (d.prompt !== undefined && d.prompt.trim() !== it.prompt.trim()) return true
-    if (d.model && d.model !== it.model) return true
-    if (d.aspectRatio && d.aspectRatio !== it.aspectRatio) return true
-    if (d.resolution && d.resolution !== it.resolution) return true
-    if (d.durationSec !== undefined && d.durationSec !== (it.durationSec ?? 5)) return true
-    if (d.count !== undefined && d.count !== (it.count ?? 1)) return true
-    return false
-  }
 
   const patchDraft = (itemId: string, patch: ApvDraft) => {
     setDrafts((p) => ({ ...p, [itemId]: { ...(p[itemId] || {}), ...patch } }))
@@ -697,27 +903,13 @@ export function ApprovalCard({
             const checked = Boolean(selected[it.itemId])
             const d = drafts[it.itemId]
             const open = Boolean(openIds[it.itemId])
-            const model = d?.model ?? it.model
-            const aspect = d?.aspectRatio ?? it.aspectRatio
-            const resolution = d?.resolution ?? it.resolution
-            const durationSec = it.mediaType === 'VIDEO' ? d?.durationSec ?? it.durationSec ?? 5 : 0
-            const count = it.mediaType === 'IMAGE' ? d?.count ?? it.count ?? 1 : 1
+            const p = apvResolve(it, d)
+            const { model, aspectRatio: aspect, resolution, durationSec, count, spec } = p
             const promptValue = d?.prompt ?? it.prompt
-            const dirty = isDirty(it)
             const refTitles = it.referenceTitles || []
             const modelOptions = models.some((m) => m.id === model)
               ? models
               : [{ id: model, name: model, spec: '', modality: it.mediaType, provider: '' }, ...models]
-            const resOptions = (it.mediaType === 'VIDEO' ? APV_VIDEO_RESOLUTIONS : APV_IMAGE_RESOLUTIONS)
-              .includes(resolution)
-              ? (it.mediaType === 'VIDEO' ? APV_VIDEO_RESOLUTIONS : APV_IMAGE_RESOLUTIONS)
-              : [resolution, ...(it.mediaType === 'VIDEO' ? APV_VIDEO_RESOLUTIONS : APV_IMAGE_RESOLUTIONS)]
-            const aspectOptions = APV_ASPECTS.includes(aspect) ? APV_ASPECTS : [aspect, ...APV_ASPECTS]
-            const priceChanged =
-              d?.model !== undefined ||
-              d?.resolution !== undefined ||
-              d?.durationSec !== undefined ||
-              d?.count !== undefined
 
             return (
               <div key={it.itemId} className={`fws-apv-row ${open ? 'is-open' : ''} ${checked ? '' : 'is-off'}`}>
@@ -739,7 +931,6 @@ export function ApprovalCard({
                     title={onOpenNode ? `预览将写入的节点：${it.targetNodeTitle}` : it.targetNodeTitle}
                   >
                     <span className="fws-apv-title-text">{it.targetNodeTitle}</span>
-                    {dirty && <span className="fws-apv-dirty">已改</span>}
                   </button>
                   <span className={`fws-apv-credits ${quoting[it.itemId] ? 'is-loading' : ''} ${checked ? '' : 'is-strike'}`}>
                     {apvFmt(creditsOf(it))} 积分
@@ -750,45 +941,36 @@ export function ApprovalCard({
                   <span className="fws-apv-controls">
                     {isPending ? (
                       <>
-                        <select
-                          className="fws-apv-select is-inline"
+                        <ApvSelect
                           value={model}
-                          onChange={(e) => patchDraft(it.itemId, { model: e.target.value })}
-                          aria-label="模型"
-                          title="模型"
-                        >
-                          {modelOptions.map((m) => (
-                            <option key={m.id} value={m.id}>{m.name}</option>
-                          ))}
-                        </select>
-                        <select
-                          className="fws-apv-select is-inline"
-                          value={aspect}
-                          onChange={(e) => patchDraft(it.itemId, { aspectRatio: e.target.value })}
-                          aria-label="画幅"
-                          title="画幅"
-                        >
-                          {aspectOptions.map((a) => (
-                            <option key={a} value={a}>{a}</option>
-                          ))}
-                        </select>
-                        <select
-                          className="fws-apv-select is-inline"
-                          value={resolution}
-                          onChange={(e) => patchDraft(it.itemId, { resolution: e.target.value })}
-                          aria-label="清晰度"
-                          title="清晰度"
-                        >
-                          {resOptions.map((r) => (
-                            <option key={r} value={r}>{r}</option>
-                          ))}
-                        </select>
+                          options={modelOptions.map((m) => ({ value: m.id, label: m.name }))}
+                          onChange={(v) => patchDraft(it.itemId, { model: v })}
+                          ariaLabel="模型"
+                        />
+                        {spec.aspects.length > 0 && (
+                          <ApvSelect
+                            value={aspect}
+                            options={spec.aspects.map((a) => ({ value: a, label: a }))}
+                            onChange={(v) => patchDraft(it.itemId, { aspectRatio: v })}
+                            ariaLabel="画幅"
+                          />
+                        )}
+                        {spec.resolutions.length > 0 && (
+                          <ApvSelect
+                            value={resolution}
+                            options={spec.resolutions.map((r) => ({ value: r, label: r }))}
+                            onChange={(v) => patchDraft(it.itemId, { resolution: v })}
+                            ariaLabel="清晰度"
+                          />
+                        )}
                         {it.mediaType === 'VIDEO' ? (
-                          <span className="fws-apv-stepper is-inline" title="时长">
+                          <span className="fws-apv-stepper is-inline" title={`时长 ${spec.minSec}~${spec.maxSec}s`}>
                             <button
                               type="button"
-                              disabled={durationSec <= APV_MIN_SECONDS}
-                              onClick={() => patchDraft(it.itemId, { durationSec: Math.max(APV_MIN_SECONDS, durationSec - 1) })}
+                              disabled={durationSec <= (spec.minSec ?? 4)}
+                              onClick={() => patchDraft(it.itemId, {
+                                durationSec: Math.max(spec.minSec ?? 4, durationSec - 1),
+                              })}
                               aria-label="减少时长"
                             >
                               −
@@ -796,8 +978,10 @@ export function ApprovalCard({
                             <span>{durationSec}s</span>
                             <button
                               type="button"
-                              disabled={durationSec >= APV_MAX_SECONDS}
-                              onClick={() => patchDraft(it.itemId, { durationSec: Math.min(APV_MAX_SECONDS, durationSec + 1) })}
+                              disabled={durationSec >= (spec.maxSec ?? 30)}
+                              onClick={() => patchDraft(it.itemId, {
+                                durationSec: Math.min(spec.maxSec ?? 30, durationSec + 1),
+                              })}
                               aria-label="增加时长"
                             >
                               +
@@ -816,8 +1000,10 @@ export function ApprovalCard({
                             <span>×{count}</span>
                             <button
                               type="button"
-                              disabled={count >= APV_MAX_COUNT}
-                              onClick={() => patchDraft(it.itemId, { count: Math.min(APV_MAX_COUNT, count + 1) })}
+                              disabled={count >= (spec.maxCount ?? 4)}
+                              onClick={() => patchDraft(it.itemId, {
+                                count: Math.min(spec.maxCount ?? 4, count + 1),
+                              })}
                               aria-label="增加数量"
                             >
                               +
@@ -853,7 +1039,9 @@ export function ApprovalCard({
                       <span className="fws-ref-stack" title={`参考资源：${refTitles.join('、')}`}>
                         {refTitles.slice(0, 5).map((refTitle, rIdx) => {
                           const refNode = resolveRefNode(refTitle)
-                          const canPreview = Boolean(refNode && onOpenNode)
+                          const directRef = !refNode ? it.referenceFileRefs?.[rIdx] : undefined
+                          const directUrl = directRef ? `/api/files/${directRef}` : undefined
+                          const canPreview = Boolean((refNode && onOpenNode) || directUrl)
                           return (
                             <button
                               key={`${refTitle}-${rIdx}`}
@@ -864,9 +1052,10 @@ export function ApprovalCard({
                               onClick={(e) => {
                                 e.stopPropagation()
                                 if (refNode && onOpenNode) onOpenNode(refNode.id)
+                                else if (directUrl) setRefLightbox({ url: directUrl, title: refTitle })
                               }}
                             >
-                              {renderApvRefThumb(refNode)}
+                              {directUrl ? <img src={directUrl} alt={refTitle} loading="lazy" /> : renderApvRefThumb(refNode)}
                             </button>
                           )
                         })}
@@ -888,16 +1077,6 @@ export function ApprovalCard({
                   </span>
                 </div>
 
-                {priceChanged && (
-                  <p className="fws-apv-hint">
-                    {it.mediaType === 'VIDEO'
-                      ? '已按新参数重算：视频按「清晰度 × 时长」计价，与模型无关'
-                      : !model.toLowerCase().startsWith('qwen')
-                        ? '已按新参数重算：该模型按固定价计费，清晰度档位可能不生效'
-                        : '已按新参数重算积分'}
-                  </p>
-                )}
-
                 <div className={`fws-apv-panel ${open ? 'is-open' : ''}`}>
                   <div className="fws-apv-panel-inner">
                     <div className="fws-apv-field is-full">
@@ -911,7 +1090,7 @@ export function ApprovalCard({
                           >
                             {copiedId === it.itemId ? '已复制' : '复制'}
                           </button>
-                          {dirty && (
+                          {d && Object.keys(d).length > 0 && (
                             <button type="button" className="fws-apv-mini" onClick={() => resetDraft(it.itemId)}>
                               恢复默认
                             </button>
@@ -919,12 +1098,10 @@ export function ApprovalCard({
                         </span>
                       </div>
                       {isPending ? (
-                        <textarea
-                          className="fws-apv-textarea"
-                          rows={4}
+                        <ApvTextarea
                           value={promptValue}
-                          onChange={(e) => patchDraft(it.itemId, { prompt: e.target.value })}
-                          placeholder="补充或修改这条生成的描述…"
+                          onChange={(next) => patchDraft(it.itemId, { prompt: next })}
+                          open={open}
                         />
                       ) : (
                         <div className="fws-apv-prompt-full">{promptValue}</div>
@@ -944,7 +1121,7 @@ export function ApprovalCard({
           {confirmOpen && (
             <div className="fws-apv-pop" role="dialog" aria-label="确认批准">
               <p className="fws-apv-pop-text">
-                将扣除 <strong>{apvFmt(selectedCredits)}</strong> 积分并立即开始生成，生成后不可撤销。
+                将扣除 <strong>{apvFmt(selectedCredits)}</strong> 积分开始生成
               </p>
               <div className="fws-apv-pop-actions">
                 <button type="button" className="fws-btn is-sm is-ghost" onClick={() => setConfirmOpen(false)}>
@@ -962,7 +1139,7 @@ export function ApprovalCard({
               className="fws-apv-note"
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="有什么要求直接写在这里，会随本次审批一起告诉 Agent"
+              placeholder="补充要求（可选）"
               aria-label="补充说明"
             />
             <span className="fws-apv-foot-actions">
@@ -1006,6 +1183,33 @@ export function ApprovalCard({
         </div>
       )}
 
+      {refLightbox &&
+        createPortal(
+          <div
+            className="ws-v4-root fws-vref-lightbox-mask"
+            role="dialog"
+            aria-label={refLightbox.title}
+            onClick={() => setRefLightbox(null)}
+          >
+            <div className="fws-vref-lightbox" onClick={(e) => e.stopPropagation()}>
+              <div className="fws-vref-lightbox-head">
+                <div className="fws-vref-lightbox-title">生图参考 · {refLightbox.title}</div>
+                <button
+                  type="button"
+                  className="fws-vref-lightbox-close"
+                  onClick={() => setRefLightbox(null)}
+                  aria-label="关闭预览"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="fws-vref-lightbox-body">
+                <img src={refLightbox.url} alt={refLightbox.title} />
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }
@@ -1016,7 +1220,7 @@ export function JobBatchCard({
   onOpenNode,
 }: {
   card: JobBatchCardData
-  onOpenNode: (nodeId: number) => void
+  onOpenNode: (nodeId: number, takeId?: string) => void
 }) {
   const doneCount = card.completed + card.failed
   const pct = card.total > 0 ? Math.round((doneCount / card.total) * 100) : 0
@@ -1030,7 +1234,7 @@ export function JobBatchCard({
           ) : (
             <CheckCircle2 size={13} style={{ color: 'var(--ws-accent)' }} />
           )}
-          <span>{doneCount < card.total ? '正在后台生成素材…' : '批次生成完成'}</span>
+          <span>{doneCount < card.total ? '生成中' : '批次完成'}</span>
         </span>
         <span className="fws-mono" style={{ fontSize: 11, color: 'var(--ws-text-2)' }}>
           {doneCount}/{card.total} ({pct}%)
@@ -1048,7 +1252,7 @@ export function JobBatchCard({
             className="fws-agent-job-row"
             onClick={(e) => {
               e.stopPropagation()
-              onOpenNode(j.workspaceNodeId)
+              onOpenNode(j.workspaceNodeId, j.takeId)
             }}
             title="点击在预览区查看资源"
           >
@@ -1098,18 +1302,20 @@ export function ReviewReadyCard({
   card: ReviewReadyCardData
   actualCredits?: number
   submitting: boolean
-  onOpenNode: (nodeId: number) => void
+  onOpenNode: (nodeId: number, takeId?: string) => void
   onContinue: (feedback?: string) => void
   onRequestComposer?: () => void
   composerShown?: boolean
 }) {
   const [feedback, setFeedback] = useState('')
   const isConfirmed = card.status === 'CONFIRMED'
+  const isFailed = card.succeeded === 0
+  const firstError = (card.items || []).find((i) => i.error)?.error || ''
 
   return (
     <div className={`fws-agent-card ${isConfirmed ? 'is-settled' : ''}`}>
       <div className="fws-agent-card-head">
-        <span className="fws-agent-card-title">阶段成果验收</span>
+        <span className="fws-agent-card-title">{isFailed ? '本批次生成失败' : '阶段成果验收'}</span>
         <span className="fws-apv-summary">
           {!isConfirmed && onRequestComposer && (
             <button type="button" className="fws-apv-link" onClick={onRequestComposer}>
@@ -1117,6 +1323,12 @@ export function ReviewReadyCard({
             </button>
           )}
           <span className="fws-apv-sum-item">成功 {card.succeeded}/{card.total}</span>
+          {card.failed > 0 && (
+            <>
+              <span className="fws-apv-sum-sep" aria-hidden="true">·</span>
+              <span className="fws-apv-sum-item">失败 {card.failed}</span>
+            </>
+          )}
           {typeof actualCredits === 'number' && actualCredits > 0 && (
             <>
               <span className="fws-apv-sum-sep" aria-hidden="true">·</span>
@@ -1137,7 +1349,7 @@ export function ReviewReadyCard({
               className="fws-agent-review-tile"
               onClick={(e) => {
                 e.stopPropagation()
-                onOpenNode(i.workspaceNodeId)
+                onOpenNode(i.workspaceNodeId, i.takeId)
               }}
               title={`预览 ${i.nodeTitle}`}
             >
@@ -1148,19 +1360,38 @@ export function ReviewReadyCard({
         </div>
       )}
 
+      {isFailed && firstError && (
+        <div className="fws-review-err-line" title={firstError}>
+          <AlertCircle size={12.5} style={{ flexShrink: 0 }} />
+          <span>失败原因：{firstError}</span>
+        </div>
+      )}
+
       {!isConfirmed && (
         <>
           <input
             className="fws-input"
             style={{ height: 28, fontSize: 11.5 }}
-            placeholder="可选：补充调整建议（留空则直接推进下一阶段）..."
+            placeholder={isFailed ? '失败说明（可选）' : '调整建议（可选）'}
             value={feedback}
             onChange={(e) => setFeedback(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !submitting && (feedback.trim() || isFailed)) {
+                e.preventDefault()
+                onContinue(feedback.trim() || undefined)
+              }
+            }}
           />
           <div className="fws-agent-card-foot">
             <button className="fws-btn is-sm is-cta" disabled={submitting} onClick={() => onContinue(feedback.trim() || undefined)}>
-              {submitting ? <Loader2 size={12} className="fws-spin" /> : <Play size={11.5} />}
-              确认满意，继续下一步
+              {submitting ? (
+                <Loader2 size={12} className="fws-spin" />
+              ) : feedback.trim() ? (
+                <Send size={11.5} />
+              ) : (
+                <Play size={11.5} />
+              )}
+              {feedback.trim() ? '发送' : isFailed ? '重试' : '继续下一步'}
             </button>
           </div>
         </>

@@ -48,6 +48,9 @@ public class AgentLlmClient {
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(15))
+            // 网关（NewAPI/nginx）对 HTTP/2 长连接的处理不稳，SSE 偶发 Connection reset；
+            // 固定 HTTP/1.1 让流式响应走最稳的经典长连接
+            .version(HttpClient.Version.HTTP_1_1)
             .build();
 
     public record ToolCall(String id, String name, String arguments) {}
@@ -121,10 +124,18 @@ public class AgentLlmClient {
                 .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
                 .build();
 
+        int maxAttempts = 2;
         StringBuilder contentBuf = new StringBuilder();
         StringBuilder reasoningBuf = new StringBuilder();
         Map<Integer, ToolCallAccumulator> toolAccumulators = new TreeMap<>();
         String finishReason = "stop";
+
+        for (int attempt = 1; ; attempt++) {
+            // 只有「一个增量都没收到」时才允许重试：已推给前端的正文/思考无法撤回，重试会造成重复
+            contentBuf.setLength(0);
+            reasoningBuf.setLength(0);
+            toolAccumulators.clear();
+            finishReason = "stop";
 
         try {
             HttpResponse<InputStream> response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream());
@@ -220,11 +231,25 @@ public class AgentLlmClient {
                     }
                 }
             }
-        } catch (BusinessException be) {
-            throw be;
-        } catch (Exception e) {
-            log.error("AgentLlmClient stream error: {}", e.getMessage(), e);
-            throw new BusinessException("LLM_STREAM_ERROR", "模型流式响应异常: " + e.getMessage());
+                break;
+            } catch (BusinessException be) {
+                throw be;
+            } catch (Exception e) {
+                boolean nothingStreamed = contentBuf.length() == 0
+                        && reasoningBuf.length() == 0 && toolAccumulators.isEmpty();
+                if (nothingStreamed && attempt < maxAttempts) {
+                    log.warn("AgentLlmClient 流式连接异常（第 {}/{} 次），尚未收到任何增量，{}ms 后重试: {}",
+                            attempt, maxAttempts, 600L * attempt, e.getMessage());
+                    try {
+                        Thread.sleep(600L * attempt);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                    continue;
+                }
+                log.error("AgentLlmClient stream error: {}", e.getMessage(), e);
+                throw new BusinessException("LLM_STREAM_ERROR", "模型流式响应异常: " + e.getMessage());
+            }
         }
 
         List<ToolCall> calls = new ArrayList<>();

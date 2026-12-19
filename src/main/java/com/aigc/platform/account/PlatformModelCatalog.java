@@ -31,7 +31,7 @@ public class PlatformModelCatalog {
     /** 优云智算模型 API 端点（视频与图像同域，共用一个积分账户） */
     private static final String COMPSHARE_BASE = "https://cp.compshare.cn";
 
-    /** Tokengine AI 网关（万相 3.0 视频，OpenAI Video 协议：/v1/videos） */
+    /** Tokengine AI 网关（文本 /v1/chat/completions、图像 /v1/images/generations、视频 /v1/videos） */
     private static final String TOKENGINE_BASE = "https://tokengineai.cn";
 
     /** 目录条目（family 决定探针形态；defaultBaseUrl 仅作展示与测试） */
@@ -46,14 +46,13 @@ public class PlatformModelCatalog {
      *
      * 这些条目仍保留在登记表中（catalog.get() 可查，便于排障与后续恢复），
      * 但不进入任何模型选择器，避免用户选中后才在生成时报错。
-     * 目前对应：方舟 Ark（图像 / 视频 / 文本均未接入 Key）、Tokengine（万相）、
+     * 目前对应：方舟 Ark（图像 / 视频未接入 Key）、
      * 云端工作流 ComfyUI（MiniMax H3 自建）、腾讯混元（3D 未接入 Key）。
      */
     private static final Set<String> DEFAULT_DISABLED = Set.of(
-            "deepseek-v4.1-flash", "doubao-seed-2.0-mini",
             "doubao-seedream-5-0-260128", "doubao-seedream-5-0-pro-260628",
             "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615",
-            "minimax-h3", "wan3.0-video-prime", "wan3.0-video", "hy-3d-3.0", "hy-3d-3.1");
+            "minimax-h3", "hy-3d-3.0", "hy-3d-3.1");
 
     /**
      * 已停用模型 ID 集合（来自 app.model.disabled，逗号分隔，优先于默认名单）
@@ -80,13 +79,17 @@ public class PlatformModelCatalog {
                         .collect(Collectors.toCollection(LinkedHashSet::new));
 
         register("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "导演 Agent · 工具编排 / 剧本 / 分镜", "TEXT",
-                "火山方舟 Ark", "openai-text", textBaseUrl, true);
-        register("doubao-seed-2.0-mini", "Doubao Seed 2.0 Mini", "文本创作 · 剧本 / 分镜 / 需求细化", "TEXT",
-                "火山方舟 Ark", "openai-text", textBaseUrl, true);
-        // 各模态第一条即前端选择器的默认模型：图像默认 Qwen-Image，视频默认 MiniMax H3（都走优云）
+                "Tokengine AI", "openai-text", textBaseUrl, true);
+        register("qwen/qwen4-max", "Qwen4 Max", "长剧本统筹 · 强推理 / 长上下文", "TEXT",
+                "Tokengine AI", "openai-text", textBaseUrl, true);
+        register("z-ai/glm-5.4", "GLM-5.4", "中文文案 · 分镜与对白润色", "TEXT",
+                "Tokengine AI", "openai-text", textBaseUrl, true);
+        register("kimi-k3", "Kimi K3", "超长剧本阅读 · 整季大纲统筹", "TEXT",
+                "Tokengine AI", "openai-text", textBaseUrl, true);
+        // 各模态第一条即前端选择器的默认模型：图像默认 Seedream 5.5（Tokengine），视频默认 MiniMax H3（优云）
+        register("doubao-seedream-5-5-261028", "Seedream 5.5（Tokengine）", "文生图 / 参考图生图 · 1K-4K", "IMAGE",
+                "Tokengine AI", "tokengine-image", TOKENGINE_BASE, true);
         register("qwen-image", "Qwen-Image", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
-                "优云智算 Compshare", "compshare-image", COMPSHARE_BASE, true);
-        register("doubao-seedream-5-5-261028", "Seedream 5.5（优云）", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
                 "优云智算 Compshare", "compshare-image", COMPSHARE_BASE, true);
         register("doubao-seedream-5-0-260128", "Doubao Seedream 5.0", "文生图 · 参考图", "IMAGE",
                 "火山方舟 Ark", "ark-image", imageBaseUrl, true);
@@ -115,6 +118,14 @@ public class PlatformModelCatalog {
         register("wan3.0-video-prime", "万相 3.0 Video Prime", "文生 / 首帧图生 · 480P-1080P · 高质量", "VIDEO",
                 "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
         register("wan3.0-video", "万相 3.0 Video", "文生 / 首帧图生 · 480P-1080P", "VIDEO",
+                "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
+        register("doubao-seedance-2-5-260628", "Seedance 2.5（Tokengine）", "文生视频 · 4-30 秒", "VIDEO",
+                "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
+        register("minimax/minimax-h3-highspeed", "MiniMax H3 Highspeed", "文生视频 · 480P / 768P · 4-15 秒", "VIDEO",
+                "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
+        register("alibaba/happywan-prime", "HappyWan Prime", "文生 / 首帧图生 · 480P-1080P · 高质量", "VIDEO",
+                "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
+        register("alibaba/happywan", "HappyWan", "文生 / 首帧图生 · 480P-1080P", "VIDEO",
                 "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
         register("hy-3d-3.0", "混元3D 3.0", "图生3D / 文生3D", "THREED",
                 "腾讯混元 TokenHub", "hunyuan", threedBaseUrl, true);
@@ -204,6 +215,7 @@ public class PlatformModelCatalog {
             case "compshare-image" -> "compshare-image";
             case "compshare-audio" -> "compshare-audio";
             case "tokengine-video" -> "tokengine-video";
+            case "tokengine-image" -> "tokengine-image";
             case "zealman" -> "zealman";
             case "hunyuan" -> "hunyuan";
             default -> null;

@@ -486,7 +486,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       previewTriggerSeq: s.previewTriggerSeq + 1,
     }))
     void import('./workflowStore').then(({ useWorkflowStore }) => {
-      useWorkflowStore.getState().openPreviewModal(nodeId)
+      useWorkflowStore.getState().openPreviewModal(nodeId, resolvedTake ?? undefined)
     })
   },
 

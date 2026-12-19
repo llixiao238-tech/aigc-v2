@@ -1,18 +1,18 @@
 /* ============================================================================
-   工作台正交原子工具契约（唯一真源 TOOL_BASE）
+   工作台精简工具契约（唯一真源 TOOL_BASE + 处理节点二级工具契约）
    设计原则：
-   1. 按底层模型/引擎机制合并，去掉仅靠提示词或参数区分的伪工具
-   2. 一级按目标模态分类：图像 / 视频 / 3D / 音频 / 文本（与全站模态色系一致）
-   3. 二级按工具层级显式分隔：生成（含生成式编辑与扩展）/ 专用模型 / 媒体工具
-   4. 模型是工具节点的一部分；未接通后端的工具保留占位与前端调参，标注「待接入」
+   1. 去掉 3D 与文本工具（文本统一由 Agent 完成），聚焦核心创作模态
+   2. 图像 / 视频一级仅保留「生成」与「处理」两类节点，所有处理能力收拢到统一处理节点内切换
+   3. 音频暂保持原有 4 个节点；剪辑台独立作为一级入口（承接多轨剪辑、视频抽帧、字幕烧录）
+   4. 保留 LEGACY_TOOL_ID_MAP + LEGACY_SUBTOOL_MAP，确保老项目节点无缝映射与展示
    ============================================================================ */
 
 export type ModalityKind = 'IMAGE' | 'VIDEO' | 'AUDIO' | 'DOCUMENT' | 'EDIT' | '3D'
 
-/** 一级菜单模态分类（5 大目标模态；剪辑台归入 VIDEO 的媒体工具分区） */
-export type ToolMenuModality = 'IMAGE' | 'VIDEO' | '3D' | 'AUDIO' | 'DOCUMENT'
+/** 一级菜单模态分类（图像 / 视频 / 音频 / 剪辑台） */
+export type ToolMenuModality = 'IMAGE' | 'VIDEO' | 'AUDIO' | 'EDIT'
 
-/** 二级菜单分区层级（3 层清晰分隔） */
+/** 二级菜单分区层级 */
 export type ToolSection = 'generate' | 'specialist' | 'utility'
 
 export type ToolTier = 'L2' | 'L1' | 'L0'
@@ -22,15 +22,15 @@ export interface AtomicToolDef {
   label: string
   /** 一级菜单归属模态 */
   menuModality: ToolMenuModality
-  /** 二级菜单所属分区：生成 / 专用模型 / 媒体工具 */
+  /** 菜单分组类型：生成 / 处理 / 工具 */
   section: ToolSection
-  /** 实际产物模态（多数等于 menuModality；剪辑台为 EDIT） */
+  /** 实际产物模态 */
   kind: ModalityKind
   tier: ToolTier
   cost: number
   /** 允许接入的源素材模态（用于画布节点拉线 & 素材预览弹窗自动过滤） */
   accepts: ModalityKind[]
-  /** 跨模态输入简短提示（如「视频→图」「音视频→文」） */
+  /** 简短说明或跨模态提示 */
   sourceHint?: string
   /** 默认模型标识 */
   defaultModel: string
@@ -46,6 +46,37 @@ export interface AtomicToolDef {
   presets?: string[]
   /** 当前阶段后端已真实接通执行 */
   backendReady?: boolean
+}
+
+/** 处理节点（image.process / video.process）内置的二级工具定义 */
+export interface ProcessSubToolDef {
+  id: string
+  /** 二级工具独立名称（选中后直接作为节点标题展示，不带「图像处理」前缀） */
+  label: string
+  /** 左侧细栏悬停短说明 */
+  hint: string
+  /** 图标键（在 ProcessNodeStudio 中映射到 lucide 图标） */
+  icon:
+    | 'edit'
+    | 'outpaint'
+    | 'upscale'
+    | 'crop'
+    | 'color_grade'
+    | 'relight'
+    | 'enhance'
+    | 'lipsync'
+    | 'character_drive'
+  tier: ToolTier
+  cost: number
+  defaultModel: string
+  /** 从 MODEL_CATALOG 中检索可选模型时复用的 toolId 列表 */
+  modelToolIds: string[]
+  /** 是否支持空间涂抹蒙版 */
+  spatial?: boolean
+  /** 是否属于本地即时处理工具 */
+  isLocal?: boolean
+  /** 底部主操作按钮文案 */
+  actionLabel: string
 }
 
 export const MODALITY_COLOR: Record<ModalityKind, string> = {
@@ -75,23 +106,155 @@ export const MODALITY_LABEL: Record<ModalityKind, string> = {
   '3D': '3D',
 }
 
-export const TOOL_MENU_MODALITIES: ToolMenuModality[] = ['IMAGE', 'VIDEO', '3D', 'AUDIO', 'DOCUMENT']
+export const TOOL_MENU_MODALITIES: ToolMenuModality[] = ['IMAGE', 'VIDEO', 'AUDIO', 'EDIT']
 
 export const TOOL_MENU_MODALITY_LABEL: Record<ToolMenuModality, string> = {
   IMAGE: '图像',
   VIDEO: '视频',
-  '3D': '3D',
   AUDIO: '音频',
-  DOCUMENT: '文本',
+  EDIT: '剪辑台',
 }
 
 export const TOOL_SECTIONS: ToolSection[] = ['generate', 'specialist', 'utility']
 
 export const TOOL_SECTION_LABEL: Record<ToolSection, string> = {
   generate: '生成',
-  specialist: '专用模型',
-  utility: '媒体工具',
+  specialist: '处理',
+  utility: '工具',
 }
+
+/** 图像处理节点（image.process）6 个内置二级工具 */
+export const IMAGE_PROCESS_SUBTOOLS: ProcessSubToolDef[] = [
+  {
+    id: 'edit',
+    label: '局部编辑',
+    hint: '涂抹重绘、擦除去物与局部改图',
+    icon: 'edit',
+    tier: 'L2',
+    cost: 20,
+    defaultModel: 'doubao-seedream-5-0-pro-260628',
+    modelToolIds: ['image.edit'],
+    spatial: true,
+    actionLabel: '应用局部编辑',
+  },
+  {
+    id: 'outpaint',
+    label: '智能扩图',
+    hint: '按目标比例或倍率自然延展画面边缘',
+    icon: 'outpaint',
+    tier: 'L2',
+    cost: 20,
+    defaultModel: 'doubao-seedream-5-0-pro-260628',
+    modelToolIds: ['image.edit'],
+    actionLabel: '应用智能扩图',
+  },
+  {
+    id: 'upscale',
+    label: '图像超分',
+    hint: '2x / 3x / 4x 放大与细节精修',
+    icon: 'upscale',
+    tier: 'L1',
+    cost: 15,
+    defaultModel: 'seedvr-image',
+    modelToolIds: ['image.upscale'],
+    actionLabel: '应用超分',
+  },
+  {
+    id: 'crop',
+    label: '画面裁切',
+    hint: '按画幅比例裁切与旋转翻转',
+    icon: 'crop',
+    tier: 'L0',
+    cost: 0,
+    defaultModel: '本地裁切',
+    modelToolIds: ['image.crop'],
+    isLocal: true,
+    actionLabel: '应用裁切',
+  },
+  {
+    id: 'color_grade',
+    label: '调色',
+    hint: '参考图迁色或手动曝光/饱和度/色温精调',
+    icon: 'color_grade',
+    tier: 'L1',
+    cost: 4,
+    defaultModel: 'ic-color-pro',
+    modelToolIds: ['image.edit'],
+    actionLabel: '应用调色',
+  },
+  {
+    id: 'relight',
+    label: '重打光',
+    hint: '灯光预设与交互式光源点重塑光影氛围',
+    icon: 'relight',
+    tier: 'L2',
+    cost: 15,
+    defaultModel: 'ic-light-v2',
+    modelToolIds: ['image.edit'],
+    actionLabel: '应用重打光',
+  },
+]
+
+/** 视频处理节点（video.process）5 个内置二级工具 */
+export const VIDEO_PROCESS_SUBTOOLS: ProcessSubToolDef[] = [
+  {
+    id: 'edit',
+    label: '视频编辑',
+    hint: '涂抹框选或文字指令局部改视频与风格重绘',
+    icon: 'edit',
+    tier: 'L2',
+    cost: 35,
+    defaultModel: 'kling-o1-edit',
+    modelToolIds: ['video.edit'],
+    spatial: true,
+    actionLabel: '应用视频编辑',
+  },
+  {
+    id: 'enhance',
+    label: '视频增强',
+    hint: '超分放大、60fps 补帧与去闪烁防抖',
+    icon: 'enhance',
+    tier: 'L1',
+    cost: 35,
+    defaultModel: 'seedvr-2',
+    modelToolIds: ['video.enhance'],
+    actionLabel: '应用视频增强',
+  },
+  {
+    id: 'lipsync',
+    label: '口型同步',
+    hint: '驱动音轨精准对齐人物口型与表情联动',
+    icon: 'lipsync',
+    tier: 'L2',
+    cost: 20,
+    defaultModel: 'kling-lipsync',
+    modelToolIds: ['video.lipsync'],
+    actionLabel: '应用口型同步',
+  },
+  {
+    id: 'character_drive',
+    label: '角色驱动 / 换脸',
+    hint: '角色替换、动作迁移与视频换脸融合',
+    icon: 'character_drive',
+    tier: 'L2',
+    cost: 45,
+    defaultModel: 'wan-animate-2.2',
+    modelToolIds: ['video.character_drive', 'video.face_swap'],
+    actionLabel: '应用角色驱动',
+  },
+  {
+    id: 'crop',
+    label: '画幅重构',
+    hint: '可视化裁切画幅、旋转翻转与主体追踪',
+    icon: 'crop',
+    tier: 'L0',
+    cost: 0,
+    defaultModel: 'FFmpeg Reframe',
+    modelToolIds: ['video.crop'],
+    isLocal: true,
+    actionLabel: '应用画幅重构',
+  },
+]
 
 export const TOOL_BASE: AtomicToolDef[] = [
   /* ===================== 图像（IMAGE） ===================== */
@@ -103,7 +266,7 @@ export const TOOL_BASE: AtomicToolDef[] = [
     kind: 'IMAGE',
     tier: 'L2',
     cost: 10,
-    accepts: ['IMAGE', 'DOCUMENT', '3D'],
+    accepts: ['IMAGE', 'DOCUMENT'],
     defaultModel: 'qwen-image',
     models: ['qwen-image', 'doubao-seedream-5-0-260128', 'doubao-seedream-5-0-pro-260628'],
     catalogKey: 'image',
@@ -112,91 +275,19 @@ export const TOOL_BASE: AtomicToolDef[] = [
     backendReady: true,
   },
   {
-    id: 'image.edit',
-    label: '图像编辑 / 扩图',
+    id: 'image.process',
+    label: '图像处理',
     menuModality: 'IMAGE',
-    section: 'generate',
+    section: 'specialist',
     kind: 'IMAGE',
     tier: 'L2',
     cost: 20,
     accepts: ['IMAGE'],
+    sourceHint: '6 项处理',
     defaultModel: 'doubao-seedream-5-0-pro-260628',
-    models: ['doubao-seedream-5-0-pro-260628', 'qwen-image'],
-    catalogKey: 'image',
+    models: ['doubao-seedream-5-0-pro-260628', 'seedvr-image'],
     spatial: true,
-    slots: ['底图', '空间蒙版 / 扩图框'],
-    presets: ['涂抹重绘', '擦除去物', 'AI 重打光', '智能扩图'],
-  },
-  {
-    id: 'image.upscale',
-    label: '图像超分',
-    menuModality: 'IMAGE',
-    section: 'specialist',
-    kind: 'IMAGE',
-    tier: 'L1',
-    cost: 15,
-    accepts: ['IMAGE'],
-    defaultModel: 'seedvr-image',
-    models: ['seedvr-image', 'magnific-creative'],
-    slots: ['底图', '倍率'],
-    presets: ['2x 超分', '4x 精修', '去噪修复'],
-  },
-  {
-    id: 'image.matting',
-    label: '智能抠图',
-    menuModality: 'IMAGE',
-    section: 'specialist',
-    kind: 'IMAGE',
-    tier: 'L1',
-    cost: 2,
-    accepts: ['IMAGE'],
-    defaultModel: 'birefnet-hr',
-    models: ['birefnet-hr', 'sam-2.1'],
-    slots: ['底图'],
-    presets: ['主体去背', '人像发丝', '输出 Alpha 蒙版'],
-  },
-  {
-    id: 'image.control_map',
-    label: '结构图提取',
-    menuModality: 'IMAGE',
-    section: 'specialist',
-    kind: 'IMAGE',
-    tier: 'L1',
-    cost: 2,
-    accepts: ['IMAGE', '3D'],
-    defaultModel: 'depth-anything-v2',
-    models: ['depth-anything-v2', 'dwpose'],
-    slots: ['底图'],
-    presets: ['深度图', '线稿', '骨骼姿态', '法线'],
-  },
-  {
-    id: 'media.extract_frames',
-    label: '视频抽帧',
-    menuModality: 'IMAGE',
-    section: 'utility',
-    kind: 'IMAGE',
-    tier: 'L0',
-    cost: 0,
-    accepts: ['VIDEO', 'EDIT'],
-    sourceHint: '视频→图',
-    defaultModel: '本地抽帧',
-    models: ['本地抽帧'],
-    slots: ['视频', '抽帧位置'],
-    presets: ['首帧', '尾帧', '等间隔关键帧'],
-  },
-  {
-    id: 'image.crop',
-    label: '画面裁切',
-    menuModality: 'IMAGE',
-    section: 'utility',
-    kind: 'IMAGE',
-    tier: 'L0',
-    cost: 0,
-    accepts: ['IMAGE'],
-    defaultModel: '本地裁切',
-    models: ['本地裁切'],
-    slots: ['底图', '目标比例'],
-    presets: ['16:9', '9:16', '1:1', '4:3'],
+    slots: ['底图', '二级工具参考输入'],
   },
 
   /* ===================== 视频（VIDEO） ===================== */
@@ -208,7 +299,7 @@ export const TOOL_BASE: AtomicToolDef[] = [
     kind: 'VIDEO',
     tier: 'L2',
     cost: 40,
-    accepts: ['IMAGE', 'VIDEO', 'DOCUMENT', '3D', 'EDIT'],
+    accepts: ['IMAGE', 'VIDEO', 'DOCUMENT', 'EDIT'],
     defaultModel: 'MiniMax-H3',
     models: ['MiniMax-H3', 'doubao-seedance-2-0-260128', 'wan3.0-video'],
     catalogKey: 'video',
@@ -217,137 +308,22 @@ export const TOOL_BASE: AtomicToolDef[] = [
     backendReady: true,
   },
   {
-    id: 'video.edit',
-    label: '视频编辑 / 重绘',
+    id: 'video.process',
+    label: '视频处理',
     menuModality: 'VIDEO',
-    section: 'generate',
+    section: 'specialist',
     kind: 'VIDEO',
     tier: 'L2',
     cost: 35,
-    accepts: ['VIDEO', 'EDIT'],
+    accepts: ['VIDEO', 'EDIT', 'IMAGE', 'AUDIO'],
+    sourceHint: '5 项处理',
     defaultModel: 'kling-o1-edit',
-    models: ['kling-o1-edit', 'wan-vace', 'runway-aleph'],
+    models: ['kling-o1-edit', 'seedvr-2', 'kling-lipsync', 'wan-animate-2.2'],
     spatial: true,
-    slots: ['源视频', '空间蒙版 / 风格参考'],
-    presets: ['局部增删改', '全片风格重绘', '运镜重定向'],
-  },
-  {
-    id: 'video.enhance',
-    label: '视频增强',
-    menuModality: 'VIDEO',
-    section: 'specialist',
-    kind: 'VIDEO',
-    tier: 'L1',
-    cost: 35,
-    accepts: ['VIDEO', 'EDIT'],
-    defaultModel: 'seedvr-2',
-    models: ['seedvr-2', 'topaz-video-ai'],
-    slots: ['视频', '倍率 / 帧率'],
-    presets: ['2x 超分', '4x 超分', '补帧 60fps', '超分 + 补帧'],
-  },
-  {
-    id: 'video.lipsync',
-    label: '口型同步',
-    menuModality: 'VIDEO',
-    section: 'specialist',
-    kind: 'VIDEO',
-    tier: 'L2',
-    cost: 20,
-    accepts: ['VIDEO', 'AUDIO', 'EDIT'],
-    defaultModel: 'kling-lipsync',
-    models: ['kling-lipsync', 'latentsync-1.6'],
-    slots: ['人物视频', '驱动音轨'],
-    presets: ['对白口型', '旁白配音'],
-  },
-  {
-    id: 'video.character_drive',
-    label: '角色驱动 / 替换',
-    menuModality: 'VIDEO',
-    section: 'specialist',
-    kind: 'VIDEO',
-    tier: 'L2',
-    cost: 45,
-    accepts: ['IMAGE', 'VIDEO', 'EDIT'],
-    defaultModel: 'wan-animate-2.2',
-    models: ['wan-animate-2.2', 'kling-motion'],
-    slots: ['角色参考图', '动作表演视频'],
-    presets: ['动作迁移', '场景内角色替换'],
-  },
-  {
-    id: 'video.face_swap',
-    label: '视频换脸',
-    menuModality: 'VIDEO',
-    section: 'specialist',
-    kind: 'VIDEO',
-    tier: 'L1',
-    cost: 12,
-    accepts: ['IMAGE', 'VIDEO', 'EDIT'],
-    defaultModel: 'facefusion-3',
-    models: ['facefusion-3'],
-    slots: ['目标视频', '人脸参考图'],
-    presets: ['单人换脸', '保留光影增强'],
-  },
-  {
-    id: 'video.subtitle',
-    label: '字幕烧录',
-    menuModality: 'VIDEO',
-    section: 'utility',
-    kind: 'VIDEO',
-    tier: 'L0',
-    cost: 0,
-    accepts: ['VIDEO', 'DOCUMENT', 'EDIT'],
-    defaultModel: 'FFmpeg Subtitle',
-    models: ['FFmpeg Subtitle'],
-    slots: ['视频', '字幕文档'],
-    presets: ['中文字幕', '双语字幕'],
-  },
-  {
-    id: 'video.crop',
-    label: '视频裁切 / 重构',
-    menuModality: 'VIDEO',
-    section: 'utility',
-    kind: 'VIDEO',
-    tier: 'L0',
-    cost: 0,
-    accepts: ['VIDEO', 'EDIT'],
-    defaultModel: 'FFmpeg Reframe',
-    models: ['FFmpeg Reframe'],
-    slots: ['视频', '目标画幅'],
-    presets: ['9:16 主体居中', '16:9 裁切', '1:1'],
-  },
-  {
-    id: 'edit.timeline',
-    label: '送入剪辑台',
-    menuModality: 'VIDEO',
-    section: 'utility',
-    kind: 'EDIT',
-    tier: 'L0',
-    cost: 0,
-    accepts: ['VIDEO', 'AUDIO', 'IMAGE', 'EDIT'],
-    defaultModel: '多轨剪辑台',
-    models: ['多轨剪辑台'],
-    slots: ['多段视频 / 音轨'],
-    backendReady: true,
+    slots: ['源视频', '二级工具参考输入'],
   },
 
-  /* ===================== 3D ===================== */
-  {
-    id: 'threed.generate',
-    label: '3D 生成',
-    menuModality: '3D',
-    section: 'generate',
-    kind: '3D',
-    tier: 'L2',
-    cost: 25,
-    accepts: ['IMAGE', 'DOCUMENT'],
-    defaultModel: 'hy-3d-3.1',
-    models: ['hy-3d-3.1', 'hy-3d-3.0', 'tripo-2.5'],
-    catalogKey: 'threed',
-    slots: ['参考图或文本描述'],
-    presets: ['图生 3D', '文生 3D', '高精度网格'],
-  },
-
-  /* ===================== 音频（AUDIO） ===================== */
+  /* ===================== 音频（AUDIO · 暂不调整） ===================== */
   {
     id: 'audio.tts',
     label: '语音合成 (TTS)',
@@ -408,54 +384,44 @@ export const TOOL_BASE: AtomicToolDef[] = [
     presets: ['智能降噪', '人声伴奏分离', '响度标准化', '时长对齐'],
   },
 
-  /* ===================== 文本（DOCUMENT） ===================== */
+  /* ===================== 剪辑台（EDIT · 独立一级入口） ===================== */
   {
-    id: 'text.llm',
-    label: '大模型 (LLM / VLM)',
-    menuModality: 'DOCUMENT',
-    section: 'generate',
-    kind: 'DOCUMENT',
-    tier: 'L2',
-    cost: 1,
-    accepts: ['DOCUMENT', 'IMAGE', 'VIDEO', 'EDIT'],
-    defaultModel: 'deepseek-v4.1-flash',
-    models: ['deepseek-v4.1-flash', 'doubao-seed-2.0-mini'],
-    catalogKey: 'text',
-    slots: ['指令提示词', '可选文本 / 图像 / 视频输入'],
-    presets: ['自由指令', '反推提示词', '拆解分镜', '翻译润色', '一致性核查'],
-  },
-  {
-    id: 'audio.asr',
-    label: '语音转文字 (ASR)',
-    menuModality: 'DOCUMENT',
-    section: 'specialist',
-    kind: 'DOCUMENT',
-    tier: 'L1',
-    cost: 1,
-    accepts: ['AUDIO', 'VIDEO', 'EDIT'],
-    sourceHint: '音视频→文',
-    defaultModel: 'sensevoice-large',
-    models: ['sensevoice-large', 'whisper-large-v3'],
-    slots: ['音频 / 视频'],
-    presets: ['带时间码字幕', '纯文本逐字稿', '双语转录'],
+    id: 'edit.timeline',
+    label: '剪辑台',
+    menuModality: 'EDIT',
+    section: 'utility',
+    kind: 'EDIT',
+    tier: 'L0',
+    cost: 0,
+    accepts: ['VIDEO', 'AUDIO', 'IMAGE', 'EDIT'],
+    sourceHint: '抽帧 / 字幕 / 成片',
+    defaultModel: '多轨剪辑台',
+    models: ['多轨剪辑台'],
+    slots: ['多段视频 / 音轨 / 字幕'],
+    backendReady: true,
   },
 ]
 
-/** 兼容旧版画布工作流已保存的 toolId，保证老项目无缝打开与运行 */
+/** 兼容旧版画布工作流已保存的 toolId，保证老项目无缝打开与定位到对应二级工具 */
 const LEGACY_TOOL_ID_MAP: Record<string, string> = {
+  // 图像生成
   'image.text2image': 'image.generate',
   'image.sketch': 'image.generate',
   'image.restyle': 'image.generate',
   'image.cover': 'image.generate',
   'script.subject': 'image.generate',
   'script.storyboard': 'image.generate',
-  'image.inpaint': 'image.edit',
-  'image.reframe': 'image.edit',
-  'image.restore': 'image.upscale',
-  'media.extract_map': 'image.control_map',
-  'media.firstframe': 'media.extract_frames',
-  'media.lastframe': 'media.extract_frames',
-  'media.keyframes': 'media.extract_frames',
+  // 图像处理（原各独立图像编辑/专用/工具节点 → 统一 image.process）
+  'image.edit': 'image.process',
+  'image.inpaint': 'image.process',
+  'image.reframe': 'image.process',
+  'image.upscale': 'image.process',
+  'image.restore': 'image.process',
+  'image.matting': 'image.process',
+  'image.crop': 'image.process',
+  'image.control_map': 'image.process',
+  'media.extract_map': 'image.process',
+  // 视频生成
   'video.text2video': 'video.generate',
   'video.i2v': 'video.generate',
   'video.keyframes': 'video.generate',
@@ -463,33 +429,108 @@ const LEGACY_TOOL_ID_MAP: Record<string, string> = {
   'video.extend': 'video.generate',
   'video.effect': 'video.generate',
   'script.to_video': 'video.generate',
-  'video.inpaint': 'video.edit',
-  'video.restyle': 'video.edit',
-  'video.camera': 'video.edit',
-  'video.upscale': 'video.enhance',
-  'video.motion_transfer': 'video.character_drive',
-  'video.reframe': 'video.crop',
+  // 视频处理（原各独立视频编辑/专用/裁切节点 → 统一 video.process）
+  'video.edit': 'video.process',
+  'video.inpaint': 'video.process',
+  'video.restyle': 'video.process',
+  'video.camera': 'video.process',
+  'video.enhance': 'video.process',
+  'video.upscale': 'video.process',
+  'video.lipsync': 'video.process',
+  'video.character_drive': 'video.process',
+  'video.motion_transfer': 'video.process',
+  'video.face_swap': 'video.process',
+  'video.crop': 'video.process',
+  'video.reframe': 'video.process',
+  // 抽帧与字幕烧录统一收敛至剪辑台
+  'media.extract_frames': 'edit.timeline',
+  'media.firstframe': 'edit.timeline',
+  'media.lastframe': 'edit.timeline',
+  'media.keyframes': 'edit.timeline',
+  'video.subtitle': 'edit.timeline',
+  'edit.beat': 'edit.timeline',
+  'edit.export_ab': 'edit.timeline',
+  // 音频
   'audio.voice_clone': 'audio.tts',
   'audio.bgm': 'audio.music',
   'audio.master': 'audio.process',
   'audio.fit': 'audio.process',
-  'script.shots': 'text.llm',
-  'image.to_prompt': 'text.llm',
-  'image.caption': 'text.llm',
-  'doc.translate': 'text.llm',
-  'doc.voice_script': 'text.llm',
-  'doc.to_prompt': 'text.llm',
-  'doc.to_memory': 'text.llm',
-  'qc.consistency': 'text.llm',
-  'qc.defect': 'text.llm',
-  'qc.safety': 'text.llm',
-  'edit.beat': 'edit.timeline',
-  'edit.export_ab': 'edit.timeline',
+}
+
+/** 旧独立处理节点 ID → 对应新二级工具 ID */
+const LEGACY_SUBTOOL_MAP: Record<string, string> = {
+  'image.edit': 'edit',
+  'image.inpaint': 'edit',
+  'image.reframe': 'outpaint',
+  'image.upscale': 'upscale',
+  'image.restore': 'upscale',
+  'image.matting': 'edit',
+  'image.crop': 'crop',
+  'image.control_map': 'edit',
+  'media.extract_map': 'edit',
+  'video.edit': 'edit',
+  'video.inpaint': 'edit',
+  'video.restyle': 'edit',
+  'video.camera': 'edit',
+  'video.enhance': 'enhance',
+  'video.upscale': 'enhance',
+  'video.lipsync': 'lipsync',
+  'video.character_drive': 'character_drive',
+  'video.motion_transfer': 'character_drive',
+  'video.face_swap': 'character_drive',
+  'video.crop': 'crop',
+  'video.reframe': 'crop',
+}
+
+export function canonicalToolId(id?: string | null): string {
+  if (!id) return ''
+  return LEGACY_TOOL_ID_MAP[id] || id
 }
 
 export function findToolById(id: string): AtomicToolDef | undefined {
-  const canonicalId = LEGACY_TOOL_ID_MAP[id] || id
-  return TOOL_BASE.find((t) => t.id === canonicalId)
+  const canonical = canonicalToolId(id)
+  return TOOL_BASE.find((t) => t.id === canonical)
+}
+
+/** 判断节点是否为统一处理节点（含兼容的老独立处理节点 ID） */
+export function isProcessTool(toolId?: string | null): boolean {
+  const c = canonicalToolId(toolId)
+  return c === 'image.process' || c === 'video.process'
+}
+
+export function getProcessSubTools(toolId?: string | null): ProcessSubToolDef[] {
+  const c = canonicalToolId(toolId)
+  if (c === 'image.process') return IMAGE_PROCESS_SUBTOOLS
+  if (c === 'video.process') return VIDEO_PROCESS_SUBTOOLS
+  return []
+}
+
+export function resolveLegacySubTool(toolId?: string | null): string | undefined {
+  if (!toolId) return undefined
+  return LEGACY_SUBTOOL_MAP[toolId]
+}
+
+/** 解析处理节点当前选中的二级工具（默认选中第 1 个） */
+export function resolveProcessSubTool(
+  toolId?: string | null,
+  extraSubTool?: unknown,
+): ProcessSubToolDef | undefined {
+  const list = getProcessSubTools(toolId)
+  if (!list.length) return undefined
+  const want =
+    (typeof extraSubTool === 'string' && extraSubTool) ||
+    resolveLegacySubTool(toolId) ||
+    list[0].id
+  return list.find((s) => s.id === want) || list[0]
+}
+
+/** 判断标题是否为系统默认工具标题（用于切换二级工具时自动更新标题，不覆盖用户手动重命名） */
+export function isDefaultProcessTitle(title: string): boolean {
+  const t = title.trim()
+  if (!t || t === '图像处理' || t === '视频处理') return true
+  if (IMAGE_PROCESS_SUBTOOLS.some((s) => s.label === t)) return true
+  if (VIDEO_PROCESS_SUBTOOLS.some((s) => s.label === t)) return true
+  return false
 }
 
 export interface ToolSectionGroup {
@@ -508,9 +549,9 @@ export interface ToolModalityMenuGroup {
 }
 
 /**
- * 构建「一级模态 × 二级工具层级分区」菜单结构。
- * - 不传 sourceKind：返回全量工具（画布空白处右键 / 底部 + 添加节点）
- * - 传入 sourceKind：仅保留接受该源模态的工具，且优先把与源模态一致的分组排在最前（画布串联下游 / 素材预览工具栏）
+ * 构建一级模态分组清单（单层直选菜单与素材预览面板共用）。
+ * - 不传 sourceKind：返回全量工具（画布空白右键 / 底部 + 添加节点）
+ * - 传入 sourceKind：仅保留接受该源模态的工具，且优先把与源模态一致的分组排在最前
  */
 export function getToolMenuGroups(sourceKind?: ModalityKind | null): ToolModalityMenuGroup[] {
   const filtered = sourceKind
@@ -518,11 +559,9 @@ export function getToolMenuGroups(sourceKind?: ModalityKind | null): ToolModalit
     : TOOL_BASE
 
   const preferredModality: ToolMenuModality | null =
-    sourceKind === 'EDIT'
-      ? 'VIDEO'
-      : sourceKind && TOOL_MENU_MODALITIES.includes(sourceKind as ToolMenuModality)
-        ? (sourceKind as ToolMenuModality)
-        : null
+    sourceKind && TOOL_MENU_MODALITIES.includes(sourceKind as ToolMenuModality)
+      ? (sourceKind as ToolMenuModality)
+      : null
 
   const orderedModalities = preferredModality
     ? [preferredModality, ...TOOL_MENU_MODALITIES.filter((m) => m !== preferredModality)]
