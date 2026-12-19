@@ -1,0 +1,191 @@
+{
+  "projectId": 6,
+  "assets": {
+    "CHAR_OLD_bride_3view": {
+      "id": "CHAR_OLD_bride_3view",
+      "role": "P2 角色原版 · 黄衣女杀手三视图",
+      "mediaType": "IMAGE",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "aspectRatio": "16:9",
+      "jobId": 60,
+      "fileRef": "generated/60/a316e3a5-2c82-405e-be4c-cf603028faa9.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\CHAR_OLD_bride_3view.png",
+      "prompt": "1990年代独立动作电影35mm柯达胶片服化道定妆标准三视图，同一位原创虚构的欧美年轻女性演员的正面、正侧面、背面三个全身像等距并排站在简洁均匀的浅暖灰影棚幕布前。演员约27岁，全新原创东欧冷峻长相骨相（柔和立体的下颌线、深邃灰绿眼眸、自然未修饰真实肤质与细微纹理、绝非任何知名影星肖像也绝非磨皮AI网红脸），一头利落干练的深蜜糖棕齐肩微卷短发。身穿极有辨识度的纯正高饱和明黄色修身拉链机车皮质/弹力紧身连体服（简洁纯黄主体配黑色立领、黑色拉链与黑色袖口，无侧边条纹），脚穿干练的复古黑色皮短靴。全程双手自然空手垂落，绝无任何武器或道具。真实35mm胶片颗粒与柔和实拍棚光，三面服装人物100%一致，无文字标注。",
+      "references": []
+    },
+    "CHAR_NEW_szgirl_3view": {
+      "id": "CHAR_NEW_szgirl_3view",
+      "role": "P2 角色新版 · 高马尾深圳校服少女三视图",
+      "mediaType": "IMAGE",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "aspectRatio": "16:9",
+      "jobId": 57,
+      "fileRef": "generated/57/4351298e-1f27-4b9b-a2b3-5764d2a31130.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\CHAR_NEW_szgirl_3view.png",
+      "prompt": "1990至2000年代华语35mm实拍电影定妆标准三视图，同一位中国少女演员的正面、正侧面、背面三个全身像等距并排站在简洁均匀的浅暖灰影棚幕布前。少女约17至18岁，完全真实耐看的东亚电影演员骨相（自然清瘦鹅蛋脸、真实未磨皮哑光肤质、自然眉眼、绝无锥子脸大眼美瞳网红妆或AI塑料平滑感），黑发利落扎成蓬松自然的高马尾、鬓角带几缕碎发，神情清冷倔强平静直视前方。身穿极具真实感的经典深圳中学蓝白拼接宽松款拉链运动校服套装（藏青蓝色肩袖与翻领、胸前纯白拼接、深蓝与细白侧边竖条纹宽松运动裤，左胸仅有一枚极小简洁几何蓝白微标、绝无乱码汉字），脚穿微旧干净的白色复古运动鞋。双手自然空手垂落，绝无武士刀、无任何武器。真实35mm柯达电影胶片细腻颗粒与柔和影棚平光，三视角完全一致，无文字。",
+      "references": []
+    },
+    "S03_OLD_frame": {
+      "id": "S03_OLD_frame",
+      "role": "P2 镜03原版首帧 · 黄衣女杀手推门进餐馆",
+      "mediaType": "IMAGE",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "aspectRatio": "16:9",
+      "jobId": 61,
+      "fileRef": "generated/61/0b701255-8cf4-41d4-8115-4597fcf87f8a.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\S03_OLD_frame.png",
+      "prompt": "1990年代美国复古独立电影35mm柯达5219胶片实拍剧照，中景略低机位平视镜头，真实老电影光学质感与细腻胶片颗粒、暗部微青绿与暖琥珀高光，绝无AI光滑磨皮与数码CG感。场景位于一家1950年代洛杉矶深夜美式复古小餐馆内部入口处：带银色金属边框的透明玻璃大门刚被从外利落推开，门框顶部挂着一枚晃动的复古小铜铃，玻璃窗外是深夜街头红蓝霓虹灯牌的迷离光学散焦；餐馆内地面为黑白复古棋盘格瓷砖，暖黄色复古吊灯投下浓郁电影光影，远处浅景深虚化背景里隐约可见红色皮质卡座与两名模糊的黑西装男子身影。严格保持图1中的原创欧美女性角色（深蜜糖棕齐肩微卷短发、高饱和明黄色黑领修身拉链紧身连体服、双手空手无任何道具），她右手刚推开玻璃门框、左手自然插兜，逆着门外冷色夜光大步稳健踏入餐馆门槛，眼神冷峻犀利直扫向前方卡座，真实衣料褶皱与实拍自然光影。",
+      "references": [
+        "generated/60/a316e3a5-2c82-405e-be4c-cf603028faa9.png"
+      ]
+    },
+    "S03_NEW_frame": {
+      "id": "S03_NEW_frame",
+      "role": "P2 镜03新版首帧 · 高马尾深圳校服少女推门进餐馆",
+      "mediaType": "IMAGE",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "aspectRatio": "16:9",
+      "jobId": 63,
+      "fileRef": "generated/63/82cd6306-c2a3-4761-906d-cf0f5bbe5902.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\S03_NEW_frame.png",
+      "prompt": "1990年代复古独立电影35mm柯达5219胶片实拍剧照。严格100%保持图1中1950年代洛杉矶深夜美式复古小餐馆的一切背景元素原样不动：被推开的银框玻璃大门、门顶小铜铃、窗外红蓝霓虹散焦夜色、暖黄复古吊灯、黑白棋盘格地砖，以及画面右侧远处红色皮质卡座内相对而坐的两名穿黑色西装的西方成年男子（必须100%保留这两名黑西装男子的外貌、西装与坐姿，绝不能更改背景卡座里的任何人！）。只将前景门口唯一的那位黄衣女性人物精准替换为图2中扎高马尾、身穿经典蓝白拼接宽松款深圳运动校服套装的中国少女演员：严格保持真实未修饰的东亚电影演员自然骨相与哑光真实肤质（绝非AI网红脸），保持与图1一致的酷飒推门迈步姿态——右手扶推开的玻璃门框、左手插在校服口袋里，逆着门外夜色霓虹大步踏入餐馆门槛，高马尾与宽松蓝白校服自然垂坠带出真实褶皱，神情清冷凌厉直视右侧卡座里的黑西装男子，全程空手无任何道具，浓郁真实的35mm复古电影胶片质感。",
+      "references": [
+        "generated/61/0b701255-8cf4-41d4-8115-4597fcf87f8a.png",
+        "generated/57/4351298e-1f27-4b9b-a2b3-5764d2a31130.png"
+      ]
+    },
+    "V03_OLD_seedance": {
+      "id": "V03_OLD_seedance",
+      "role": "P2 镜03原版视频 · Seedance 2.5",
+      "mediaType": "VIDEO",
+      "model": "doubao-seedance-2-5-260628",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "jobId": 64,
+      "fileRef": "generated/64/0c766aeb-7162-42f0-8a03-e3d00b757239.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\V03_OLD_seedance.mp4",
+      "prompt": "1990年代35mm柯达电影胶片实拍质感，平稳克制的电影轨道缓速后拉跟拍。穿高饱和明黄色黑领修身紧身连体服的短发欧美女性角色手扶推开的玻璃门，左手插兜大步沉稳跨入美式复古小餐馆，头顶小铜铃随推门微微摇晃，玻璃门在身后缓缓闭合，暖黄吊灯光晕自然掠过她真实立体未修饰的脸庞与衣料褶皱，她冷峻凌厉的目光从左向右扫视前方卡座，全程空手无武器，面部特征与服装高度稳定不畸变，真实电影光学景深与细腻胶片颗粒。",
+      "references": [
+        "generated/61/0b701255-8cf4-41d4-8115-4597fcf87f8a.png"
+      ]
+    },
+    "V03_OLD_happywan": {
+      "id": "V03_OLD_happywan",
+      "role": "P2 镜03原版视频 · HappyWan Prime",
+      "mediaType": "VIDEO",
+      "model": "alibaba/happywan-prime",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "jobId": 65,
+      "fileRef": "generated/65/4ff06154-3583-4d62-a361-b9948726efac.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\V03_OLD_happywan.mp4",
+      "prompt": "1990年代35mm柯达电影胶片实拍质感，平稳克制的电影轨道缓速后拉跟拍。穿高饱和明黄色黑领修身紧身连体服的短发欧美女性角色手扶推开的玻璃门，左手插兜大步沉稳跨入美式复古小餐馆，头顶小铜铃随推门微微摇晃，玻璃门在身后缓缓闭合，暖黄吊灯光晕自然掠过她真实立体未修饰的脸庞与衣料褶皱，她冷峻凌厉的目光从左向右扫视前方卡座，全程空手无武器，面部特征与服装高度稳定不畸变，真实电影光学景深与细腻胶片颗粒。",
+      "references": [
+        "generated/61/0b701255-8cf4-41d4-8115-4597fcf87f8a.png"
+      ]
+    },
+    "V03_NEW_happywan": {
+      "id": "V03_NEW_happywan",
+      "role": "P2 镜03新版视频 · HappyWan Prime",
+      "mediaType": "VIDEO",
+      "model": "alibaba/happywan-prime",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "jobId": 68,
+      "fileRef": "generated/68/6363f461-fbfe-4cd3-aa43-92327d9c378e.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\V03_NEW_happywan.mp4",
+      "prompt": "平稳克制的电影轨道缓速后拉跟拍。穿蓝白拼接宽松运动外套、扎高马尾的年轻女子手扶推开的玻璃门，左手插兜大步沉稳走进复古小餐馆，头顶铜门铃轻晃，玻璃门在身后缓缓回弹，高马尾随步伐自然摆动，暖黄灯光柔和掠过衣料褶皱，她目光沉稳地环视前方餐厅，画面自然流畅、人物稳定不畸变，自然复古胶片光影。",
+      "references": [
+        "generated/63/82cd6306-c2a3-4761-906d-cf0f5bbe5902.png"
+      ]
+    },
+    "V03_NEW_seedance": {
+      "id": "V03_NEW_seedance",
+      "role": "P2 镜03新版视频 · Seedance 2.5",
+      "mediaType": "VIDEO",
+      "model": "doubao-seedance-2-5-260628",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "jobId": 69,
+      "fileRef": "generated/69/0c794cda-154f-4100-820a-50da1a99d3a7.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\V03_NEW_seedance.mp4",
+      "prompt": "平稳克制的电影轨道缓速后拉跟拍。穿蓝白拼接宽松运动外套、扎高马尾的年轻女子手扶推开的玻璃门，左手插兜大步沉稳走进复古小餐馆，头顶铜门铃轻晃，玻璃门在身后缓缓回弹，高马尾随步伐自然摆动，暖黄灯光柔和掠过衣料褶皱，她目光沉稳地环视前方餐厅，画面自然流畅、人物稳定不畸变，自然复古胶片光影。",
+      "references": [
+        "generated/63/82cd6306-c2a3-4761-906d-cf0f5bbe5902.png"
+      ]
+    },
+    "V03_NEW_h3_v2v_char": {
+      "id": "V03_NEW_h3_v2v_char",
+      "role": "P2 镜03视频编辑A · H3 原视频+三视图直换",
+      "mediaType": "VIDEO",
+      "model": "MiniMax-H3",
+      "mode": "reference",
+      "resolution": "768P",
+      "aspectRatio": "16:9",
+      "durationSec": 5,
+      "jobId": 70,
+      "fileRef": "generated/70/23a74174-ba2d-4c6b-b6fa-3383c24671bd.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\V03_NEW_h3_v2v_char.mp4",
+      "prompt": "参考视频1的完整运镜轨迹、镜头节奏、电影光影与场景布局，100%保留视频1中复古美式小餐馆的全部环境细节（推开的银框玻璃门、门顶摇晃的铜铃、窗外红蓝霓虹夜景、黑白棋盘格地砖、暖黄复古吊灯以及远处红色皮质卡座内相对而坐的两名黑西装男子均保持原样不变）。仅将视频1前景门口推门走进来的明黄色紧身衣短发女子，精准替换为图片1中扎高马尾、穿经典蓝白拼接宽松拉链运动校服套装和白球鞋的东亚年轻女子：完整沿用视频1的推门步伐、右手扶门框、左手插兜、步入餐馆并扫视前方卡座的动作与时间节奏，高马尾与宽松蓝白运动服随步伐自然摆动产生真实衣料褶皱，严格保持图片1真实自然的35mm电影演员面孔（绝无磨皮网红脸），全程空手无任何道具，延续视频1浓郁的1990年代35mm胶片颗粒与暗部青绿暖琥珀影调。",
+      "references": [
+        "generated/64/0c766aeb-7162-42f0-8a03-e3d00b757239.mp4",
+        "generated/57/4351298e-1f27-4b9b-a2b3-5764d2a31130.png"
+      ]
+    },
+    "V03_NEW_h3_v2v_char_kf": {
+      "id": "V03_NEW_h3_v2v_char_kf",
+      "role": "P2 镜03视频编辑B · H3 原视频+三视图+首帧锚点",
+      "mediaType": "VIDEO",
+      "model": "MiniMax-H3",
+      "mode": "reference",
+      "resolution": "768P",
+      "aspectRatio": "16:9",
+      "durationSec": 5,
+      "jobId": 71,
+      "fileRef": "generated/71/548d3c51-e00e-4e9c-9298-e23f52e53ca3.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\V03_NEW_h3_v2v_char_kf.mp4",
+      "prompt": "严格参照视频1的摄影机轨道后拉运镜、动作节奏与时间线，同时以图片2作为首帧画面锚点与背景构图基准，100%锁定复古美式小餐馆全部布景、推开的银框玻璃门、门顶铜铃、窗外红蓝霓虹、暖黄吊灯及右侧远处红皮卡座内两名黑西装男子原样不动。将视频1前景推门走入的黄衣女子精准替换为图片1和图片2中扎高马尾、穿经典蓝白拼接宽松拉链运动校服与白球鞋的东亚年轻女子：复刻视频1中右手扶玻璃门、左手插兜大步跨入门槛、玻璃门回弹、眼神沉稳扫视前方卡座的连贯动作，高马尾与宽松校服自然摆动，严格保持图片1与图片2真实未修饰的35mm电影演员面孔和校服细节，全程空手无道具，保持与视频1一致的1990年代35mm胶片实拍光影与颗粒质感。",
+      "references": [
+        "generated/64/0c766aeb-7162-42f0-8a03-e3d00b757239.mp4",
+        "generated/57/4351298e-1f27-4b9b-a2b3-5764d2a31130.png",
+        "generated/63/82cd6306-c2a3-4761-906d-cf0f5bbe5902.png"
+      ]
+    },
+    "V03_NEW_seedance_v2v": {
+      "id": "V03_NEW_seedance_v2v",
+      "role": "P2 镜03视频编辑 · Seedance 2.5 原视频+三视图直换",
+      "mediaType": "VIDEO",
+      "model": "doubao-seedance-2-5-260628",
+      "mode": "reference",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "durationSec": 5,
+      "jobId": 76,
+      "fileRef": "generated/76/f2e8908a-fb85-4c3e-89b8-4e86a5d581dd.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\V03_NEW_seedance_v2v.mp4",
+      "prompt": "严格保持参考视频中的完整摄影机后拉运镜轨迹、镜头景别、灯光色温、餐馆内部布景（玻璃门与门把手、吧台啤酒龙头、白色菜单牌、红皮卡座与空位、顶棚红黄彩绘吊灯）及所有背景状态原样不动，绝不增删任何背景物体或路人。仅将参考视频前景推门走入餐馆的明黄色紧身衣短发女子，精准替换为参考图中扎高马尾、穿经典蓝白拼接宽松拉链运动外套与深蓝运动裤的年轻东亚女子：完全复刻参考视频中右手推门扶框、左手插兜大步步入、缓慢转头向右侧扫视的连贯动作与时间节奏，高马尾与宽松运动外套随步伐自然摆动，严格还原参考图真实自然的电影演员面孔与胶片实拍质感，全程空手无任何道具。",
+      "references": [
+        "generated/64/0c766aeb-7162-42f0-8a03-e3d00b757239.mp4",
+        "generated/57/4351298e-1f27-4b9b-a2b3-5764d2a31130.png"
+      ]
+    },
+    "CHAR_NEW_szgirl_v2_3view": {
+      "id": "CHAR_NEW_szgirl_v2_3view",
+      "role": "P2 角色新版V2 · 20岁高马尾深圳校服亚洲女生三视图",
+      "mediaType": "IMAGE",
+      "model": "doubao-seedream-5-5-261028",
+      "mode": "reference",
+      "resolution": "2K",
+      "aspectRatio": "16:9",
+      "jobId": 77,
+      "fileRef": "generated/77/cc1661af-2242-4d99-8097-3c5f278a4353.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p2\\CHAR_NEW_szgirl_v2_3view.png",
+      "prompt": "1990至2000年代华语35mm实拍电影定妆标准三视图，同一位约20至22岁的东亚年轻女演员的正面、正侧面、背面三个全身像等距并排站在简洁均匀的浅暖灰影棚幕布前。演员20岁出头，身形修长挺拔，完全真实耐看的成熟清冷东亚电影女演员骨相（清晰利落的下颌线与微高颧骨、修长清冽的杏眼单眼皮或微内双、自然直鼻梁、真实未磨皮哑光自然肤质，绝无幼态娃娃脸、绝无稚气学生妹感、绝无锥子脸网红妆或AI塑料平滑感），黑发利落扎成挺拔蓬松的高马尾、额前几缕自然碎发，神情沉着冷静带一点桀骜锋芒直视前方。身穿极具真实感的经典蓝白拼接宽松款拉链运动校服套装（藏青蓝色肩袖与翻领、胸前纯白拼接、深蓝与细白侧边竖条纹宽松运动裤，左胸仅有一枚极小简洁几何蓝白微标、绝无乱码汉字），脚穿微旧干净的白色复古运动鞋。双手自然空手垂落，绝无任何武器或道具。真实35mm电影胶片细腻颗粒与柔和影棚平光，三视角人物面容与服装100%一致，无文字。",
+      "references": []
+    }
+  }
+}

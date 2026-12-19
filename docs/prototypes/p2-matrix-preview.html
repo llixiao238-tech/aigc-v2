@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>《金色密码箱》第二篇章 · 3×3 全量 18 视频新旧对比预览</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --ink: #1a1a1a; --sub: #666662;
+    --bd: rgba(26,26,24,0.1); --mint: #4bb8a9; --blue: #3a82f6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--ink);
+    font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    padding: 22px 26px 48px;
+  }
+  .top {
+    max-width: 1480px; margin: 0 auto 18px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+  h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+  .sub { font-size: 13px; color: var(--sub); margin-top: 4px; }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .seg {
+    display: inline-flex; background: #ebebea; padding: 3px; border-radius: 99px; gap: 2px;
+  }
+  .seg button {
+    border: none; background: transparent; padding: 6px 14px; border-radius: 99px;
+    font-size: 13px; font-weight: 600; color: var(--sub); cursor: pointer;
+  }
+  .seg button.active { background: #181818; color: #fff; }
+  .btn {
+    height: 34px; padding: 0 14px; border-radius: 99px; border: 1px solid var(--bd);
+    background: var(--card); font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .matrix {
+    max-width: 1480px; margin: 0 auto;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px;
+  }
+  @media (max-width: 1080px) { .matrix { grid-template-columns: repeat(2, 1fr); } }
+  .card {
+    background: var(--card); border: 1px solid var(--bd); border-radius: 14px;
+    overflow: hidden; box-shadow: 0 4px 16px rgba(0,0,0,0.04);
+  }
+  .head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 13px; border-bottom: 1px solid var(--bd); font-size: 13px; font-weight: 700;
+  }
+  .badge {
+    font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px;
+    background: #ecf8f6; color: #2c8a7d;
+  }
+  .badge.old { background: #fef3c7; color: #b45309; }
+  .media-wrap { position: relative; background: #000; aspect-ratio: 16 / 9; }
+  .media-wrap video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .media-wrap.split { display: grid; grid-template-columns: 1fr 1fr; }
+  .media-wrap.split video { aspect-ratio: auto; }
+  .non-hero {
+    max-width: 1480px; margin: 26px auto 0;
+  }
+  .non-hero h2 { font-size: 14px; font-weight: 700; margin-bottom: 10px; color: var(--sub); }
+  .strip {
+    display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px;
+  }
+  .thumb {
+    background: var(--card); border: 1px solid var(--bd); border-radius: 10px; overflow: hidden;
+  }
+  .thumb img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+  .thumb .cap { padding: 6px 8px; font-size: 11.5px; color: var(--sub); font-weight: 600; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div>
+      <h1>《金色密码箱》第二篇章 · 3×3 全量 18 段分镜视频预览</h1>
+      <div class="sub">Seedance 2.5 原版底片 → Seedance 2.5 视频编辑（20 岁高马尾深圳校服亚洲女生） · 一键切换新旧 / 并排对比</div>
+    </div>
+    <div class="controls">
+      <div class="seg">
+        <button id="m-new" class="active" onclick="setMode('new')">新版 · 深圳校服 (9)</button>
+        <button id="m-old" onclick="setMode('old')">原版 · 黄衣女主 (9)</button>
+        <button id="m-split" onclick="setMode('split')">左右并排 (18)</button>
+      </div>
+      <button class="btn" onclick="syncPlay()">同步重播</button>
+      <button class="btn" onclick="syncPause()">全部暂停</button>
+    </div>
+  </div>
+
+  <div id="matrix" class="matrix"></div>
+
+  <div class="non-hero">
+    <h2>角色参考图 & 5 个非女主过场分镜（第 3 步筛选时将被隐藏）</h2>
+    <div class="strip">
+      <div class="thumb"><img src="assets/voice-paradigm-p2/CHAR_NEW_szgirl_v2_3view.png"><div class="cap">20岁新版三视图</div></div>
+      <div class="thumb"><img src="assets/voice-paradigm-p2/S01_NON_diner_ext.png"><div class="cap">镜 01 · 深夜餐馆外景</div></div>
+      <div class="thumb"><img src="assets/voice-paradigm-p2/S02_NON_booth_briefcase.png"><div class="cap">镜 02 · 卡座黑西装密谈</div></div>
+      <div class="thumb"><img src="assets/voice-paradigm-p2/S05_NON_briefcase_glow.png"><div class="cap">镜 05 · 密码箱神秘金光</div></div>
+      <div class="thumb"><img src="assets/voice-paradigm-p2/S08_NON_suitmen_alert.png"><div class="cap">镜 08 · 黑西装警觉</div></div>
+      <div class="thumb"><img src="assets/voice-paradigm-p2/S12_NON_diner_patrons.png"><div class="cap">镜 12 · 吧台服务员屏息</div></div>
+    </div>
+  </div>
+
+  <script>
+    const SHOTS = [
+      { no: '03', title: '推门登场', old: 'V03_OLD_seedance.mp4', neo: 'V03_NEW_seedance_v2v_v2.mp4' },
+      { no: '04', title: '吧台盯梢', old: 'V04_OLD_seedance.mp4', neo: 'V04_NEW_seedance_v2v.mp4' },
+      { no: '06', title: '品咖映光', old: 'V06_OLD_seedance.mp4', neo: 'V06_NEW_seedance_v2v.mp4' },
+      { no: '07', title: '过道逼近', old: 'V07_OLD_seedance.mp4', neo: 'V07_NEW_seedance_v2v.mp4' },
+      { no: '09', title: '卡座对峙', old: 'V09_OLD_seedance.mp4', neo: 'V09_NEW_seedance_v2v.mp4' },
+      { no: '10', title: '利落夺箱', old: 'V10_OLD_seedance.mp4', neo: 'V10_NEW_seedance_v2v.mp4' },
+      { no: '11', title: '开箱金光', old: 'V11_OLD_seedance.mp4', neo: 'V11_NEW_seedance_v2v.mp4' },
+      { no: '13', title: '提箱回眸', old: 'V13_OLD_seedance.mp4', neo: 'V13_NEW_seedance_v2v.mp4' },
+      { no: '14', title: '霓虹离场', old: 'V14_OLD_seedance.mp4', neo: 'V14_NEW_seedance_v2v.mp4' },
+    ];
+    let mode = 'new';
+    function render() {
+      const root = document.getElementById('matrix');
+      root.innerHTML = SHOTS.map(s => {
+        const badge = mode === 'old'
+          ? '<span class="badge old">原版 · 黄衣</span>'
+          : mode === 'new'
+            ? '<span class="badge">新版 · 校服 V2V</span>'
+            : '<span class="badge">原版 | 新版</span>';
+        const media = mode === 'split'
+          ? `<div class="media-wrap split">
+               <video src="assets/voice-paradigm-p2/${s.old}" loop muted autoplay playsinline controls></video>
+               <video src="assets/voice-paradigm-p2/${s.neo}" loop muted autoplay playsinline controls></video>
+             </div>`
+          : `<div class="media-wrap">
+               <video src="assets/voice-paradigm-p2/${mode === 'old' ? s.old : s.neo}" loop muted autoplay playsinline controls></video>
+             </div>`;
+        return `<div class="card"><div class="head"><span>镜 ${s.no} · ${s.title}</span>${badge}</div>${media}</div>`;
+      }).join('');
+    }
+    function setMode(m) {
+      mode = m;
+      ['new','old','split'].forEach(k => document.getElementById('m-' + k).classList.toggle('active', k === m));
+      render();
+    }
+    function syncPlay() { document.querySelectorAll('video').forEach(v => { v.currentTime = 0; v.play(); }); }
+    function syncPause() { document.querySelectorAll('video').forEach(v => v.pause()); }
+    render();
+  </script>
+</body>
+</html>

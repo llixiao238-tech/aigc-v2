@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>镜 03 首镜实测对比 · V2V 视频编辑 vs 独立图生视频</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --ink: #1a1a1a; --sub: #666662;
+    --bd: rgba(26,26,24,0.1); --mint: #4bb8a9; --blue: #3a82f6; --amber: #d97706;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--ink);
+    font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    padding: 24px 28px 48px;
+  }
+  .top {
+    max-width: 1440px; margin: 0 auto 22px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+  .sub { font-size: 13px; color: var(--sub); margin-top: 4px; }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn {
+    height: 36px; padding: 0 16px; border-radius: 99px; border: 1px solid var(--bd);
+    background: var(--card); font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .btn.primary { background: #181818; color: #fff; border-color: #181818; }
+  .sec-head {
+    max-width: 1440px; margin: 26px auto 12px;
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  }
+  .sec-head h2 { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+  .sec-head .hint { font-size: 12.5px; color: var(--sub); }
+  .grid3 {
+    max-width: 1440px; margin: 0 auto;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px;
+  }
+  .grid2 {
+    max-width: 1440px; margin: 0 auto;
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px;
+  }
+  @media (max-width: 1080px) { .grid3 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--card); border: 1px solid var(--bd); border-radius: 16px;
+    overflow: hidden; box-shadow: 0 4px 18px rgba(0,0,0,0.05);
+  }
+  .card.highlight { border-color: rgba(75,184,169,0.45); box-shadow: 0 6px 22px rgba(75,184,169,0.12); }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 11px 14px; border-bottom: 1px solid var(--bd);
+  }
+  .title { font-size: 13.5px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .meta { padding: 8px 14px 10px; font-size: 12px; color: var(--sub); background: #fafaf8; border-top: 1px solid rgba(26,26,24,0.06); }
+  .tag {
+    font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 99px; white-space: nowrap;
+    background: #ecf8f6; color: #2c8a7d;
+  }
+  .tag.blue { background: #eef4ff; color: #2563eb; }
+  .tag.amber { background: #fef3c7; color: #b45309; }
+  video {
+    width: 100%; aspect-ratio: 16 / 9; display: block; background: #000;
+  }
+  .ref-strip {
+    max-width: 1440px; margin: 14px auto 0;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;
+  }
+  .ref-card {
+    background: var(--card); border: 1px solid var(--bd); border-radius: 12px; overflow: hidden;
+  }
+  .ref-card img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; display: block; }
+  .ref-cap { padding: 8px 10px; font-size: 12px; font-weight: 600; color: var(--sub); }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div>
+      <h1>镜 03 首镜实测对比：原版 vs MiniMax-H3 视频编辑换人</h1>
+      <div class="sub">重点观察：背景餐馆、门框铜铃、远景红卡座黑西装二人、运镜轨迹与步伐节奏是否与原版锁定一致</div>
+    </div>
+    <div class="controls">
+      <button class="btn primary" onclick="syncPlay()">全部同步从头播放</button>
+      <button class="btn" onclick="syncPause()">全部暂停</button>
+    </div>
+  </div>
+
+  <div class="sec-head">
+    <h2>核心对照：Seedance 2.5 原版视频 → 视频编辑换人（Seedance 2.5 vs MiniMax-H3）</h2>
+    <span class="hint">左：原版底片 · 中：Seedance 2.5 真·视频编辑（推荐） · 右：MiniMax-H3 全能参考</span>
+  </div>
+  <div class="grid3">
+    <div class="card">
+      <div class="card-head">
+        <span class="title">原版底片 · 黄衣女杀手推门</span>
+        <span class="tag blue">Seedance 2.5 原版</span>
+      </div>
+      <video src="assets/voice-paradigm-p2/V03_OLD_seedance.mp4" controls loop muted autoplay playsinline></video>
+      <div class="meta">作为参考视频输入（5s · 720P）</div>
+    </div>
+    <div class="card highlight">
+      <div class="card-head">
+        <span class="title">Seedance 2.5 · 原视频 + 三视图视频编辑</span>
+        <span class="tag blue">Seedance 2.5 V2V</span>
+      </div>
+      <video src="assets/voice-paradigm-p2/V03_NEW_seedance_v2v.mp4" controls loop muted autoplay playsinline></video>
+      <div class="meta">输入：原版视频 + 深圳校服三视图（ratio=adaptive · duration=-1）</div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <span class="title">MiniMax-H3 · 原视频 + 三视图直换</span>
+        <span class="tag">MiniMax-H3 V2V</span>
+      </div>
+      <video src="assets/voice-paradigm-p2/V03_NEW_h3_v2v_char.mp4" controls loop muted autoplay playsinline></video>
+      <div class="meta">输入：原版视频 + 深圳校服三视图（对比对照）</div>
+    </div>
+  </div>
+
+  <div class="sec-head">
+    <h2>历史对照：独立首帧 I2V 版本（仅用于对比背景漂移差异）</h2>
+    <span class="hint">两路独立首帧生视频，运镜与背景动态各自演进</span>
+  </div>
+  <div class="grid2">
+    <div class="card">
+      <div class="card-head">
+        <span class="title">独立首帧 I2V · 新版深圳校服少女</span>
+        <span class="tag blue">Seedance 2.5</span>
+      </div>
+      <video src="assets/voice-paradigm-p2/V03_NEW_seedance.mp4" controls loop muted autoplay playsinline></video>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <span class="title">独立首帧 I2V · 新版深圳校服少女</span>
+        <span class="tag">HappyWan Prime</span>
+      </div>
+      <video src="assets/voice-paradigm-p2/V03_NEW_happywan.mp4" controls loop muted autoplay playsinline></video>
+    </div>
+  </div>
+
+  <div class="sec-head">
+    <h2>参考素材底图（2K Seedream 5.5）</h2>
+  </div>
+  <div class="ref-strip">
+    <div class="ref-card"><img src="assets/voice-paradigm-p2/CHAR_OLD_bride_3view.png" alt=""><div class="ref-cap">原版三视图 · 黄衣连体服</div></div>
+    <div class="ref-card"><img src="assets/voice-paradigm-p2/CHAR_NEW_szgirl_3view.png" alt=""><div class="ref-cap">新版三视图 · 深圳校服高马尾</div></div>
+    <div class="ref-card"><img src="assets/voice-paradigm-p2/S03_OLD_frame.png" alt=""><div class="ref-cap">镜 03 原版首帧（2K）</div></div>
+    <div class="ref-card"><img src="assets/voice-paradigm-p2/S03_NEW_frame.png" alt=""><div class="ref-cap">镜 03 新版首帧（2K）</div></div>
+  </div>
+
+  <script>
+    const vids = () => Array.from(document.querySelectorAll('video'));
+    function syncPlay() { vids().forEach(v => { v.currentTime = 0; v.play(); }); }
+    function syncPause() { vids().forEach(v => v.pause()); }
+  </script>
+</body>
+</html>

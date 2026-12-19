@@ -1,0 +1,209 @@
+{
+  "projectId": 6,
+  "model": "doubao-seedream-5-5-261028",
+  "resolution": "2K",
+  "assets": {
+    "A1_house_composition": {
+      "id": "A1_house_composition",
+      "role": "步1 #1 保留 · 房子构图源",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 40,
+      "fileRef": "generated/40/72b1a27b-62f4-4b71-95ba-da6e08608795.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\A1_house_composition.png",
+      "prompt": "极简现代建筑摄影，阿尔瓦罗·西扎与路易斯·巴拉干风格建筑立面。完全正面平视、零透视畸变的宽阔素色建筑外墙占满画面主体，墙面为细腻自然的哑光浅米白灰泥质感，干净克制无招牌无杂物。画面中上部正中央开有一扇规整干净、略微内凹的暗调方形空窗，窗内无人无窗帘。自然柔和的晴日侧光洒在建筑表面，呈现细腻真实墙体肌理与微弱建筑光影。画面最底端留出占画面约10%高度的平直浅灰柏油街道与窄石材人行道，地面空无一物，整面墙高度比例约两层楼高，宁静克制的极简几何构图，中画幅建筑摄影质感。",
+      "references": []
+    },
+    "A5_style_crimson": {
+      "id": "A5_style_crimson",
+      "role": "步2 #5 保留 · 韦斯安德森猩红风格源",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 41,
+      "fileRef": "generated/41/e9f17db4-2025-41f3-afe7-71fd3250e45b.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\A5_style_crimson.png",
+      "prompt": "韦斯·安德森电影剧照，35mm柯达复古胶片摄影，完全正面平视扁平舞台对称构图。一座复古欧洲大饭店极高饱和度的纯正哑光猩红与朱红色灰泥走廊大厅，大片浓郁纯红墙面占据画面视觉主导，强烈午后阳光从右上方斜射，在红墙左侧切出一道极度锋利笔直的深暗红色斜向硬阴影。画面下部对称摆放着复古薄荷绿与奶油黄漆面的黄铜行李推车、复古红丝绒地毯边角与精巧壁灯，形成高饱和猩红与薄荷绿的极致纯色块撞色美学。扁平化舞台打光，细腻胶片颗粒，复古电影感暗角，无人物无文字。",
+      "references": []
+    },
+    "A6_car_scene": {
+      "id": "A6_car_scene",
+      "role": "步2 #6 保留 · 带复古奶油白车的街拍原图",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 42,
+      "fileRef": "generated/42/e4db9501-f94d-4e9c-9ed8-bcaad0ae9399.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\A6_car_scene.png",
+      "prompt": "1970年代欧洲南部阳光老城街头胶片摄影，自然真实的旅行纪实构图，明亮温暖的午后自然光。一条安静的欧洲老式石板街边，背景是带斑驳浅蓝灰与淡米黄墙面、木百叶窗与陶盆橄榄树的复古街景；一辆1970年代经典方正造型的欧式复古双门小轿车（纯正复古奶油白/浅象牙白车身，配闪亮银色镀铬保险杠、经典圆形车灯、浅棕复古内饰与白边轮胎）以严格的90度纯正侧面水平横停在画面中下部平坦路边，整辆车从车头到车尾完整清晰露出，车身前无任何行人、树木、电线杆或垃圾桶遮挡。真实35mm复古胶片色调，自然街景景深与细节。",
+      "references": []
+    },
+    "D1_1_hopper_night": {
+      "id": "D1_1_hopper_night",
+      "role": "步1 #2 弃用 · 爱德华·霍珀夜间油画电影感",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 43,
+      "fileRef": "generated/43/ee54cdb5-6c6b-4aaa-9d3c-de4fff0ef098.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\D1_1_hopper_night.png",
+      "prompt": "爱德华·霍珀（Edward Hopper）绘画美学启发的电影剧照，古典油画质感与电影摄影融合。午夜空旷寂静的美国老城街角，一座拥有弧形大玻璃窗的复古夜间咖啡馆散发温暖浓郁的琥珀黄室内灯光，光线斜斜洒在深青蓝色湿润街道与砖红色楼体上，窗内隐约可见吧台与空凳的寂静剪影。强烈冷暖明暗对比，静谧疏离的都市孤独诗意，细腻油画笔触与复古电影胶片氛围，无文字招牌。",
+      "references": []
+    },
+    "D1_2_cel_anime": {
+      "id": "D1_2_cel_anime",
+      "role": "步1 #3 弃用 · 90年代手绘赛璐璐动画美术",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 44,
+      "fileRef": "generated/44/92aeefda-e09c-4259-a13e-f38321c08f06.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\D1_2_cel_anime.png",
+      "prompt": "1990年代日本剧场版手绘赛璐璐动画背景美术风格，水粉与水彩手绘质感。黄昏时分安静的东京近郊混凝土高架桥下与老式居民小巷，纵横交错的电线杆与电线剪影横贯天空，路边亮起微暖的旧式自动贩卖机灯光，天际耸立着层叠细腻的薰衣草紫与蜜桃粉手绘积雨云，胶片柔光光晕（halation），浓厚的怀旧昭和平成动画电影诗意，无人物无文字。",
+      "references": []
+    },
+    "D1_3_fanho_bw": {
+      "id": "D1_3_fanho_bw",
+      "role": "步1 #4 弃用 · 何藩风格香港光影黑白摄影",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 45,
+      "fileRef": "generated/45/7034425a-115b-47e1-bc56-263e74efefe6.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\D1_3_fanho_bw.png",
+      "prompt": "何藩（Fan Ho）1950年代香港诗意黑白艺术摄影风格。老城区狭窄陡峭的石阶长巷，午后低角度强烈日光穿过两侧旧楼缝隙，在漂浮着淡薄市井烟雾的空气中射出极具戏剧张力的锐利斜向丁达尔光束，构成大面积深邃纯黑几何暗影与璀璨银白高光的强烈反差，阶梯尽头有一道微小的独行背影剪影。经典银盐黑白胶片细腻颗粒，极致东方光影几何构图。",
+      "references": []
+    },
+    "D2_1_hockney_pool": {
+      "id": "D2_1_hockney_pool",
+      "role": "步2 #2 弃用 · 大卫·霍克尼加州波普建筑",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 46,
+      "fileRef": "generated/46/e682967a-814d-4865-883a-1071f9cdc4f2.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\D2_1_hockney_pool.png",
+      "prompt": "大卫·霍克尼（David Hockney）加州现代主义波普美学风格，清澈明快的平涂丙烯画感与建筑摄影融合。阳光灿烂的洛杉矶中世纪现代主义私宅露台，一池清澈高饱和松石蓝色几何泳池水平延展，水面点缀风格化白色曲线波纹，后方是淡粉与纯白相间的极简平顶玻璃建筑立面与两棵纤细棕榈树，头顶纯净钴蓝无云晴空。利落平涂大色块、干净清晰的建筑几何线条，无人物。",
+      "references": []
+    },
+    "D2_2_dechirico_arcade": {
+      "id": "D2_2_dechirico_arcade",
+      "role": "步2 #3 弃用 · 乔治·德·基里科形而上拱廊",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 47,
+      "fileRef": "generated/47/3ed3a3ca-7c25-4bd8-b3e3-8d17ce0b8f6b.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\D2_2_dechirico_arcade.png",
+      "prompt": "乔治·德·基里科（Giorgio de Chirico）形而上超现实主义美学启发的建筑艺术摄影。黄昏时分空无一人的意大利古典广场，一排深邃重复的暖赭石与陶土色古典半圆拱廊沿强烈透视线向远方延伸，极低角度夕阳在空旷石板地上投下神秘而极度拉长的锋利暗黑几何阴影，天空呈深邃青铜绿过渡到暖琥珀黄，宁静、神秘、凝固时间般的超现实建筑诗意。",
+      "references": []
+    },
+    "D2_3_saulleiter_rain": {
+      "id": "D2_3_saulleiter_rain",
+      "role": "步2 #4 弃用 · 索尔·莱特雨窗色彩街拍",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 48,
+      "fileRef": "generated/48/f2d52392-7fae-4b9d-b0ed-a01d94160c68.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\D2_3_saulleiter_rain.png",
+      "prompt": "索尔·莱特（Saul Leiter）1950年代柯达克罗姆（Kodachrome）诗意彩色街头摄影风格。透过咖啡馆布满水珠与朦胧雾气的玻璃窗望向冬日细雨中的纽约老街，大片深色窗框与抽象虚化前景构图，雾气与雨痕后隐约浮现一抹浓烈朱红色雨伞与暖黄色复古出租车的模糊色块，深邃克制的冷灰与暖红黄撞色，油画般诗意散焦与浓厚复古胶片颗粒，无清晰人脸无文字。",
+      "references": []
+    },
+    "S1_swatch_forest": {
+      "id": "S1_swatch_forest",
+      "role": "步4 色块 #1 弃用 · 墨绿粗花呢",
+      "aspectRatio": "1:1",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 49,
+      "fileRef": "generated/49/ea159ddf-2e5e-4260-ba8a-56e259e87621.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\S1_swatch_forest.png",
+      "prompt": "垂直俯拍满幅面料微距摄影，深墨绿色高级粗花呢（Dark Forest Green Wool Tweed）定制西装面料，清晰细腻的羊毛斜纹编织纤维质感，柔和哑光高级肌理，均匀影棚漫射光，整张画面为纯面料平整铺满，无边框、无褶皱、无扣子、无文字。",
+      "references": []
+    },
+    "S2_swatch_mint": {
+      "id": "S2_swatch_mint",
+      "role": "步4 色块 #2 ★选中 · 薄荷绿精纺羊毛",
+      "aspectRatio": "1:1",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 50,
+      "fileRef": "generated/50/06d36b69-ecb0-47ff-81a0-0e43868a5c3d.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\S2_swatch_mint.png",
+      "prompt": "垂直俯拍满幅面料微距摄影，复古低饱和薄荷绿（Pastel Mint Green）高级精纺羊毛定制西装面料，清晰细腻的斜纹精纺织物纹理，温润柔和的哑光电影质感，韦斯·安德森复古色调，均匀影棚漫射光，整张画面为纯面料平整铺满，无边框、无褶皱、无杂物、无文字。",
+      "references": []
+    },
+    "S3_swatch_olive": {
+      "id": "S3_swatch_olive",
+      "role": "步4 色块 #3 弃用 · 橄榄绿灯芯绒",
+      "aspectRatio": "1:1",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 51,
+      "fileRef": "generated/51/50bca5e4-8fc3-4d8d-bf3c-db909dc95132.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\S3_swatch_olive.png",
+      "prompt": "垂直俯拍满幅面料微距摄影，复古橄榄绿色细条灯芯绒（Vintage Olive Green Corduroy）西装面料，规整垂直的细腻天鹅绒条纹肌理与温暖复古哑光质感，均匀影棚漫射光，整张画面为纯面料平整铺满，无边框、无褶皱、无文字。",
+      "references": []
+    },
+    "S4_swatch_emerald": {
+      "id": "S4_swatch_emerald",
+      "role": "步4 色块 #4 弃用 · 祖母绿丝绒",
+      "aspectRatio": "1:1",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 52,
+      "fileRef": "generated/52/0f05a128-8efc-4500-94bf-70df13ccd3e2.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\S4_swatch_emerald.png",
+      "prompt": "垂直俯拍满幅面料微距摄影，浓郁祖母绿色丝绒（Rich Emerald Green Velvet）礼服西装面料，细腻致密的高级天鹅绒光泽与深邃织物肌理，均匀影棚漫射光，整张画面为纯面料平整铺满，无边框、无褶皱、无文字。",
+      "references": []
+    },
+    "C_cutout_car": {
+      "id": "C_cutout_car",
+      "role": "步3 截出的复古奶油白车",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 53,
+      "fileRef": "generated/53/405543e6-c526-4ad3-bee6-5f4bb9025dd7.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\C_cutout_car.png",
+      "prompt": "严格提取图1中的那辆复古奶油白色欧式经典双门小轿车，100%保持车身圆润复古造型、奶油白漆色、银色镀铬保险杠与轮毂、白边轮胎、浅棕内饰细节与车头朝左的严格90度纯正侧面视角完全一致，彻底去除图1中的全部街道、建筑、树影与背景，仅将这辆完整的复古奶油白小轿车水平居中放置在极度纯净均匀的纯白色无缝影棚背景上，车轮下方仅保留极轻微自然的接地影，轮廓锐利干净，独立资产抠图效果。",
+      "references": [
+        "generated/42/e4db9501-f94d-4e9c-9ed8-bcaad0ae9399.png"
+      ]
+    },
+    "M_man_mint_3view": {
+      "id": "M_man_mint_3view",
+      "role": "步5 薄荷绿西装男三视图",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 54,
+      "fileRef": "generated/54/1969d8ba-a821-4af5-b49e-91f5952f0632.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\M_man_mint_3view.png",
+      "prompt": "韦斯·安德森电影角色设定标准三视图，同一位复古欧美男性的正面站姿、正侧面站姿、背面站姿三个全身像等距并排站在简洁均匀的浅暖灰纯色影棚背景前。男性约30岁，身材偏清瘦挺拔，梳理得一丝不苟的复古偏分短发，佩戴复古黑色方框眼镜，神情克制冷峻、面无表情直视前方。身穿严格采用图1薄荷绿精纺羊毛面料色泽与织物肌理剪裁合身的复古双扣修身西装套装（挺括肩线与同色西裤），内搭浅米白衬衫与一条窄版深黑色细领带，脚穿深棕色复古皮鞋。保持图2的35mm复古电影胶片色彩颗粒质感，柔和均匀影棚平光，三视角服装与人物五官身材比例100%一致，无任何文字与标注线。",
+      "references": [
+        "generated/50/06d36b69-ecb0-47ff-81a0-0e43868a5c3d.png",
+        "generated/41/e9f17db4-2025-41f3-afe7-71fd3250e45b.png"
+      ]
+    },
+    "F_final_draft_shot01": {
+      "id": "F_final_draft_shot01",
+      "role": "步5 四要素汇聚最终合图草稿",
+      "aspectRatio": "16:9",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "jobId": 55,
+      "fileRef": "generated/55/eac76eda-6b05-406b-bf61-d27af69f9bb3.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm\\F_final_draft_shot01.png",
+      "prompt": "韦斯·安德森电影剧照，35mm柯达复古胶片摄影，完全正面平视、零透视畸变的极简对称几何构图。严格遵循图1的建筑外墙比例、平视构图骨架与顶部正中单一方形深凹窗口结构，并严格迁移图2的高饱和纯正哑光猩红与朱红色灰泥墙面质感、浓烈色彩风格与强烈午后斜切硬阴影：整面宽阔平直的纯正猩红色外墙占据画面绝大部分空间，一道极度锋利笔直的深暗红色斜向大阴影从画面左上角呈约55度斜切而下至底部中线；画面中上部正中央那扇干净规整、向内深凹的暗调方形窗口内，严格保持图4中穿薄荷绿精纺羊毛西装、戴黑框方形眼镜、内搭浅米白衬衫系黑色细领带的男性独自直立于微暗室内，上半身被方窗居中规整框住，面无表情平静直视前方；画面最底端正中央紧贴猩红墙根的平直窄路面上（与上方方窗严格中轴对齐），严格保持图3中的那辆复古奶油白色经典欧式双门小轿车以90度纯正侧面水平横停在楼下，车身后半段恰好落入锐利的斜向阴影、前半段沐浴温暖阳光。画面极度干净克制，绝无空调外机、无行人、无招牌、无任何文字或时间水印，高饱和猩红大墙、复古奶油白小轿车与上方薄荷绿西装男形成绝妙的复古电影几何撞色舞台感，细腻35mm胶片颗粒与轻柔电影暗角。",
+      "references": [
+        "generated/40/72b1a27b-62f4-4b71-95ba-da6e08608795.png",
+        "generated/41/e9f17db4-2025-41f3-afe7-71fd3250e45b.png",
+        "generated/53/405543e6-c526-4ad3-bee6-5f4bb9025dd7.png",
+        "generated/54/1969d8ba-a821-4af5-b49e-91f5952f0632.png"
+      ]
+    }
+  }
+}

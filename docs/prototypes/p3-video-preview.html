@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>第三篇章 · 4 条核心视频质检对比台</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #060606; color: #f5f5f5;
+    font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", "PingFang SC", sans-serif;
+    padding: 28px 32px 48px;
+  }
+  header {
+    display: flex; align-items: baseline; justify-content: space-between;
+    border-bottom: 1px solid rgba(255,255,255,0.12); padding-bottom: 16px; margin-bottom: 24px;
+    flex-wrap: wrap; gap: 12px;
+  }
+  h1 { font-size: 20px; font-weight: 600; letter-spacing: 0.02em; }
+  .sub { font-size: 13px; color: rgba(255,255,255,0.55); margin-top: 4px; }
+  .actions { display: flex; gap: 10px; }
+  button {
+    background: #ffffff; color: #060606; border: none; padding: 8px 16px;
+    border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  button.ghost {
+    background: transparent; color: #ffffff; border: 1px solid rgba(255,255,255,0.28);
+  }
+  button:hover { opacity: 0.88; }
+  .grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px;
+  }
+  @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: #101012; border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 14px; overflow: hidden; display: flex; flex-direction: column;
+  }
+  .meta {
+    padding: 14px 16px; display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid rgba(255,255,255,0.08); gap: 12px;
+  }
+  .tag {
+    font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
+    padding: 3px 8px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.24);
+    color: rgba(255,255,255,0.85); white-space: nowrap;
+  }
+  .title { font-size: 14px; font-weight: 600; }
+  .desc { font-size: 12px; color: rgba(255,255,255,0.55); margin-top: 3px; }
+  video { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; }
+  .bar {
+    padding: 10px 16px; display: flex; justify-content: space-between; align-items: center;
+    font-size: 12px; color: rgba(255,255,255,0.58);
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>第三篇章 · 确定性引擎与跨模态动作编辑（4 条核心视频对比）</h1>
+      <div class="sub">Seedance 2.5 · 720P 16:9 · 同步入库本地项目 #6（09 · 第三篇章 · 4条核心演示视频）</div>
+    </div>
+    <div class="actions">
+      <button type="button" onclick="syncCompare(5.0)">V1 / V4 同步从 05.0s 标记点对比</button>
+      <button type="button" class="ghost" onclick="playAll()">全部同步播放</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <div class="meta">
+        <div>
+          <div class="title">V1 · 原版分镜（9s）</div>
+          <div class="desc">斑点狗奔跑 → 路口停下低俯拍 + 足球滚过 → 12岁少年温柔抱住安抚</div>
+        </div>
+        <span class="tag">ORIGINAL · 9S</span>
+      </div>
+      <video id="v1" src="assets/voice-paradigm-p3/P3_V1_DOG_ORIG.mp4" controls loop muted playsinline></video>
+      <div class="bar"><span>P3_V1_DOG_ORIG.mp4</span><span>标记区间建议：05.0s – 08.8s</span></div>
+    </div>
+
+    <div class="card">
+      <div class="meta">
+        <div>
+          <div class="title">V4 · 编辑后成片 V2（9s · 无切镜一镜到底）</div>
+          <div class="desc">0–5s 完全锁定原版 · 5s 后改为抱起至胸前左右摇晃逗小狗（双视频 V2V）</div>
+        </div>
+        <span class="tag">EDITED V2 · 9S</span>
+      </div>
+      <video id="v4" src="assets/voice-paradigm-p3/P3_V4_DOG_EDITED_V2.mp4" controls loop muted playsinline></video>
+      <div class="bar"><span>P3_V4_DOG_EDITED_V2.mp4</span><span>参考：V1 原版 + V3 3D白模</span></div>
+    </div>
+
+    <div class="card">
+      <div class="meta">
+        <div>
+          <div class="title">V2 · 卧室真实电脑摄像头视角（6s）</div>
+          <div class="desc">27岁男创作者回头抓抱枕 → 双手抱胸前左右摇晃逗宠 → 放下微笑</div>
+        </div>
+        <span class="tag">WEBCAM · 6S</span>
+      </div>
+      <video id="v2" src="assets/voice-paradigm-p3/P3_V2_WEBCAM_DEMO.mp4" controls loop muted playsinline></video>
+      <div class="bar"><span>P3_V2_WEBCAM_DEMO.mp4</span><span>真实 Webcam 固定机位无电影虚化</span></div>
+    </div>
+
+    <div class="card">
+      <div class="meta">
+        <div>
+          <div class="title">V3 · 3D 导演台哑光白模动作复刻（6s）</div>
+          <div class="desc">纯 #141416 深灰棚底哑光石膏白模人偶 + 白模小狗同步左右摇晃</div>
+        </div>
+        <span class="tag">3D CLAY · 6S</span>
+      </div>
+      <video id="v3" src="assets/voice-paradigm-p3/P3_V3_3D_CLAY_MOTION.mp4" controls loop muted playsinline></video>
+      <div class="bar"><span>P3_V3_3D_CLAY_MOTION.mp4</span><span>原型内将叠加高精黑白 3D 矢量网格与 HUD</span></div>
+    </div>
+  </div>
+
+  <script>
+    function syncCompare(sec) {
+      const v1 = document.getElementById('v1');
+      const v4 = document.getElementById('v4');
+      v1.currentTime = sec;
+      v4.currentTime = sec;
+      v1.play();
+      v4.play();
+    }
+    function playAll() {
+      document.querySelectorAll('video').forEach(v => { v.currentTime = 0; v.play(); });
+    }
+  </script>
+</body>
+</html>

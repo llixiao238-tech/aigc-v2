@@ -1,0 +1,178 @@
+{
+  "projectId": 6,
+  "assets": {
+    "P3_REF_WEBCAM_USER": {
+      "id": "P3_REF_WEBCAM_USER",
+      "role": "P3 人物参考 · 27岁亚洲男创作者（真实卧室电脑摄像头视角）",
+      "mediaType": "IMAGE",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "aspectRatio": "16:9",
+      "jobId": 117,
+      "fileRef": "generated/117/e7669ee5-0780-4b34-b41c-f82ca8d6f4d6.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p3\\P3_REF_WEBCAM_USER.png",
+      "prompt": "真实1080p电脑桌面网络摄像头（Webcam）固定机位实拍画面，微微高于视平线的28mm轻广角视角，大景深清晰无电影浅景深虚化，带有真实的轻微摄像头数字颗粒感与自然居家自动曝光色温，绝无电影调色或摄影棚打光感。画面中一位约27岁的中国/东亚年轻男创作者坐在电脑桌前椅子上正对摄像头，长得清秀顺眼、气质干净温和有亲和力，自然利落的微蓬松黑色短发，真实自然的东亚青年骨相与哑光素颜肤质（可见真实自然皮肤肌理、绝无磨皮网红脸、绝无AI塑料平滑感或过度对称假人感），神情放松自然带一丝准备开口说话的轻松笑意，身穿宽松舒适的水洗浅麻灰色纯棉圆领长袖卫衣。他身后的真实居家现代卧室清晰可见：紧挨椅子后右侧是一张略带生活气息、未完全叠平的木质双人床，铺着浅灰棉质被褥，床上触手可及的位置醒目地放着一只柔软蓬松的米白色方形纯棉抱枕；左侧窗帘透进柔和的阴天自然日光，桌角隐约可见暖色小台灯与书架角落，画面干净真实充满生活气，无任何文字、水印或界面UI元素。"
+    },
+    "P3_REF_BOY_CAST": {
+      "id": "P3_REF_BOY_CAST",
+      "role": "P3 人物参考 · 9岁日本海边小镇小男孩（35mm胶片自然抓拍）",
+      "mediaType": "IMAGE",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "aspectRatio": "16:9",
+      "jobId": 118,
+      "fileRef": "generated/118/7ab88599-e4a5-4871-9ff9-0d66e7efae6a.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p3\\P3_REF_BOY_CAST.png",
+      "prompt": "现代日本海边小镇夏日35mm电影胶片实拍定妆抓拍（类似是枝裕和电影自然纪实风格，富士胶片细腻颗粒，温暖干净的真实自然日光，绝无AI磨皮假脸或过度锐化）。画面中景全身偏中展现一位约9岁的东亚/日本小男孩站在阳光明媚的日本海滨人行道旁，长相清秀自然、活泼耐看，被海风吹得微乱的清爽黑色短发，夏日晒出健康自然的小麦色儿童肤质，清澈温和的眼神带着自然羞怯微笑；身穿日常宽松的水洗米白色纯棉短袖T恤（纯素色无任何乱码文字）、藏青色过膝纯棉休闲短裤、白色中筒袜与略带穿着痕迹的帆布鞋。背景是晴朗蓝天、现代日本海边小镇低矮白灰护栏与远处波光粼粼的蔚蓝大海、混凝土电线杆与夏日树影，完全真实的电影实拍胶片质感，无文字。"
+    },
+    "P3_REF_DOG_START": {
+      "id": "P3_REF_DOG_START",
+      "role": "P3 分镜首帧 · 阳光现代日本海边小镇人行道斑点狗奔跑（轻微背身高俯拍）",
+      "mediaType": "IMAGE",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "aspectRatio": "16:9",
+      "jobId": 119,
+      "fileRef": "generated/119/2136009b-b8dd-46c3-998f-bdc2f1817684.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p3\\P3_REF_DOG_START.png",
+      "prompt": "现代日本海边小镇（镰仓湘南海滨风格）夏日晴朗35mm电影胶片实拍静帧，温暖通透的自然日光与清晰地面树影，细腻胶片颗粒，绝无过度饱和AI滤镜。机位为轻微背身高俯拍跟镜视角（从斜后上方自然俯看）：一只身形矫健匀称、毛色洁白带有自然不规则黑色斑点、系着一条简约暗红色织物项圈的年轻斑点狗，正在阳光洒满的干净浅灰色日本混凝土人行道上欢快地向前小跑，呈现生动的背影与侧后身奔跑姿态。道路右侧是低矮的现代日本海滨白色金属护栏、混凝土电线杆与架空电线，护栏外是开阔闪耀的蔚蓝太平洋海面与夏日晴空；道路左侧是整洁现代的日本低矮海边住宅外墙与绿色灌木；人行道前方几米处清晰可见一个阳光照耀的柏油马路十字路口与洁白斑马线。画面干净真实充满日系夏日电影气息，绝无任何乱码招牌文字。"
+    },
+    "P3_REF_3D_CLAY": {
+      "id": "P3_REF_3D_CLAY",
+      "role": "P3 3D导演台白模首帧 · 深灰棚底哑光石膏白模小人怀抱白模小狗",
+      "mediaType": "IMAGE",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "aspectRatio": "16:9",
+      "jobId": 120,
+      "fileRef": "generated/120/e4bce5ad-2b9c-418d-8634-b03f9567b0ff.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p3\\P3_REF_3D_CLAY.png",
+      "prompt": "极简专业3D软件视口（Blender / Cinema 4D 导演台白模预览风格）哑光白模静帧渲染，16:9画幅。纯色深炭灰无缝暗房背景（#141416深灰），仅地面有柔和自然的浅灰接触阴影，画面中绝不绘制任何网格线、坐标轴、文字或UI按钮。画面居中以正面偏左四分之三中全身视角，呈现一个约9岁男孩比例的3D哑光石膏白模关节人偶（细腻哑光象牙白/浅灰雕塑粘土材质，肩、肘、腕、膝处有简洁精致的球形运动关节结构线，头部为简洁无五官的光滑哑光白模蛋形头雕，高度真实的3D动作捕捉标准人偶美感），正用双手在胸前温柔稳稳托抱着一只同样为简洁低多边形哑光白模材质的小狗占位模型。采用专业三点柔和影棚白模AO环境光遮蔽照明，左上方冷白主光清晰勾勒哑光体积与柔和折面，右侧一道极细的柔和轮廓光将白模与深炭灰背景干净分离，完全哑光无塑料反光，高度真实的3D工作站渲染质感。"
+    },
+    "PLATFORM_MASCOT_LOGO": {
+      "id": "PLATFORM_MASCOT_LOGO",
+      "role": "平台形象Logo（薄荷青斜眼圆球）",
+      "mediaType": "IMAGE",
+      "fileRef": "library/asset/61514273-d3d4-40d1-a509-38c3910adfd4.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p3\\PLATFORM_MASCOT_LOGO.png"
+    },
+    "P3_REF_BOY_12YO": {
+      "id": "P3_REF_BOY_12YO",
+      "role": "P3 人物参考V2 · 12岁日本海边少年（珊瑚橘红T恤+平台Logo）",
+      "mediaType": "IMAGE",
+      "model": "doubao-seedream-5-5-261028",
+      "resolution": "2K",
+      "aspectRatio": "16:9",
+      "jobId": 121,
+      "fileRef": "generated/121/65267d8c-96b4-47cf-8e02-3f84041f5138.png",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p3\\P3_REF_BOY_12YO.png",
+      "references": [
+        "library/asset/61514273-d3d4-40d1-a509-38c3910adfd4.png"
+      ],
+      "prompt": "现代日本海边小镇夏日35mm电影胶片实拍角色定妆抓拍（类似是枝裕和夏日电影自然纪实风格，富士胶片细腻颗粒，通透真实夏日日光，绝无AI磨皮假脸或过度锐化）。画面中景全身偏中展现一位约12岁的东亚/日本男孩（小学高年级至初一年纪，身形修长矫健、比幼童更高挑有力量感）站在阳光明媚的日本海滨人行道旁，长相清秀自然、阳光耐看，被海风微微吹乱的清爽黑色短发，健康自然的夏日麦色少年肤质，眼神清澈温和带自然笑意。他身穿一件非常有夏日色彩活力的复古珊瑚橘红色（暖砖橘色）宽松纯棉短袖T恤，T恤胸口正中央清晰、精准地平印着图1中的平台形象Logo图案——即完整的薄荷青色实心圆盘与内部两只略微向左斜倾的白色圆角竖胶囊眼睛，印花自然贴合棉质T恤的真实褶皱与日光光影，除此之外衣服上绝无任何多余文字或杂乱图案；下身搭配宽松深藏青色纯棉过膝休闲短裤、白色运动中筒袜和略带穿着痕迹的复古帆布运动鞋。背景是晴朗蓝天、现代日本海边小镇白色金属护栏、混凝土电线杆与波光粼粼的蔚蓝大海，完全真实的35mm电影胶片实拍质感，无水印无文字。"
+    },
+    "P3_V1_DOG_ORIG": {
+      "id": "P3_V1_DOG_ORIG",
+      "role": "P3 视频1 · 原版分镜（斑点狗奔跑→路口看足球→12岁少年温柔抱起）",
+      "mediaType": "VIDEO",
+      "model": "doubao-seedance-2-5-260628",
+      "mode": "reference",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "durationSec": 9,
+      "jobId": 122,
+      "fileRef": "generated/122/b47da90a-55f5-4e35-8273-f3546b5373c4.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p3\\P3_V1_DOG_ORIG.mp4",
+      "tosUrl": "https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/doubao-seedance-2-5/2135647757/Video/vlza5-91000181216202-tgc_e3209a97e281caffff00000000000000000000063522955797120/cgt-20261218100019-5azlv.mp4?X-Tos-Algorithm=TOS4-HMAC-SHA256&X-Tos-Credential=AKLTZGQwYjUxYjFiMTY3NGUxNzk3OTU5YTY2YjBjMjJiYTI%2F20261218%2Fcn-beijing%2Ftos%2Frequest&X-Tos-Date=20261218T020604Z&X-Tos-Expires=86400&X-Tos-Max-Requests=100&X-Tos-Signature=8f01dc6fc8b8773df3955cbf19c33d04fe2b1b214f9716e1fd2c867fb41ad8bd&X-Tos-SignedHeaders=host",
+      "tosTaskId": "task_6gyDOg1AQyoq2zWjxox8Fnn18IXJwUKH",
+      "prompt": "35mm日本夏日实拍电影一镜到底长镜头，100%延续图片1的现代日本海边小镇（镰仓湘南夏日阳光、浅灰斜坡人行道、右侧白色海滨护栏、波光粼粼的蔚蓝大海与前方柏油十字路口斑马线）以及图片1中系暗红项圈的黑白斑点狗外观与体型完全不变。0至3秒：紧接图片1构图，斑点狗在明媚阳光下沿着人行道欢快向前奔跑，摄影机以轻微背身高俯拍视角顺滑平稳跟随。3至5.5秒：斑点狗跑到前方十字路口斑马线边缘轻盈停住脚步，摄影机同时顺滑下沉切至背身低俯拍视角停在小狗斜后方；恰好此时一颗经典黑白足球从画面左侧滚入马路，匀速从左向右横穿斑马线滚出右侧画面，斑点狗站在原地停步，灵动地转动脑袋、视线从左向右一路追随滚动的足球。5.5至9秒：图片2中的12岁东亚少年（100%还原图片2的自然面容、微乱黑短发、复古珊瑚橘红色纯棉T恤及胸口清晰印着的薄荷青斜眼圆球Logo、深藏青短裤与帆布鞋）从画面左侧轻快小跑入画来到斑点狗身旁，带着温柔笑意俯身屈膝，双手稳稳托住斑点狗的胸腹将小狗轻轻温柔抱起揽在怀里安抚（动作舒缓轻柔、抱稳后保持温柔平静拥抱，绝不左右摇晃）。全程真实自然夏日电影胶片质感，阳光树影连贯，无剪辑跳切、无水印文字。",
+      "references": [
+        "generated/119/2136009b-b8dd-46c3-998f-bdc2f1817684.png",
+        "generated/121/65267d8c-96b4-47cf-8e02-3f84041f5138.png"
+      ]
+    },
+    "P3_V2_WEBCAM_DEMO": {
+      "id": "P3_V2_WEBCAM_DEMO",
+      "role": "P3 视频2 · 卧室真实电脑摄像头视角（回头拿抱枕胸前左右摇晃逗宠）",
+      "mediaType": "VIDEO",
+      "model": "doubao-seedance-2-5-260628",
+      "mode": "first_frame",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "durationSec": 6,
+      "jobId": 123,
+      "fileRef": "generated/123/0f22e3ea-6ee0-43c3-8986-fdfdab8c4674.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p3\\P3_V2_WEBCAM_DEMO.mp4",
+      "tosUrl": "https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/doubao-seedance-2-5/2132921272/Video/izots-62700181216202-tgc_9dbad8a9e291caffff00000000000000000000308156955797120/cgt-20261218100726-stozi.mp4?X-Tos-Algorithm=TOS4-HMAC-SHA256&X-Tos-Credential=AKLTZGQwYjUxYjFiMTY3NGUxNzk3OTU5YTY2YjBjMjJiYTI%2F20261218%2Fcn-beijing%2Ftos%2Frequest&X-Tos-Date=20261218T020954Z&X-Tos-Expires=86400&X-Tos-Max-Requests=100&X-Tos-Signature=4139c4804e87faf81172d8ae2e8806b9f17c2bd4ef0941e705c67ce9ac531988&X-Tos-SignedHeaders=host",
+      "tosTaskId": "task_3VRZPjQefLdEVZULHmd9ONymCXn3Abdx",
+      "prompt": "完全固定不动的电脑桌面网络摄像头（Webcam）真实实拍视角，严格延续首帧画面中这位27岁东亚年轻男创作者的自然面容、浅麻灰圆领卫衣、大景深清晰卧室背景与身后床铺上的米白色方形抱枕，保持真实的日常居家摄像头画质、自然光线与轻微颗粒感，镜头全程完全锁定零运镜。0至1.6秒：男子从正对摄像头坐姿自然转身回头，伸手抓起身后床上那只米白色方形蓬松抱枕拉回身前。1.6至4.8秒：男子转回正对摄像头，双手稳稳把米白色抱枕横抱托举在胸前，面带轻松逗宠物的开心笑意，用双臂和上半身做出清晰、幅度明显、节奏欢快的左右摇晃逗宠物动作——先明显向左摆动、再向右摆动、再向左、再向右连续大幅左右晃动三个完整来回，肩膀与头部随摇晃自然轻摆。4.8至6秒：男子停下摇晃，轻松自然地把抱枕放回身旁桌面下方，抬眼看向摄像头微笑准备开口说话。全程真实生活感、动作流畅自然，绝无夸张变形或电影镜头运动。",
+      "references": [
+        "generated/117/e7669ee5-0780-4b34-b41c-f82ca8d6f4d6.png"
+      ]
+    },
+    "P3_V3_3D_CLAY_MOTION": {
+      "id": "P3_V3_3D_CLAY_MOTION",
+      "role": "P3 视频3 · 3D导演台哑光白模动作复刻（复刻摄像头左右摇晃逗宠）",
+      "mediaType": "VIDEO",
+      "model": "doubao-seedance-2-5-260628",
+      "mode": "reference",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "durationSec": 6,
+      "jobId": 124,
+      "fileRef": "generated/124/7a58b22b-7c2a-4f68-81c5-895598f26ec7.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p3\\P3_V3_3D_CLAY_MOTION.mp4",
+      "tosUrl": "https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/doubao-seedance-2-5/2135647757/Video/sy8jl-23210181216202-tgc_bdef2397e281caffff00000000000000000000571959955797120/cgt-20261218101232-lj8ys.mp4?X-Tos-Algorithm=TOS4-HMAC-SHA256&X-Tos-Credential=AKLTZGQwYjUxYjFiMTY3NGUxNzk3OTU5YTY2YjBjMjJiYTI%2F20261218%2Fcn-beijing%2Ftos%2Frequest&X-Tos-Date=20261218T021643Z&X-Tos-Expires=86400&X-Tos-Max-Requests=100&X-Tos-Signature=44a771aa50bdbc7673bed4571aaa7bf42ae015807d5c743d992482b7798b56e1&X-Tos-SignedHeaders=host",
+      "tosTaskId": "task_gRdScyzm0SRGAI8ovy6AWp4t0k2wKOIs",
+      "prompt": "专业3D导演台软件视口白模动作捕捉预览渲染：100%严格保持图片1的极简深炭灰纯色棚拍背景（#141416，绝不出现卧室、床、网格线或文字）与图片1中带球形关节的哑光石膏白模少年人偶及怀中简洁白模小狗占位模型，固定专业3D中全身正面偏左四分之三视口机位零抖动。动作完全参考提取视频1中人物双手抱抱枕在胸前左右摇晃逗宠物的核心节拍与身体摆动韵律（不要出现转身拿枕头的卧室动作，直接处于双手在胸前稳稳托抱白模小狗的状态）：白模少年双手在胸前托住白模小狗，跟随视频1的欢快节拍清晰、有节奏地向左大幅倾斜摇晃、再向右大幅倾斜摇晃、再向左、再向右连续大幅左右摆动三至四个完整来回，肩膀、肘部关节、上半身与无五官光滑白模头部随摇晃自然协调倾摆，怀中白模小狗也随手臂平稳同步左右晃动。纯哑光石膏AO环境光遮蔽质感，地面接触阴影自然跟随，零闪烁、零穿模。",
+      "references": [
+        "generated/123/0f22e3ea-6ee0-43c3-8986-fdfdab8c4674.mp4",
+        "generated/120/e4bce5ad-2b9c-418d-8634-b03f9567b0ff.png"
+      ]
+    },
+    "P3_V4_DOG_EDITED": {
+      "id": "P3_V4_DOG_EDITED",
+      "role": "P3 视频4 · 编辑后成片（双视频参考V2V：仅后段改为抱胸前左右摇晃逗小狗）",
+      "mediaType": "VIDEO",
+      "model": "doubao-seedance-2-5-260628",
+      "mode": "reference",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "durationSec": 9,
+      "jobId": 125,
+      "fileRef": "generated/125/f6748cc4-8b66-4faf-8851-3ef3c6553411.mp4",
+      "localFile": "D:\\aigc-v2\\aigc-v2-main\\docs\\prototypes\\assets\\voice-paradigm-p3\\P3_V4_DOG_EDITED.mp4",
+      "tosUrl": "https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/doubao-seedance-2-5/2135647757/Video/80vuo-83810181216202-tgc_817e88333051caffff00000000000000000000211623065797120/cgt-20261218101838-ouv08.mp4?X-Tos-Algorithm=TOS4-HMAC-SHA256&X-Tos-Credential=AKLTZGQwYjUxYjFiMTY3NGUxNzk3OTU5YTY2YjBjMjJiYTI%2F20261218%2Fcn-beijing%2Ftos%2Frequest&X-Tos-Date=20261218T022228Z&X-Tos-Expires=86400&X-Tos-Max-Requests=100&X-Tos-Signature=7d6b994ac4f55c927f5d7768db1c595ed973751b6a25d60b4e4fc23ad3114e16&X-Tos-SignedHeaders=host",
+      "tosTaskId": "task_Br18l9J6lfPJsTI2xp69iZ1OL6gzNlST",
+      "prompt": "对视频1进行精准局部时间段动作编辑：100%锁定视频1的现代日本海边小镇环境、35mm胶片实拍质感、夏日阳光光影、黑白斑点狗外观体型与暗红项圈、以及摄影机跟镜与下沉节奏，视频1的0至5秒画面必须保持完全原样不动（斑点狗沿斜坡人行道奔跑、在斑马线十字路口停下、黑白足球从左向右滚过马路、斑点狗转头追随足球均100%与视频1一致）。仅对5秒后小男孩出现后的拥抱动作进行精准替换修改：图片1中的12岁东亚少年（清晰保持复古珊瑚橘红色纯棉T恤及胸口薄荷青斜眼圆球Logo、深藏青短裤与帆布鞋）从画面左侧跑入十字路口来到斑点狗身旁后，不再蹲下静止搂抱，而是100%复刻视频2（3D白模动作参考）中双手托抱胸前左右摇晃逗宠物的动作与节奏——少年面带开心灿烂的笑容，俯身双手穿过斑点狗前胸与后腹，稳稳将斑点狗整个抱起至胸前高度（小狗四肢完全离地），随后少年站起身来双手托抱着斑点狗清晰、幅度明显地向左倾斜摇晃、再向右倾斜摇晃、再向左、再向右连续欢快左右摇晃逗小狗开心，斑点狗耳朵与长尾巴随摇晃自然摆动显得非常开心。全程真实35mm夏日电影一镜到底实拍质感，绝无剪辑跳切或背景变形。",
+      "references": [
+        "generated/122/b47da90a-55f5-4e35-8273-f3546b5373c4.mp4",
+        "generated/124/7a58b22b-7c2a-4f68-81c5-895598f26ec7.mp4",
+        "generated/121/65267d8c-96b4-47cf-8e02-3f84041f5138.png"
+      ]
+    },
+    "P3_V4_DOG_EDITED_V2": {
+      "id": "P3_V4_DOG_EDITED_V2",
+      "role": "P3 视频4 V2 · 编辑后成片（纯双视频V2V无切镜）",
+      "mediaType": "VIDEO",
+      "model": "doubao-seedance-2-5-260628",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "durationSec": 9,
+      "fileRef": "library/asset/13848a82-3a75-4191-aed5-2c80a135f6a5.mp4",
+      "localFile": "D:/aigc-v2/aigc-v2-main/docs/prototypes/assets/voice-paradigm-p3/P3_V4_DOG_EDITED_V2.mp4"
+    },
+    "P3_V4_DOG_EDITED_V3": {
+      "id": "P3_V4_DOG_EDITED_V3",
+      "role": "P3 视频4 V3 · 原5.05s路口首帧续演11s（托臀护胸抱狗→摇晃逗宠→右侧出画→3s海滨空镜）",
+      "mediaType": "VIDEO",
+      "model": "doubao-seedance-2-5-260628",
+      "mode": "reference",
+      "resolution": "720P",
+      "aspectRatio": "16:9",
+      "durationSec": 11,
+      "tosTaskId": "task_Rv3nS2I4GG6X0GJkKOJ6IsShufYgUKrS",
+      "localFile": "D:/aigc-v2/aigc-v2-main/docs/prototypes/assets/voice-paradigm-p3/P3_V4_DOG_EDITED_V3.mp4"
+    }
+  }
+}
