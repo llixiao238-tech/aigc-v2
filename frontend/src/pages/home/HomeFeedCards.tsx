@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, Volume2, VolumeX } from 'lucide-react'
+import { ChevronDown, Volume2, VolumeX } from 'lucide-react'
 import type { HomeComposerSeed, HomeHeroItem, HomeWaterfallItem } from './homeData'
 
 /* ============================================================================
@@ -112,6 +112,7 @@ export function HomeHeroRow({
         tabIndex={0}
         className={`fh-hero-stage ${promptExpanded ? 'is-prompt-expanded' : ''}`}
         onClick={emitPick}
+        onMouseLeave={() => setPromptExpanded(false)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
@@ -276,6 +277,8 @@ function EditSplitCard({
   const rafRef = useRef<number | null>(null)
   const currentSplitRef = useRef(0)
   const targetSplitRef = useRef(0)
+  const currentSplitYRef = useRef(0.5)
+  const targetSplitYRef = useRef(0.5)
   const [active, setActive] = useState(false)
 
   const hasDualVideo = Boolean(item.beforeVideoSrc && item.afterVideoSrc)
@@ -286,21 +289,29 @@ function EditSplitCard({
       rafRef.current = null
       return
     }
-    const diff = targetSplitRef.current - currentSplitRef.current
-    if (Math.abs(diff) < 0.0018) {
+    const diffX = targetSplitRef.current - currentSplitRef.current
+    const diffY = targetSplitYRef.current - currentSplitYRef.current
+    if (Math.abs(diffX) < 0.0018 && Math.abs(diffY) < 0.0018) {
       currentSplitRef.current = targetSplitRef.current
+      currentSplitYRef.current = targetSplitYRef.current
       el.style.setProperty('--split', `${(currentSplitRef.current * 100).toFixed(2)}%`)
+      el.style.setProperty('--split-y', `${(currentSplitYRef.current * 100).toFixed(2)}%`)
       rafRef.current = null
       return
     }
-    currentSplitRef.current += diff * 0.24
+    currentSplitRef.current += diffX * 0.24
+    currentSplitYRef.current += diffY * 0.2
     el.style.setProperty('--split', `${(currentSplitRef.current * 100).toFixed(2)}%`)
+    el.style.setProperty('--split-y', `${(currentSplitYRef.current * 100).toFixed(2)}%`)
     rafRef.current = window.requestAnimationFrame(runLerp)
   }, [])
 
   const kickSplit = useCallback(
-    (nextTarget: number) => {
-      targetSplitRef.current = Math.max(0, Math.min(1, nextTarget))
+    (nextTargetX: number, nextTargetY?: number) => {
+      targetSplitRef.current = Math.max(0, Math.min(1, nextTargetX))
+      if (typeof nextTargetY === 'number') {
+        targetSplitYRef.current = Math.max(0.12, Math.min(0.88, nextTargetY))
+      }
       if (rafRef.current === null) {
         rafRef.current = window.requestAnimationFrame(runLerp)
       }
@@ -353,22 +364,26 @@ function EditSplitCard({
   const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
     const ratio = (e.clientX - rect.left) / Math.max(1, rect.width)
+    const ratioY = (e.clientY - rect.top) / Math.max(1, rect.height)
     currentSplitRef.current = Math.max(0.08, Math.min(0.92, ratio))
+    currentSplitYRef.current = Math.max(0.12, Math.min(0.88, ratioY))
     cardRef.current?.style.setProperty('--split', `${(currentSplitRef.current * 100).toFixed(2)}%`)
+    cardRef.current?.style.setProperty('--split-y', `${(currentSplitYRef.current * 100).toFixed(2)}%`)
     setActive(true)
     if (hasDualVideo) syncVideosForSplit()
-    kickSplit(Math.max(0.06, Math.min(0.94, ratio)))
+    kickSplit(Math.max(0.06, Math.min(0.94, ratio)), Math.max(0.12, Math.min(0.88, ratioY)))
   }
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
     const ratio = (e.clientX - rect.left) / Math.max(1, rect.width)
-    kickSplit(Math.max(0.05, Math.min(0.95, ratio)))
+    const ratioY = (e.clientY - rect.top) / Math.max(1, rect.height)
+    kickSplit(Math.max(0.05, Math.min(0.95, ratio)), Math.max(0.12, Math.min(0.88, ratioY)))
   }
 
   const handlePointerLeave = () => {
     setActive(false)
-    kickSplit(0)
+    kickSplit(0, 0.5)
     if (hasDualVideo) {
       beforeVidRef.current?.pause()
     }
@@ -382,7 +397,7 @@ function EditSplitCard({
       className={`fh-wf-card fh-breath-item is-edit span-${item.span} ${active ? 'is-splitting' : ''} ${justPicked ? 'is-picked' : ''}`}
       data-breath-item="card"
       data-breath-col={String(colIndex)}
-      style={{ ['--split' as string]: '0%' }}
+      style={{ ['--split' as string]: '0%', ['--split-y' as string]: '50%' }}
       onPointerEnter={handlePointerEnter}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
@@ -444,12 +459,15 @@ function EditSplitCard({
         )}
       </div>
 
-      {/* 极细纯白垂直分隔光刃 + 极简双箭头圆点 */}
+      {/* 高精度科技感微光扫描边界（无左右箭头：柔光光幕 + 激光微纹 + 渐变光刃 + 扫描光脉冲 + 随动光核 + 顶底端标） */}
       <div className="fh-split-divider" aria-hidden="true">
-        <span className="fh-split-knob">
-          <ChevronLeft size={10} strokeWidth={2.4} />
-          <ChevronRight size={10} strokeWidth={2.4} />
-        </span>
+        <span className="fh-scan-aura" />
+        <span className="fh-scan-grid" />
+        <span className="fh-scan-core" />
+        <span className="fh-scan-pulse" />
+        <span className="fh-scan-node" />
+        <span className="fh-scan-cap is-top" />
+        <span className="fh-scan-cap is-bottom" />
       </div>
 
       {/* 极克制暗场托底 + 左下角淡淡小字 */}
@@ -564,11 +582,6 @@ function GenerateScrubCard({
           )
         })}
       </div>
-
-      {/* 悬停时右上角极克制帧角色微标 */}
-      {hovering && frames.length > 1 && (
-        <span className="fh-scrub-tag">{frames[activeIdx]?.tag}</span>
-      )}
 
       <div className="fh-wf-scrim" aria-hidden="true" />
       <span className="fh-card-credit fh-wf-credit">created by flow · {item.modelDisplay}</span>

@@ -2105,7 +2105,22 @@ export default function WorkflowToolNodeBody({
         ) : node.status === 'error' ? (
           <div className="krea-error-box">
             <strong style={{ fontSize: 12 }}>生成失败</strong>
-            <span style={{ fontSize: 11, opacity: 0.88, maxWidth: 230, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span
+              title={node.errorMsg || ''}
+              style={{
+                fontSize: 11,
+                opacity: 0.9,
+                maxWidth: 250,
+                lineHeight: 1.4,
+                textAlign: 'center',
+                whiteSpace: 'normal',
+                wordBreak: 'break-word',
+                display: '-webkit-box',
+                WebkitLineClamp: 3,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+              }}
+            >
               {node.errorMsg || '请检查配置或切换模型重试'}
             </span>
             <button

@@ -35,9 +35,11 @@ public final class JobFailureTranslator {
             return JobFailureKind.TOKEN_INSUFFICIENT;
         }
 
-        // 3. 内容审核
+        // 3. 内容审核 / 版权 IP 拦截
         if (containsAny(text, "内容审查", "内容审核", "审核未通过", "未通过平台",
-                "blocked", "违规", "敏感", "sensitive", "violation", "policy")) {
+                "blocked", "违规", "敏感", "sensitive", "violation", "policy",
+                "copyright", "ipinfringement", "iprerror", "ip infringement", "infringement",
+                "版权", "侵权")) {
             return JobFailureKind.CONTENT_REJECTED;
         }
 
@@ -69,6 +71,39 @@ public final class JobFailureTranslator {
         }
 
         return JobFailureKind.UNKNOWN;
+    }
+
+    /**
+     * 把供应商/适配器原始报错转为去重且用户可读的中文提示。
+     */
+    public static String toFriendlyMessage(String rawError) {
+        if (rawError == null || rawError.isBlank()) {
+            return "未知错误，请稍后重试";
+        }
+        String cleaned = rawError.trim();
+        // 剥离重复的前缀（如 "视频生成失败: 视频生成失败: ..."）
+        while (true) {
+            String next = cleaned
+                    .replaceFirst("^(?:视频生成失败|图片生成失败|生成失败)\\s*[:：]\\s*", "")
+                    .trim();
+            if (next.equals(cleaned)) break;
+            cleaned = next;
+        }
+        if (cleaned.isEmpty()) {
+            return "未知错误，请稍后重试";
+        }
+        String lower = cleaned.toLowerCase(Locale.ROOT);
+        if (containsAny(lower, "copyright", "ipinfringement", "iprerror",
+                "ip infringement", "infringement", "版权", "侵权")) {
+            String tag = lower.contains("ipinfringement") || lower.contains("iprerror")
+                    ? "IPInfringementSuspect"
+                    : "copyright";
+            return "触发版权/IP 审核拦截，请去除知名动漫/影视角色名或替换受版权保护的参考图后重试（" + tag + "）";
+        }
+        if (classify(cleaned) == JobFailureKind.CONTENT_REJECTED) {
+            return "触发内容安全审核未通过，请调整提示词或参考素材后重试";
+        }
+        return cleaned;
     }
 
     private static boolean containsAny(String text, String... keys) {

@@ -287,13 +287,14 @@ public class UserCustomModelService {
         return wrap(probe.probeFamily(item.family(), url, key, modelId));
     }
 
-    /** 目录族 → 配置槽位（zealman 族对应 MiniMax 云端工作流槽） */
+    /** 目录族 → 配置槽位（全量映射 Tokengine / Compshare / Ark / Hunyuan / Zealman） */
     static String slotOfFamily(String family) {
         if (family == null) return null;
         return switch (family) {
             case "openai-text" -> SystemApiSlots.TEXT;
-            case "ark-image" -> SystemApiSlots.IMAGE;
-            case "ark-video" -> SystemApiSlots.VIDEO;
+            case "ark-image", "ark-video" -> SystemApiSlots.IMAGE;
+            case "tokengine-video", "tokengine-image" -> SystemApiSlots.WAN;
+            case "compshare-minimax", "compshare-image", "compshare-audio" -> SystemApiSlots.VIDEO;
             case "hunyuan" -> SystemApiSlots.THREED;
             case "zealman" -> SystemApiSlots.ZEALMAN;
             default -> null;

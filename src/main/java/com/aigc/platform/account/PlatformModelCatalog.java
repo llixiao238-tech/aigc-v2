@@ -52,6 +52,9 @@ public class PlatformModelCatalog {
     private static final Set<String> DEFAULT_DISABLED = Set.of(
             "doubao-seedream-5-0-260128", "doubao-seedream-5-0-pro-260628",
             "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615",
+            // 优云 /minimax/v2/video_generation 仅接受 MiniMax-H3 / minimax-h3-lite，
+            // 以下 4 个别名会被适配器静默回落成 MiniMax-H3；真实 Seedance 2.5 / 万相 3.0 走 Tokengine 通道
+            "magi-2", "seedance-2-5", "seedance-2-5-flash", "wan-3-0",
             "minimax-h3", "hy-3d-3.0", "hy-3d-3.1");
 
     /**

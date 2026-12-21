@@ -9,7 +9,6 @@ import {
   getModelParamSpec,
   type ModelCatalogItem,
 } from '../workspace/modelCatalog'
-import ModelSpecCard from '../workspace/ModelSpecCard'
 import { MEDIA_RATIOS, mediaSettingsSummary } from '../workspace/mediaRatios'
 import { getBodyZoom, getFixedViewport } from '../workspace/menuPosition'
 
@@ -43,7 +42,81 @@ export interface HomeMediaParams {
   audioOn: boolean
 }
 
-/* --------------------- 1. 模型选择器（复用 MODEL_CATALOG + ModelSpecCard） --------------------- */
+/* --------------------- 1. 模型选择器（仅已接通模型 · 真实品牌 Logo · 暗房规格卡） --------------------- */
+
+function HomeModelSpecCard({ model }: { model: ModelCatalogItem }) {
+  const spec = getModelParamSpec(model.id, model.outputKind)
+  const outLabel = model.outputKind === 'VIDEO' ? '视频' : '图像'
+  const refItems = model.multimodalSpec
+    .split(/\s*\+\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+
+  return (
+    <div
+      className="fh-hspec"
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      <div className="fh-hspec-head">
+        <div className="fh-hspec-brand">
+          <ModelBrandIcon vendor={model.vendor} modelId={model.id} size={24} />
+          <span className="fh-hspec-name">{model.name}</span>
+        </div>
+        <span className="fh-hspec-modality">{outLabel}</span>
+      </div>
+
+      <div className="fh-hspec-specs">
+        {spec.aspects.length > 0 && (
+          <div className="fh-hspec-row">
+            <span className="fh-hspec-label">比例</span>
+            <div className="fh-hspec-chips">
+              {spec.aspects.map((ratio) => (
+                <span key={ratio} className="fh-hspec-chip fh-tabular">
+                  {ratio}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {spec.resolutions.length > 0 && (
+          <div className="fh-hspec-row">
+            <span className="fh-hspec-label">清晰度</span>
+            <div className="fh-hspec-chips">
+              {spec.resolutions.map((res) => (
+                <span key={res} className="fh-hspec-chip fh-tabular">
+                  {res}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {refItems.length > 0 && (
+          <div className="fh-hspec-row">
+            <span className="fh-hspec-label">参考</span>
+            <div className="fh-hspec-chips">
+              {refItems.map((item) => (
+                <span key={item} className="fh-hspec-chip is-ref">
+                  {item}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="fh-hspec-samples">
+        {model.samples.map((src, idx) => (
+          <div key={idx} className="fh-hspec-sample">
+            <img src={src} alt="" loading="lazy" draggable={false} />
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
 
 export function HomeModelPicker({
   value,
@@ -77,16 +150,18 @@ export function HomeModelPicker({
     }
   }, [currentModel.outputKind])
 
+  // 仅展示平台已真实接通的模型
   const models = useMemo(() => {
     const toolTarget = modality === 'VIDEO' ? 'video.generate' : 'image.generate'
-    return MODEL_CATALOG.filter((m) => m.toolIds.includes(toolTarget))
+    return MODEL_CATALOG.filter((m) => m.backendReady && m.toolIds.includes(toolTarget))
   }, [modality])
 
-  const readyModels = useMemo(() => models.filter((m) => m.backendReady), [models])
-  const previewModels = useMemo(() => models.filter((m) => !m.backendReady), [models])
-
   const hoveredModel = useMemo(
-    () => (hoveredId ? models.find((m) => m.id === hoveredId) : null) || models.find((m) => m.id === value) || models[0] || null,
+    () =>
+      (hoveredId ? models.find((m) => m.id === hoveredId) : null) ||
+      models.find((m) => m.id === value) ||
+      models[0] ||
+      null,
     [hoveredId, models, value],
   )
 
@@ -120,14 +195,15 @@ export function HomeModelPicker({
   }, [open, value, onClose])
 
   const { width: vw, height: vh } = open ? getFixedViewport() : { width: 1280, height: 800 }
-  const listW = 274
-  const cardW = 312
-  const gap = 8
-  const listLeft = anchor ? Math.max(12, Math.min(anchor.left, vw - listW - 12)) : 20
-  const bottomOffset = anchor ? Math.max(10, vh - anchor.top + 8) : 72
-  const showSpecOnRight = listLeft + listW + gap + cardW + 12 <= vw
-  const specLeft = showSpecOnRight ? listLeft + listW + gap : Math.max(12, listLeft - cardW - gap)
-  const canFitSpec = vw >= 760
+  const listW = 296
+  const cardW = 412
+  const gap = 10
+  const canFitSpec = vw >= 740
+  const totalW = canFitSpec ? listW + gap + cardW : listW
+  const listLeft = anchor ? Math.max(12, Math.min(anchor.left, vw - totalW - 12)) : 20
+  const specLeft = listLeft + listW + gap
+  const bottomOffset = anchor ? Math.max(10, vh - anchor.top + 10) : 72
+  const listMaxH = Math.max(220, Math.min(396, vh - bottomOffset - 68))
 
   const renderRow = (m: ModelCatalogItem) => {
     const active = m.id === value
@@ -136,7 +212,7 @@ export function HomeModelPicker({
       <button
         key={m.id}
         type="button"
-        className={`fh-mp-row ${active ? 'is-selected' : ''} ${isHov ? 'is-hovered' : ''} ${!m.backendReady ? 'is-planned' : ''}`}
+        className={`fh-mp-row ${active ? 'is-selected' : ''} ${isHov ? 'is-hovered' : ''}`}
         onMouseEnter={() => setHoveredId(m.id)}
         onClick={(e) => {
           e.stopPropagation()
@@ -144,21 +220,9 @@ export function HomeModelPicker({
           onClose()
         }}
       >
-        <ModelBrandIcon vendor={m.vendor} modelId={m.id} size={18} />
-        <div className="fh-mp-row-main">
-          <span className="fh-mp-row-name">{m.name}</span>
-          <span className="fh-mp-row-sub">
-            {m.eta} · {m.qualitySpec.split('、')[0]}
-          </span>
-        </div>
-        <div className="fh-mp-row-right">
-          {m.backendReady ? (
-            <span className="fh-mp-cost fh-tabular">⚡{m.cost}</span>
-          ) : (
-            <span className="fh-mp-plan">待接入</span>
-          )}
-          {active && <Check size={13} strokeWidth={2.4} />}
-        </div>
+        <ModelBrandIcon vendor={m.vendor} modelId={m.id} size={20} />
+        <span className="fh-mp-row-name">{m.name}</span>
+        {active && <Check size={14} strokeWidth={2.4} className="fh-mp-check" />}
       </button>
     )
   }
@@ -212,22 +276,10 @@ export function HomeModelPicker({
                     视频
                   </button>
                 </div>
-                <span className="fh-mp-count fh-tabular">{models.length}</span>
               </div>
 
-              <div className="fh-mp-list">
-                {readyModels.length > 0 && (
-                  <>
-                    <div className="fh-mp-sec">平台已接通</div>
-                    {readyModels.map(renderRow)}
-                  </>
-                )}
-                {previewModels.length > 0 && (
-                  <div className={readyModels.length > 0 ? 'fh-mp-sec-group' : undefined}>
-                    <div className="fh-mp-sec">主流目录（待接入）</div>
-                    {previewModels.map(renderRow)}
-                  </div>
-                )}
+              <div className="fh-mp-list" style={{ maxHeight: listMaxH }}>
+                {models.map(renderRow)}
               </div>
             </div>
 
@@ -236,7 +288,7 @@ export function HomeModelPicker({
                 className="fh-portal-pop fh-spec-wrap"
                 style={{ position: 'fixed', left: specLeft, bottom: bottomOffset, width: cardW, pointerEvents: 'auto' }}
               >
-                <ModelSpecCard model={hoveredModel} className="fh-dark-spec" style={{ width: cardW }} />
+                <HomeModelSpecCard model={hoveredModel} />
               </div>
             )}
           </div>,

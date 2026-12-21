@@ -90,6 +90,8 @@ public class ConnectivityProbe {
                         "{\"model\":\"" + mid + "\"}");
                 // 优云智算 Qwen-Image：缺 prompt / 幂等键返回 400，无任务创建、无积分预占
                 case "compshare-image" -> post(base + "/image/v1/tasks", key, "{}");
+                // 优云智算 Seed Audio：空体返回 400，无任务创建、无积分预占
+                case "compshare-audio" -> post(base + "/audio/v1/speech/jobs", key, "{}");
                 // 云端工作流：发假 workflow_id，面板返回业务错误即证明可达，不实际执行
                 case "zealman" -> post(base + "/api/workflow/generate", key,
                         "{\"workflow_id\":\"connectivity-test\",\"input_values\":{}}");

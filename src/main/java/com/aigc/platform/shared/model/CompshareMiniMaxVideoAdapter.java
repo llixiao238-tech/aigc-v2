@@ -239,7 +239,10 @@ public class CompshareMiniMaxVideoAdapter implements ModelAdapter {
 
         } catch (Exception e) {
             log.error("Compshare MiniMax H3 call failed: {}", e.getMessage(), e);
-            String message = "视频生成失败: " + e.getMessage();
+            String detail = com.aigc.platform.shared.task.JobFailureTranslator.toFriendlyMessage(e.getMessage());
+            String message = (detail.startsWith("视频生成失败") || detail.startsWith("触发"))
+                    ? detail
+                    : "视频生成失败: " + detail;
             if (cred.userOwned()) {
                 message += "\n[提示] 本次调用使用你在「账户中心 → 模型接入」配置的自定义模型 API Key，请检查配置是否有效";
             }

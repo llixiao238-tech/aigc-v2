@@ -1,9 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { createPortal } from 'react-dom'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
+  Aperture,
   ArrowUp,
-  Check,
-  ChevronDown,
   Film,
   Loader2,
   Mic,
@@ -16,14 +14,12 @@ import {
   type ModelCatalogItem,
 } from '../workspace/modelCatalog'
 import { mediaSettingsSummary } from '../workspace/mediaRatios'
-import { getBodyZoom, getFixedViewport } from '../workspace/menuPosition'
 import {
-  AGENT_REF_GROUPS,
   AGENT_REF_MAP,
-  AGENT_REF_PRESETS,
   type AgentRefGroupKey,
   type HomeUserRef,
 } from './homeData'
+import HomeAgentRefMenu from './HomeAgentRefMenu'
 import {
   HomeMediaSettingsButton,
   HomeModelPicker,
@@ -48,6 +44,7 @@ interface HomeComposerProps {
   agentRefIds: string[]
   onToggleAgentRef: (id: string) => void
   onRemoveAgentRef: (id: string) => void
+  onToggleDemoAsUserRef: (ref: HomeUserRef) => void
   fileInputRef: RefObject<HTMLInputElement>
   textareaRef: RefObject<HTMLTextAreaElement>
   submitting: boolean
@@ -82,6 +79,7 @@ export default function HomeComposer({
   agentRefIds,
   onToggleAgentRef,
   onRemoveAgentRef,
+  onToggleDemoAsUserRef,
   fileInputRef,
   textareaRef,
   submitting,
@@ -89,12 +87,14 @@ export default function HomeComposer({
   onToast,
 }: HomeComposerProps) {
   const dockRef = useRef<HTMLDivElement>(null)
-  const agentRightRef = useRef<HTMLDivElement>(null)
+  const innerRef = useRef<HTMLDivElement>(null)
   const speechRef = useRef<BrowserSpeechRecognition | null>(null)
+  const [dockHeight, setDockHeight] = useState<number | null>(null)
+  const [animateReady, setAnimateReady] = useState(false)
   const [focused, setFocused] = useState(false)
   const [openPop, setOpenPop] = useState<OpenPopover>(null)
-  const [agentGroup, setAgentGroup] = useState<AgentRefGroupKey>('style')
-  const [agentAnchor, setAgentAnchor] = useState<{ right: number; top: number } | null>(null)
+  const [agentGroup, setAgentGroup] = useState<AgentRefGroupKey>('lens')
+  const [agentDetailPresetId, setAgentDetailPresetId] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
   const [pulsing, setPulsing] = useState(false)
 
@@ -109,6 +109,8 @@ export default function HomeComposer({
     [agentRefIds],
   )
 
+  const userRefUrls = useMemo(() => new Set(userRefs.map((r) => r.url)), [userRefs])
+
   const hasAnyContent = prompt.trim().length > 0 || userRefs.length > 0 || agentRefIds.length > 0
 
   // 卡片点击载入时触发一次极克制的纯白光学脉冲反馈
@@ -120,16 +122,38 @@ export default function HomeComposer({
   }, [pulseSeq])
 
   // 自动适配水平输入框高度（保持修长横条比例，不撑成笨重方块）
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!expanded) return
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'
-    const next = Math.max(34, Math.min(92, el.scrollHeight))
+    const next = Math.max(44, Math.min(116, el.scrollHeight))
     el.style.height = `${next}px`
   }, [prompt, expanded, textareaRef])
 
-  // 点击外部：若当前无任何已载入内容且无打开弹层，自动柔和收拢回单行呼吸长条
+  // 使用未缩放的 offsetHeight 同步测量内部高度，避免 body { zoom: 1.2 } 下过渡失真
+  useLayoutEffect(() => {
+    const inner = innerRef.current
+    if (!inner) return
+    const measure = () => {
+      const nextH = inner.offsetHeight
+      if (nextH > 0) {
+        setDockHeight((prev) => (prev === nextH ? prev : nextH))
+      }
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(inner)
+    return () => ro.disconnect()
+  }, [expanded, prompt, userRefs.length, agentRefIds.length])
+
+  // 首帧后再开启形变过渡，防止页面刚加载时出现多余弹性跳动
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => setAnimateReady(true))
+    return () => window.cancelAnimationFrame(id)
+  }, [])
+
+  // 点击外部区域直接收起为单行呼吸长条（保留打开的弹层与卡片点选交互）
   useEffect(() => {
     if (!expanded) return
     const onDown = (e: MouseEvent) => {
@@ -139,42 +163,13 @@ export default function HomeComposer({
       if (target.closest('.fh-portal-pop')) return
       if (target.closest('.fh-hero-row, .fh-wf-card')) return
       setOpenPop(null)
-      if (!hasAnyContent && !listening) {
+      if (!listening) {
         onExpandedChange(false)
       }
     }
     window.addEventListener('mousedown', onDown)
     return () => window.removeEventListener('mousedown', onDown)
-  }, [expanded, hasAnyContent, listening, onExpandedChange])
-
-  // Agent 参考选择浮层定位与关闭（按 body zoom 换算为精确 fixed 坐标）
-  useEffect(() => {
-    if (openPop !== 'agentRef') return
-    const update = () => {
-      const r = agentRightRef.current?.getBoundingClientRect()
-      if (!r) return
-      const z = getBodyZoom()
-      setAgentAnchor({ right: (window.innerWidth - r.right) / z, top: r.top / z })
-    }
-    update()
-    const onDocDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null
-      if (agentRightRef.current?.contains(target)) return
-      if (target?.closest('.fh-portal-pop')) return
-      setOpenPop(null)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenPop(null)
-    }
-    window.addEventListener('mousedown', onDocDown)
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('resize', update)
-    return () => {
-      window.removeEventListener('mousedown', onDocDown)
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('resize', update)
-    }
-  }, [openPop])
+  }, [expanded, listening, onExpandedChange])
 
   // 卸载时清理语音识别实例
   useEffect(() => {
@@ -248,20 +243,11 @@ export default function HomeComposer({
     window.setTimeout(() => textareaRef.current?.focus(), 40)
   }
 
-  const groupPresets = useMemo(
-    () => AGENT_REF_PRESETS.filter((p) => p.group === agentGroup),
-    [agentGroup],
-  )
-
   const compactSpec = mediaSettingsSummary(mediaKind, {
     ratio: mediaParams.ratio,
     resolution: mediaParams.resolution,
     durationSec: mediaParams.durationSec,
   })
-
-  const { height: vh } = openPop === 'agentRef' ? getFixedViewport() : { height: 800 }
-  const agentBottom = agentAnchor ? Math.max(12, vh - agentAnchor.top + 8) : 112
-  const agentRight = agentAnchor ? Math.max(12, agentAnchor.right) : 20
 
   return (
     <div className="fh-dock-shell" aria-label="创作输入框">
@@ -280,8 +266,10 @@ export default function HomeComposer({
 
       <div
         ref={dockRef}
-        className={`fh-dock ${expanded ? 'is-expanded' : 'is-bar'} ${focused ? 'is-focused' : ''} ${listening ? 'is-listening' : ''} ${pulsing ? 'is-pulsing' : ''}`}
+        className={`fh-dock ${expanded ? 'is-expanded' : 'is-bar'} ${animateReady ? 'is-anim-ready' : ''} ${focused ? 'is-focused' : ''} ${listening ? 'is-listening' : ''} ${pulsing ? 'is-pulsing' : ''}`}
+        style={dockHeight !== null ? { height: `${dockHeight}px` } : undefined}
       >
+        <div ref={innerRef} className="fh-dock-inner">
         {/* ================= 默态单行呼吸长条（匹配落地页光学呼吸感） ================= */}
         {!expanded ? (
           <div className="fh-bar-row" onClick={openExpandedAndFocus}>
@@ -296,7 +284,7 @@ export default function HomeComposer({
                 fileInputRef.current?.click()
               }}
             >
-              <Plus size={15} strokeWidth={2} />
+              <Plus size={16} strokeWidth={2} />
             </button>
 
             {/* 已收拢但带有参考素材时展示极简叠片缩略预览 */}
@@ -346,7 +334,7 @@ export default function HomeComposer({
                     <i />
                   </span>
                 ) : (
-                  <Mic size={14} strokeWidth={1.9} />
+                  <Mic size={15} strokeWidth={1.9} />
                 )}
               </button>
 
@@ -365,9 +353,9 @@ export default function HomeComposer({
                 }}
               >
                 {submitting ? (
-                  <Loader2 size={14} className="fh-spin" />
+                  <Loader2 size={15} className="fh-spin" />
                 ) : (
-                  <ArrowUp size={15} strokeWidth={2.4} />
+                  <ArrowUp size={16} strokeWidth={2.4} />
                 )}
               </button>
             </div>
@@ -417,61 +405,60 @@ export default function HomeComposer({
                 )}
               </div>
 
-              {/* 右侧起排：Agent 标准参考（与左侧完全一致的 32×32 纯圆角方格占位符，无文字胶囊与按钮） */}
-              <div ref={agentRightRef} className="fh-ref-side is-right" aria-label="Agent 标准参考">
+              {/* 右侧起排：风格与专业影像词库预设（单张代表图预览；点击按钮打开大画幅二级界面） */}
+              <div className="fh-ref-side is-right" aria-label="风格与影像词库">
                 <div className="fh-ref-list is-right">
-                  {selectedAgentRefs.length > 0 ? (
-                    selectedAgentRefs.map((preset) => (
-                      <div
-                        key={preset.id}
-                        role="button"
-                        tabIndex={0}
-                        className="fh-agent-sq-tile"
-                        title={`${preset.groupLabel} · ${preset.label}`}
-                        aria-label={`${preset.groupLabel} · ${preset.label}`}
-                        onClick={() => setOpenPop((p) => (p === 'agentRef' ? null : 'agentRef'))}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault()
-                            setOpenPop((p) => (p === 'agentRef' ? null : 'agentRef'))
-                          }
+                  {selectedAgentRefs.map((preset) => (
+                    <div
+                      key={preset.id}
+                      role="button"
+                      tabIndex={0}
+                      className="fh-agent-sq-tile"
+                      title={`${preset.groupLabel} · ${preset.label}（点击查看详情）`}
+                      aria-label={`${preset.groupLabel} · ${preset.label}`}
+                      onClick={() => {
+                        setAgentGroup(preset.group)
+                        setAgentDetailPresetId(preset.id)
+                        setOpenPop('agentRef')
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setAgentGroup(preset.group)
+                          setAgentDetailPresetId(preset.id)
+                          setOpenPop('agentRef')
+                        }
+                      }}
+                    >
+                      <img src={preset.demos[0].url} alt="" loading="lazy" draggable={false} />
+                      <button
+                        type="button"
+                        className="fh-user-ref-rm"
+                        aria-label={`移除 ${preset.label}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onRemoveAgentRef(preset.id)
                         }}
                       >
-                        <span
-                          className="fh-agent-sq-placeholder"
-                          style={
-                            preset.swatch
-                              ? {
-                                  background: `linear-gradient(135deg, ${preset.swatch[0]} 0%, ${preset.swatch[1]} 100%)`,
-                                }
-                              : undefined
-                          }
-                          aria-hidden="true"
-                        />
-                        <button
-                          type="button"
-                          className="fh-user-ref-rm"
-                          aria-label={`移除 ${preset.label}`}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            onRemoveAgentRef(preset.id)
-                          }}
-                        >
-                          <X size={9} strokeWidth={2.6} />
-                        </button>
-                      </div>
-                    ))
-                  ) : (
-                    <button
-                      type="button"
-                      className="fh-agent-sq-empty"
-                      title="选择 Agent 参考"
-                      aria-label="选择 Agent 参考"
-                      onClick={() => setOpenPop((p) => (p === 'agentRef' ? null : 'agentRef'))}
-                    >
-                      <span className="fh-agent-sq-dot" aria-hidden="true" />
-                    </button>
-                  )}
+                        <X size={9} strokeWidth={2.6} />
+                      </button>
+                    </div>
+                  ))}
+
+                  <button
+                    type="button"
+                    className={`fh-agent-menu-btn ${openPop === 'agentRef' ? 'is-open' : ''}`}
+                    title="镜头 · 运镜 · 快门 · 布光 · 影调 · 介质"
+                    aria-label="打开专业影像词库"
+                    aria-expanded={openPop === 'agentRef'}
+                    aria-haspopup="dialog"
+                    onClick={() => {
+                      setAgentDetailPresetId(null)
+                      setOpenPop((p) => (p === 'agentRef' ? null : 'agentRef'))
+                    }}
+                  >
+                    <Aperture size={15} strokeWidth={1.9} />
+                  </button>
                 </div>
               </div>
             </div>
@@ -508,18 +495,6 @@ export default function HomeComposer({
                     <X size={13} strokeWidth={2} />
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="fh-aux-btn"
-                  title="收起为呼吸长条"
-                  aria-label="收起为长条"
-                  onClick={() => {
-                    setOpenPop(null)
-                    onExpandedChange(false)
-                  }}
-                >
-                  <ChevronDown size={14} strokeWidth={2} />
-                </button>
               </div>
             </div>
 
@@ -559,7 +534,7 @@ export default function HomeComposer({
                       <i />
                     </span>
                   ) : (
-                    <Mic size={14} strokeWidth={1.9} />
+                    <Mic size={15} strokeWidth={1.9} />
                   )}
                 </button>
 
@@ -572,72 +547,33 @@ export default function HomeComposer({
                   onClick={onGenerate}
                 >
                   {submitting ? (
-                    <Loader2 size={14} className="fh-spin" />
+                    <Loader2 size={15} className="fh-spin" />
                   ) : (
-                    <ArrowUp size={15} strokeWidth={2.4} />
+                    <ArrowUp size={16} strokeWidth={2.4} />
                   )}
                 </button>
               </div>
             </div>
           </div>
         )}
+        </div>
       </div>
 
-      {/* Agent 标准参考选择弹层（右对齐锚定在按钮上方） */}
-      {openPop === 'agentRef' &&
-        agentAnchor &&
-        createPortal(
-          <div className="fh-portal-root" style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 320 }}>
-            <div
-              className="fh-portal-pop fh-agent-pop"
-              style={{ position: 'fixed', right: agentRight, bottom: agentBottom, pointerEvents: 'auto' }}
-              onClick={(e) => e.stopPropagation()}
-              onMouseDown={(e) => e.stopPropagation()}
-            >
-              <div className="fh-agent-pop-tabs" role="tablist">
-                {AGENT_REF_GROUPS.map((g) => (
-                  <button
-                    key={g.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={agentGroup === g.key}
-                    className={`fh-agent-pop-tab ${agentGroup === g.key ? 'is-active' : ''}`}
-                    onClick={() => setAgentGroup(g.key)}
-                  >
-                    {g.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="fh-agent-pop-grid">
-                {groupPresets.map((preset) => {
-                  const selected = agentRefIds.includes(preset.id)
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className={`fh-agent-opt ${selected ? 'is-selected' : ''}`}
-                      onClick={() => onToggleAgentRef(preset.id)}
-                    >
-                      {preset.swatch && (
-                        <span
-                          className="fh-swatch-dot"
-                          style={{
-                            background: `linear-gradient(135deg, ${preset.swatch[0]} 50%, ${preset.swatch[1]} 50%)`,
-                          }}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span>{preset.label}</span>
-                      {selected && <Check size={12} strokeWidth={2.5} className="fh-agent-opt-chk" />}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
+      {/* 大画幅居中二级 / 三级影像词库界面（左栏五类导航 · 右区单图画廊与编辑式详情页） */}
+      <HomeAgentRefMenu
+        open={openPop === 'agentRef'}
+        activeGroup={agentGroup}
+        onGroupChange={setAgentGroup}
+        initialDetailPresetId={agentDetailPresetId}
+        selectedIds={agentRefIds}
+        onTogglePreset={onToggleAgentRef}
+        userRefUrls={userRefUrls}
+        onToggleDemoAsUserRef={onToggleDemoAsUserRef}
+        onClose={() => {
+          setOpenPop(null)
+          setAgentDetailPresetId(null)
+        }}
+      />
     </div>
   )
 }

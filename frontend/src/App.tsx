@@ -159,6 +159,7 @@ export default function App() {
           }
         />
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<LoginPage initialMode="register" />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     )

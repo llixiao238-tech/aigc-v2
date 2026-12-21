@@ -61,8 +61,22 @@ public class AccountController {
     }
 
     /**
-     * 公开注册已关闭：仅管理员可通过后台「开通账号」创建账户（POST /api/admin/users）
+     * 自助注册（默认角色 STUDENT，初始赠送 1000 积分，注册后直接登录）
      */
+    @PostMapping("/register")
+    public Map<String, Object> register(@RequestBody LoginRequest request, HttpServletResponse response) {
+        UserAccount account = accountService.register(request.getUsername(), request.getPassword());
+        String token = authInterceptor.createToken(account.getId());
+        response.addCookie(AuthInterceptor.buildCookie(token, AuthInterceptor.TOKEN_TTL_SECONDS));
+        return Map.of(
+                "token", token,
+                "userId", account.getId(),
+                "username", account.getUsername(),
+                "role", account.getRole().name(),
+                "tokenBalance", account.getTokenBalance(),
+                "passwordResetRequired", Boolean.TRUE.equals(account.getPasswordResetRequired())
+        );
+    }
 
     /**
      * 登出

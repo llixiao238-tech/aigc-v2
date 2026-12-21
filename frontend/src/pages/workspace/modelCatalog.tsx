@@ -108,7 +108,6 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     qualitySpec: '1K、2K',
     multimodalSpec: '最多 6 张参考图',
     badges: ['国内旗舰', '文字精准'],
-    backendReady: true,
     samples: [IMG.chongqing, IMG.portraitVinyl, IMG.fourSeasons],
   },
   {
@@ -126,7 +125,6 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     qualitySpec: '1K、2K、4K',
     multimodalSpec: '最多 8 张参考图 + 蒙版',
     badges: ['4K 精绘', '局部重绘'],
-    backendReady: true,
     samples: [IMG.fisherman, IMG.wabi, IMG.greenhouse],
   },
   {
@@ -372,6 +370,24 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     samples: [IMG.filmstrip, IMG.portraitVinyl, IMG.chongqing],
   },
   {
+    id: 'minimax-h3-lite',
+    name: '海螺 MiniMax H3 Lite',
+    shortName: 'H3 Lite',
+    vendor: 'minimax',
+    vendorLabel: '优云智算 · MiniMax',
+    toolIds: ['video.generate'],
+    outputKind: 'VIDEO',
+    summary: '海螺 H3 轻量档，成本更低、出片快，适合分镜动态草稿与快速验证。',
+    eta: '约 30 秒',
+    cost: 28,
+    formatSpec: '16:9、9:16、1:1 · 4-30s',
+    qualitySpec: '480P、768P、1080P、2K、4K',
+    multimodalSpec: '首尾帧 + 多图主体参考',
+    badges: ['已接通', '高性价比'],
+    backendReady: true,
+    samples: [IMG.filmstrip, IMG.portraitVinyl, IMG.chongqing],
+  },
+  {
     id: 'doubao-seedance-2-0-260128',
     name: '即梦 Seedance 2.0',
     shortName: 'Seedance 2.0',
@@ -385,8 +401,7 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     formatSpec: '16:9、9:16、21:9 · 5-10s',
     qualitySpec: '720P、1080P、2K',
     multimodalSpec: '首尾帧 + 多图 + 音频参考',
-    badges: ['已接通', '多镜头'],
-    backendReady: true,
+    badges: ['多镜头'],
     samples: [IMG.chongqing, IMG.filmstrip, IMG.fisheyeAnime],
   },
   {
@@ -1103,6 +1118,16 @@ export const MODEL_PARAM_SPECS: Record<string, ModelParamSpec> = {
     resolutions: ['1K', '2K'],
     maxCount: 4,
   },
+  'doubao-seedream-5-0-260128': {
+    aspects: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'],
+    resolutions: ['1K', '2K'],
+    maxCount: 4,
+  },
+  'doubao-seedream-5-0-pro-260628': {
+    aspects: ['16:9', '9:16', '1:1', '4:3', '3:4', '4:5', '21:9'],
+    resolutions: ['1K', '2K', '4K'],
+    maxCount: 4,
+  },
   /* ---------- 图像：Qwen-Image（优云 /image/v1） ---------- */
   'qwen-image': {
     aspects: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'],
@@ -1112,6 +1137,7 @@ export const MODEL_PARAM_SPECS: Record<string, ModelParamSpec> = {
 
   /* ---------- 视频：优云智算 MiniMax 通道（480P-4K / 4-30 秒） ---------- */
   'MiniMax-H3': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P', '2K', '4K'], minSec: 4, maxSec: 30 },
+  'doubao-seedance-2-0-260128': { aspects: WIDE_ASPECTS, resolutions: ['720P', '1080P', '2K'], minSec: 5, maxSec: 10 },
   'minimax-h3-lite': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P', '2K', '4K'], minSec: 4, maxSec: 30 },
   'magi-2': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 },
   'seedance-2-5': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 },
@@ -1280,8 +1306,55 @@ export function inferVendorFromId(id: string): ModelVendor {
   return 'opensource'
 }
 
+interface BrandLogoMeta {
+  src: string
+  lightPlate?: boolean
+}
+
+function resolveBrandLogo(vendor: ModelVendor, modelId?: string): BrandLogoMeta | null {
+  if (modelId && /seedream|seedance/i.test(modelId)) {
+    return { src: '/brand-logos/jimeng-color.svg' }
+  }
+  switch (vendor) {
+    case 'bytedance':
+      return { src: '/brand-logos/bytedance-color.svg' }
+    case 'alibaba':
+      return { src: '/brand-logos/qwen-color.svg' }
+    case 'minimax':
+      return { src: '/brand-logos/minimax-color.svg' }
+    case 'deepseek':
+      return { src: '/brand-logos/deepseek-color.svg' }
+    case 'kuaishou':
+      return { src: '/brand-logos/kling-color.svg' }
+    case 'tencent':
+      return { src: '/brand-logos/hunyuan-color.svg' }
+    case 'vidu':
+      return { src: '/brand-logos/vidu-color.svg' }
+    case 'google':
+      return { src: '/brand-logos/gemini-color.svg' }
+    case 'zhipu':
+      return { src: '/brand-logos/zhipu-color.svg' }
+    case 'vast':
+      return { src: '/brand-logos/tripo-color.svg', lightPlate: true }
+    case 'moonshot':
+      return { src: '/brand-logos/kimi-color.svg', lightPlate: true }
+    case 'openai':
+      return { src: '/brand-logos/openai.svg', lightPlate: true }
+    case 'bfl':
+      return { src: '/brand-logos/flux.svg', lightPlate: true }
+    case 'runway':
+      return { src: '/brand-logos/runway.svg', lightPlate: true }
+    case 'suno':
+      return { src: '/brand-logos/suno.svg', lightPlate: true }
+    case 'elevenlabs':
+      return { src: '/brand-logos/elevenlabs.svg', lightPlate: true }
+    default:
+      return null
+  }
+}
+
 /**
- * 各模型厂商专属几何 SVG 图标（扁平哑光质感，与暖纸白画布协调）
+ * 各模型厂商真实官方品牌 Logo（使用独立 SVG 资源避免内联 defs ID 冲突）
  */
 export function ModelBrandIcon({
   vendor,
@@ -1293,11 +1366,12 @@ export function ModelBrandIcon({
   size?: number
 }) {
   const v: ModelVendor = vendor || (modelId ? findModelCatalogItem(modelId)?.vendor || inferVendorFromId(modelId) : 'opensource')
+  const logo = resolveBrandLogo(v, modelId)
 
   const boxStyle: React.CSSProperties = {
     width: size,
     height: size,
-    borderRadius: Math.max(4, Math.round(size * 0.28)),
+    borderRadius: Math.max(4, Math.round(size * 0.24)),
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1305,101 +1379,29 @@ export function ModelBrandIcon({
     overflow: 'hidden',
   }
 
+  if (logo) {
+    return (
+      <span
+        style={{
+          ...boxStyle,
+          background: logo.lightPlate ? '#f2f2f0' : 'transparent',
+          padding: logo.lightPlate ? Math.max(2, Math.round(size * 0.12)) : 0,
+        }}
+      >
+        <img
+          src={logo.src}
+          alt=""
+          width={size}
+          height={size}
+          draggable={false}
+          style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+        />
+      </span>
+    )
+  }
+
   switch (v) {
-    case 'bytedance': // 字节即梦/豆包/Seed：双棱柱青蓝标志
-      return (
-        <span style={{ ...boxStyle, background: '#e8f4ff' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <rect x="2.5" y="7" width="3.2" height="8" rx="1.6" fill="#2563eb" />
-            <rect x="7" y="4" width="3.2" height="12" rx="1.6" fill="#06b6d4" />
-            <rect x="11.5" y="6.5" width="3.2" height="9" rx="1.6" fill="#3b82f6" />
-            <circle cx="16.4" cy="5.2" r="1.7" fill="#14b8a6" />
-          </svg>
-        </span>
-      )
-
-    case 'alibaba': // 通义千问/万相：靛紫四叶星环
-      return (
-        <span style={{ ...boxStyle, background: '#f0edff' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <path d="M10 2.2C11.2 6.4 13.6 8.8 17.8 10C13.6 11.2 11.2 13.6 10 17.8C8.8 13.6 6.4 11.2 2.2 10C6.4 8.8 8.8 6.4 10 2.2Z" fill="#635bff" />
-            <circle cx="10" cy="10" r="2.2" fill="#f0edff" />
-          </svg>
-        </span>
-      )
-
-    case 'kuaishou': // 可灵 Kling：翡翠动态双翼 K
-      return (
-        <span style={{ ...boxStyle, background: '#e7f8ef' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <rect x="3.5" y="3.5" width="3.4" height="13" rx="1.7" fill="#10b981" />
-            <path d="M8.5 10L15 4.2M8.5 10L15.4 15.8" stroke="#059669" strokeWidth="3.1" strokeLinecap="round" />
-            <circle cx="15.2" cy="10" r="1.8" fill="#34d399" />
-          </svg>
-        </span>
-      )
-
-    case 'minimax': // MiniMax 海螺：珊瑚橙红波纹螺旋
-      return (
-        <span style={{ ...boxStyle, background: '#fff0ec' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <path d="M4 13.5C4 8.5 7.5 4.5 12 4.5C15 4.5 16.5 6.8 16.5 9.2C16.5 11.8 14.5 13.8 12 13.8C9.8 13.8 8.4 12.4 8.4 10.6C8.4 9 9.5 7.9 11 7.9C12.2 7.9 13 8.7 13 9.8" stroke="#f43f5e" strokeWidth="2.4" strokeLinecap="round" />
-            <circle cx="10.8" cy="10.5" r="1.4" fill="#fb923c" />
-          </svg>
-        </span>
-      )
-
-    case 'tencent': // 腾讯混元：深蓝双环星轨
-      return (
-        <span style={{ ...boxStyle, background: '#e9f2ff' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <ellipse cx="10" cy="10" rx="7" ry="3.8" transform="rotate(-32 10 10)" stroke="#1d4ed8" strokeWidth="2.1" />
-            <ellipse cx="10" cy="10" rx="7" ry="3.8" transform="rotate(32 10 10)" stroke="#38bdf8" strokeWidth="2.1" />
-            <circle cx="10" cy="10" r="2.1" fill="#1d4ed8" />
-          </svg>
-        </span>
-      )
-
-    case 'vidu': // 生数 Vidu：电光蓝镜头 V
-      return (
-        <span style={{ ...boxStyle, background: '#e8f1ff' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <path d="M3.5 5.2L10 15.8L16.5 5.2" stroke="#2563eb" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
-            <circle cx="10" cy="6.2" r="2" fill="#0ea5e9" />
-          </svg>
-        </span>
-      )
-
-    case 'deepseek': // DeepSeek：宝石蓝跃鲸徽章
-      return (
-        <span style={{ ...boxStyle, background: '#eaf0ff' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <path d="M3 11.5C3.8 7 7.5 4.8 11.8 5.2C14.8 5.5 16.8 7.4 17 10.2C15.5 12.8 12.6 14.5 9.2 14.5C6.8 14.5 4.6 13.4 3 11.5Z" fill="#4f6ef7" />
-            <circle cx="13.2" cy="8.8" r="1.2" fill="#fff" />
-          </svg>
-        </span>
-      )
-
-    case 'zhipu': // 智谱 GLM：墨蓝双弧环
-      return (
-        <span style={{ ...boxStyle, background: '#eef1ff' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <path d="M4 12.6C4 8.2 7.2 5 11.4 5C14.4 5 16.6 6.8 16.6 9.2" stroke="#3b4cf0" strokeWidth="2.2" strokeLinecap="round" />
-            <path d="M16 7.4C16 11.8 12.8 15 8.6 15C5.6 15 3.4 13.2 3.4 10.8" stroke="#7c8cff" strokeWidth="2.2" strokeLinecap="round" />
-          </svg>
-        </span>
-      )
-
-    case 'moonshot': // Kimi：墨黑月星 K
-      return (
-        <span style={{ ...boxStyle, background: '#181818' }}>
-          <svg width={size * 0.74} height={size * 0.74} viewBox="0 0 20 20" fill="none">
-            <path d="M5.5 4.5V15.5M5.5 10L13.5 4.5M8.5 8.5L14.5 15.5" stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </span>
-      )
-
-    case 'nanobanana': // Nano Banana：标志性亮黄香蕉闪耀徽标
+    case 'nanobanana':
       return (
         <span style={{ ...boxStyle, background: '#fef6cc' }}>
           <svg width={size * 0.8} height={size * 0.8} viewBox="0 0 20 20" fill="none">
@@ -1409,66 +1411,7 @@ export function ModelBrandIcon({
         </span>
       )
 
-    case 'openai': // OpenAI（GPT Image / Sora / Whisper）：六瓣几何花结
-      return (
-        <span style={{ ...boxStyle, background: '#ecece9' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <circle cx="10" cy="10" r="6.4" stroke="#181818" strokeWidth="1.8" />
-            <path d="M10 3.6V10L15.5 13.2M10 10L4.5 13.2" stroke="#181818" strokeWidth="1.7" strokeLinecap="round" />
-            <circle cx="10" cy="10" r="2.2" fill="#181818" />
-          </svg>
-        </span>
-      )
-
-    case 'google': // Google（Veo 3 / Gemini）：四芒星
-      return (
-        <span style={{ ...boxStyle, background: '#eef4ff' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <path d="M10 2C10.9 6.6 13.4 9.1 18 10C13.4 10.9 10.9 13.4 10 18C9.1 13.4 6.6 10.9 2 10C6.6 9.1 9.1 6.6 10 2Z" fill="#2563eb" />
-          </svg>
-        </span>
-      )
-
-    case 'bfl': // FLUX / Black Forest Labs：硬朗极简 F 折线
-      return (
-        <span style={{ ...boxStyle, background: '#1c1c1a' }}>
-          <svg width={size * 0.74} height={size * 0.74} viewBox="0 0 20 20" fill="none">
-            <path d="M4.5 15L10.2 4.5H15.5L9.8 15H4.5Z" fill="#ffffff" />
-            <path d="M11.6 11.2L15.6 11.2L13.7 15H9.8L11.6 11.2Z" fill="#a3a39e" />
-          </svg>
-        </span>
-      )
-
-    case 'runway': // Runway：锐利 R 字墨标
-      return (
-        <span style={{ ...boxStyle, background: '#181818' }}>
-          <svg width={size * 0.72} height={size * 0.72} viewBox="0 0 20 20" fill="none">
-            <path d="M5 15.5V4.5H11.2C13.4 4.5 14.8 5.8 14.8 7.7C14.8 9.4 13.6 10.6 11.6 10.9L15.2 15.5" stroke="#ffffff" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </span>
-      )
-
-    case 'suno': // Suno：暖金声环
-      return (
-        <span style={{ ...boxStyle, background: '#fff3e6' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <circle cx="10" cy="10" r="6.5" fill="#f97316" />
-            <path d="M6.5 10.2C7.8 8.2 12.2 11.8 13.5 9.8" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" />
-          </svg>
-        </span>
-      )
-
-    case 'elevenlabs': // ElevenLabs：经典双竖柱 ||
-      return (
-        <span style={{ ...boxStyle, background: '#ecece9' }}>
-          <svg width={size * 0.72} height={size * 0.72} viewBox="0 0 20 20" fill="none">
-            <rect x="6" y="4" width="3" height="12" rx="1" fill="#181818" />
-            <rect x="11" y="4" width="3" height="12" rx="1" fill="#181818" />
-          </svg>
-        </span>
-      )
-
-    case 'kunlun': // 昆仑万维 Mureka：律动音柱
+    case 'kunlun':
       return (
         <span style={{ ...boxStyle, background: '#f4eeff' }}>
           <svg width={size * 0.76} height={size * 0.76} viewBox="0 0 20 20" fill="none">
@@ -1479,17 +1422,7 @@ export function ModelBrandIcon({
         </span>
       )
 
-    case 'vast': // Tripo3D：立体棱锥
-      return (
-        <span style={{ ...boxStyle, background: '#f2efff' }}>
-          <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
-            <path d="M10 3L16.5 7V13L10 17L3.5 13V7L10 3Z" stroke="#7c5cff" strokeWidth="2" strokeLinejoin="round" />
-            <path d="M10 3V17M3.5 7L10 10.5L16.5 7" stroke="#7c5cff" strokeWidth="1.6" />
-          </svg>
-        </span>
-      )
-
-    case 'topaz': // Topaz：钻石折面
+    case 'topaz':
       return (
         <span style={{ ...boxStyle, background: '#e7f6fa' }}>
           <svg width={size * 0.78} height={size * 0.78} viewBox="0 0 20 20" fill="none">
@@ -1499,7 +1432,7 @@ export function ModelBrandIcon({
         </span>
       )
 
-    case 'local': // 本地确定性引擎
+    case 'local':
       return (
         <span style={{ ...boxStyle, background: '#ecf8f6' }}>
           <svg width={size * 0.76} height={size * 0.76} viewBox="0 0 20 20" fill="none">
@@ -1509,7 +1442,7 @@ export function ModelBrandIcon({
         </span>
       )
 
-    default: // 开源视觉 / 专用模型
+    default:
       return (
         <span style={{ ...boxStyle, background: '#f1f1ee' }}>
           <svg width={size * 0.76} height={size * 0.76} viewBox="0 0 20 20" fill="none">

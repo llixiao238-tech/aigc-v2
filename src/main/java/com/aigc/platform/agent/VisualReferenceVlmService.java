@@ -78,6 +78,40 @@ public class VisualReferenceVlmService {
 
     public record VisionSelection(int bestIndex, String reason, String modelUsed) {}
 
+    /**
+     * 工具箱显式按需工具：仅在用户明确针对外部无标签图片提问“是什么风格/画面”时调用。
+     * 返回 1~2 句简短中文结论（<= 50 字），适合 Flow 底部字幕展示。
+     */
+    public Optional<String> analyzeImageStyle(byte[] imageBytes, String question) {
+        if (!vlmEnabled || imageBytes == null || imageBytes.length < 128) {
+            return Optional.empty();
+        }
+        if (Instant.now().isBefore(visionBackoffUntil)) {
+            return Optional.empty();
+        }
+        try {
+            byte[] jpeg = resizeToJpeg(imageBytes, 768);
+            if (jpeg == null || jpeg.length < 128) {
+                return Optional.empty();
+            }
+            String q = (question != null && !question.isBlank()) ? question.trim() : "这张图的视觉风格、配色与核心元素是什么？";
+            String prompt = """
+                    你是资深影视美术指导。请用简体中文简洁回答用户对这张参考图的提问：
+                    问题：%s
+                    要求：直接给结论（风格名称 + 2~3 个关键色彩/构图/材质特征），不超过 45 个汉字，不要Markdown，不要寒暄。
+                    """.formatted(q);
+            VlmReply reply = callVisionModel(prompt, jpeg, 160);
+            if (reply == null || reply.content() == null || reply.content().isBlank()) {
+                return Optional.empty();
+            }
+            String cleaned = reply.content().replaceAll("\\s+", " ").trim();
+            return cleaned.isEmpty() ? Optional.empty() : Optional.of(cleaned);
+        } catch (Exception e) {
+            log.warn("analyzeImageStyle failed: {}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
     public record ExtractedVisualTraits(
             String subjectVisuals,
             String costumeOrDetails,

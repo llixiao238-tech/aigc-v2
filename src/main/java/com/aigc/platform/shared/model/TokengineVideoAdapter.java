@@ -138,7 +138,10 @@ public class TokengineVideoAdapter implements ModelAdapter {
                     .build();
         } catch (Exception e) {
             log.error("Tokengine video call failed: {}", e.getMessage(), e);
-            String message = "视频生成失败: " + e.getMessage();
+            String detail = com.aigc.platform.shared.task.JobFailureTranslator.toFriendlyMessage(e.getMessage());
+            String message = (detail.startsWith("视频生成失败") || detail.startsWith("触发"))
+                    ? detail
+                    : "视频生成失败: " + detail;
             if (cred.userOwned()) {
                 message += "\n[提示] 本次调用使用你在「账户中心 → 模型接入」配置的自定义模型 API Key，请检查配置是否有效";
             }
@@ -316,7 +319,7 @@ public class TokengineVideoAdapter implements ModelAdapter {
                 }
                 if (FAIL_STATUS.contains(status)) {
                     String errorMsg = pickFirst(root, ERROR_PATHS);
-                    throw new RuntimeException("视频生成失败: " + (errorMsg.isEmpty() ? status : errorMsg));
+                    throw new RuntimeException(errorMsg.isEmpty() ? status : errorMsg);
                 }
                 // queued / running / processing / NOT_START 继续轮询
             } catch (RuntimeException e) {

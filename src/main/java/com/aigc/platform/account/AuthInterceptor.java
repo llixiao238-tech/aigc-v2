@@ -35,8 +35,8 @@ public class AuthInterceptor implements HandlerInterceptor {
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         String path = request.getRequestURI();
-        // 登录与健康检查、公开问卷放行
-        if (path.equals("/api/login") || path.equals("/api/health") || path.startsWith("/api/survey/")) {
+        // 登录、注册与健康检查、公开问卷放行
+        if (path.equals("/api/login") || path.equals("/api/register") || path.equals("/api/health") || path.startsWith("/api/survey/")) {
             return true;
         }
 
@@ -155,7 +155,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         if (cookie != null && cookie.getValue() != null && !cookie.getValue().isBlank()) {
             return cookie.getValue();
         }
-        if (path.startsWith("/api/files/") || path.endsWith("/stream") || path.contains("/visual-ref/proxy")) {
+        if (path.startsWith("/api/files/") || path.endsWith("/stream") || path.contains("/visual-ref/proxy") || path.startsWith("/api/flow/asr/ws")) {
             String paramToken = request.getParameter("token");
             if (paramToken != null && !paramToken.isBlank()) {
                 return paramToken.trim();

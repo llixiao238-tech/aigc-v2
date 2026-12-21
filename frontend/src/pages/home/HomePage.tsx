@@ -13,6 +13,7 @@ import type { HomeMediaParams } from './HomeMediaControls'
 import {
   AGENT_REF_MAP,
   HOME_FEED_BLOCKS,
+  formatAgentRefSnippet,
   type HomeComposerSeed,
   type HomeUserRef,
 } from './homeData'
@@ -23,6 +24,28 @@ interface ToastNotice {
   text: string
   actionLabel?: string
   actionPath?: string
+}
+
+function appendPromptSnippet(current: string, snippet: string): string {
+  const cleanSnippet = snippet.trim()
+  if (!cleanSnippet) return current
+  if (current.includes(cleanSnippet)) return current
+  const trimmed = current.trim()
+  if (!trimmed) return cleanSnippet
+  const needsSep = !/[，,。.；;！!？?\n]$/.test(trimmed)
+  return `${trimmed}${needsSep ? '，' : ''}${cleanSnippet}`
+}
+
+function removePromptSnippet(current: string, snippet: string): string {
+  const cleanSnippet = snippet.trim()
+  if (!cleanSnippet || !current.includes(cleanSnippet)) return current
+  return current
+    .split(cleanSnippet)
+    .join('')
+    .replace(/[，,、；;]\s*[，,、；;]+/g, '，')
+    .replace(/^[，,、；;\s]+/, '')
+    .replace(/[，,、；;\s]+$/, '')
+    .trim()
 }
 
 const DEFAULT_MEDIA_PARAMS: HomeMediaParams = {
@@ -38,6 +61,7 @@ export default function HomePage() {
   const { isAuthed, token, logout } = useAuth()
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const wordmarkRef = useRef<HTMLSpanElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const toastTimerRef = useRef<number | null>(null)
@@ -111,6 +135,17 @@ export default function HomePage() {
     }))
 
     let rafId: number | null = null
+    let wm = 0
+    let wmTarget = 0
+
+    const applyWordmark = () => {
+      const el = wordmarkRef.current
+      if (!el) return
+      const eased = wm * wm * (3 - 2 * wm)
+      el.style.opacity = Math.max(0, 1 - Math.pow(eased, 1.15)).toFixed(3)
+      el.style.transform = `translate3d(0, ${(eased * 12).toFixed(1)}px, 0) scale(${(1 - eased * 0.08).toFixed(4)})`
+      el.style.filter = eased > 0.01 ? `blur(${(eased * 5.5).toFixed(2)}px)` : ''
+    }
 
     const applyVisual = (st: BreathState) => {
       st.el.style.opacity = st.o.toFixed(3)
@@ -118,6 +153,12 @@ export default function HomePage() {
     }
 
     const computeTargets = (snap: boolean) => {
+      wmTarget = Math.max(0, Math.min(1, scroller.scrollTop / 135))
+      if (snap) {
+        wm = wmTarget
+        applyWordmark()
+      }
+
       const sRect = scroller.getBoundingClientRect()
       const vh = Math.max(1, sRect.height)
       const enterBand = vh * 0.56
@@ -162,6 +203,14 @@ export default function HomePage() {
     const tick = () => {
       let moving = false
       const damp = 0.125
+      const dwm = wmTarget - wm
+      if (Math.abs(dwm) > 0.002) {
+        wm += dwm * 0.16
+        moving = true
+      } else {
+        wm = wmTarget
+      }
+      applyWordmark()
       for (const st of states) {
         const doVal = st.to - st.o
         const dyVal = st.ty - st.y
@@ -210,6 +259,12 @@ export default function HomePage() {
       for (const st of states) {
         st.el.style.opacity = ''
         st.el.style.transform = ''
+      }
+      const wmEl = wordmarkRef.current
+      if (wmEl) {
+        wmEl.style.opacity = ''
+        wmEl.style.transform = ''
+        wmEl.style.filter = ''
       }
     }
   }, [])
@@ -303,15 +358,65 @@ export default function HomePage() {
     })
   }, [])
 
-  const handleToggleAgentRef = useCallback((id: string) => {
-    setAgentRefIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id].slice(0, 6),
-    )
-  }, [])
+  const handleToggleAgentRef = useCallback(
+    (id: string) => {
+      const preset = AGENT_REF_MAP.get(id)
+      if (!preset) return
+      const nextSnippet = formatAgentRefSnippet(preset)
+      const exists = agentRefIds.includes(id)
+      if (exists) {
+        setAgentRefIds((prev) => prev.filter((item) => item !== id))
+        setPrompt((p) => removePromptSnippet(removePromptSnippet(p, nextSnippet), preset.promptText))
+        return
+      }
+      // 每个类型仅单选一张卡片：若当前类型已有选中项，自动替换其 ID 与带前缀的提示词片段
+      const replaced = agentRefIds
+        .map((itemId) => AGENT_REF_MAP.get(itemId))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item && item.group === preset.group))
+      setAgentRefIds((prev) => [
+        ...prev.filter((itemId) => AGENT_REF_MAP.get(itemId)?.group !== preset.group),
+        id,
+      ])
+      setPrompt((p) => {
+        let next = p
+        for (const old of replaced) {
+          next = removePromptSnippet(removePromptSnippet(next, formatAgentRefSnippet(old)), old.promptText)
+        }
+        return appendPromptSnippet(next, nextSnippet)
+      })
+    },
+    [agentRefIds],
+  )
 
   const handleRemoveAgentRef = useCallback((id: string) => {
+    const preset = AGENT_REF_MAP.get(id)
     setAgentRefIds((prev) => prev.filter((item) => item !== id))
+    if (preset) {
+      setPrompt((p) =>
+        removePromptSnippet(removePromptSnippet(p, formatAgentRefSnippet(preset)), preset.promptText),
+      )
+    }
   }, [])
+
+  const handleToggleDemoAsUserRef = useCallback(
+    (ref: HomeUserRef) => {
+      const exists = userRefs.some((item) => item.url === ref.url)
+      if (exists) {
+        setUserRefs((prev) => prev.filter((item) => item.url !== ref.url))
+        showToast(`已从参考素材移除「${ref.name}」`)
+        return
+      }
+      if (userRefs.length >= 6) {
+        showToast('参考素材最多添加 6 项')
+        return
+      }
+      setUserRefs((prev) => [...prev, ref])
+      setComposerExpanded(true)
+      setPulseSeq((n) => n + 1)
+      showToast(`已将「${ref.name}」加入左侧参考素材`)
+    },
+    [showToast, userRefs],
+  )
 
   const handleClearAll = useCallback(() => {
     setPrompt('')
@@ -342,7 +447,14 @@ export default function HomePage() {
       .map((id) => AGENT_REF_MAP.get(id)?.label)
       .filter((v): v is string => Boolean(v))
 
-    const compiledStory = [trimmed, agentLabels.length ? `【参考设定】${agentLabels.join(' · ')}` : '']
+    const missingLabels = agentRefIds
+      .map((id) => AGENT_REF_MAP.get(id))
+      .filter((preset): preset is NonNullable<typeof preset> =>
+        Boolean(preset && !trimmed.includes(preset.promptText)),
+      )
+      .map((preset) => preset.label)
+
+    const compiledStory = [trimmed, missingLabels.length ? `【参考设定】${missingLabels.join(' · ')}` : '']
       .filter(Boolean)
       .join('\n')
 
@@ -463,26 +575,28 @@ export default function HomePage() {
       <div ref={scrollRef} className="fh-scroll">
         <div className="fh-stream">
           <header className="fh-wordmark-row">
-            <span className="fh-wordmark">flow</span>
+            <span ref={wordmarkRef} className="fh-wordmark">flow</span>
           </header>
 
-          {HOME_FEED_BLOCKS.map((block) =>
-            block.type === 'hero' ? (
-              <HomeHeroRow
-                key={block.item.id}
-                item={block.item}
-                justPicked={pickedCardId === block.item.id}
-                onPick={handlePickCard}
-              />
-            ) : (
-              <HomeWaterfallBlock
-                key={block.id}
-                items={block.items}
-                pickedCardId={pickedCardId}
-                onPick={handlePickCard}
-              />
-            ),
-          )}
+          <div className="fh-feed-curtain">
+            {HOME_FEED_BLOCKS.map((block) =>
+              block.type === 'hero' ? (
+                <HomeHeroRow
+                  key={block.item.id}
+                  item={block.item}
+                  justPicked={pickedCardId === block.item.id}
+                  onPick={handlePickCard}
+                />
+              ) : (
+                <HomeWaterfallBlock
+                  key={block.id}
+                  items={block.items}
+                  pickedCardId={pickedCardId}
+                  onPick={handlePickCard}
+                />
+              ),
+            )}
+          </div>
         </div>
       </div>
 
@@ -505,6 +619,7 @@ export default function HomePage() {
         agentRefIds={agentRefIds}
         onToggleAgentRef={handleToggleAgentRef}
         onRemoveAgentRef={handleRemoveAgentRef}
+        onToggleDemoAsUserRef={handleToggleDemoAsUserRef}
         fileInputRef={fileInputRef}
         textareaRef={textareaRef}
         submitting={submitting}

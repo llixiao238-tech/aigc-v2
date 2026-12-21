@@ -74,9 +74,10 @@ public class AccountService {
         UserAccount account = UserAccount.builder()
                 .username(username.trim())
                 .passwordHash(passwordHasher.hash(password))
-                .tokenBalance(0L)
+                .tokenBalance(1000L)
                 .role(UserAccount.Role.STUDENT)
-                .passwordResetRequired(Boolean.TRUE)
+                .passwordResetRequired(Boolean.FALSE)
+                .lastLoginAt(LocalDateTime.now())
                 .build();
         UserAccount saved = userAccountRepository.save(account);
         log.info("User registered: {} (id={})", saved.getUsername(), saved.getId());

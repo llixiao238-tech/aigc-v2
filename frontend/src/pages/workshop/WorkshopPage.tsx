@@ -74,35 +74,6 @@ const STATUS_LABEL: Record<ProjectStatus, string> = {
   COMPLETED: '已完成',
 }
 
-const RATIO_LABEL: Record<AspectRatio, string> = {
-  RATIO_16_9: '16:9',
-  RATIO_9_16: '9:16',
-}
-
-const SHOWTYPE_LABEL: Record<ShowType, string> = {
-  ANIMATION: '动画漫剧',
-  LIVE_ACTION: '仿真人剧',
-}
-
-const STYLE_KEY_LABEL: Record<string, string> = {
-  guofeng: '国风动漫',
-  anime: '日系赛璐璐',
-  pixar: '皮克斯 3D',
-  realistic: '写实电影',
-  ink: '水墨丹青',
-  cyberpunk: '赛博朋克',
-  'hk-comic': '港漫武侠',
-  'picture-book': '治愈绘本',
-  clay: '黏土定格',
-  'hk-film': '港风胶片',
-  korean: '韩式清透',
-  epic: '古装史诗',
-  noir: '悬疑暗调',
-  urban: '都市轻喜',
-  documentary: '纪实手持',
-  action: '硬派动作',
-}
-
 function getCover(p: Project): string | undefined {
   const raw = p.coverImage || p.cover || p.thumbnail || p.thumb
   if (!raw) return undefined
@@ -1220,16 +1191,7 @@ function ProjectCard({
   const [videoPlaying, setVideoPlaying] = useState(false)
 
   const status: ProjectStatus = project.status || 'ACTIVE'
-  const ratioText = RATIO_LABEL[project.aspectRatio || 'RATIO_16_9']
-  const showTypeText = SHOWTYPE_LABEL[project.showType || 'ANIMATION']
-  const styleLabel = project.styleKey ? STYLE_KEY_LABEL[project.styleKey] : undefined
   const lastActivity = project.updatedAt || project.createdAt
-  const monogram = project.name?.trim().slice(0, 1).toUpperCase() || 'F'
-
-  const metaParts: string[] = [showTypeText]
-  if (styleLabel) metaParts.push(styleLabel)
-  if ((project.episodesCount ?? 0) > 0) metaParts.push(`${project.episodesCount} 集`)
-  if ((project.settingsCount ?? 0) > 0) metaParts.push(`${project.settingsCount} 设定`)
 
   const handleMouseEnter = () => {
     if (isVideo && videoRef.current) {
@@ -1259,107 +1221,110 @@ function ProjectCard({
         onOpenMenu(e.clientX, e.clientY)
       }}
     >
-      <div className="wp-frame">
-        {cover && !coverFailed ? (
-          isVideo ? (
-            <video
-              ref={videoRef}
-              src={`${cover}#t=0.3`}
-              muted
-              playsInline
-              loop
-              preload="metadata"
-              className="wp-cover"
-              onError={() => setCoverFailed(true)}
-            />
+      <div className="wp-frame-wrap">
+        <div className="wp-frame">
+          {cover && !coverFailed ? (
+            isVideo ? (
+              <video
+                ref={videoRef}
+                src={`${cover}#t=0.3`}
+                muted
+                playsInline
+                loop
+                preload="metadata"
+                className="wp-cover"
+                onError={() => setCoverFailed(true)}
+              />
+            ) : (
+              <img
+                src={cover}
+                alt={project.name}
+                loading="lazy"
+                className="wp-cover"
+                onError={() => setCoverFailed(true)}
+              />
+            )
           ) : (
-            <img
-              src={cover}
-              alt={project.name}
-              loading="lazy"
-              className="wp-cover"
-              onError={() => setCoverFailed(true)}
-            />
-          )
-        ) : (
-          <div className="wp-slate" aria-hidden="true">
-            <div className="wp-slate-grid" />
-            <span className="wp-slate-corner tl" />
-            <span className="wp-slate-corner tr" />
-            <span className="wp-slate-corner bl" />
-            <span className="wp-slate-corner br" />
-            <span className="wp-slate-glyph">{monogram}</span>
-          </div>
-        )}
+            <div className="wp-slate" aria-hidden="true" />
+          )}
 
-        <div className="wp-frame-vignette" aria-hidden="true" />
+          {cover && !coverFailed && (
+            <div className="wp-frame-vignette" aria-hidden="true" />
+          )}
 
-        {isVideo && !coverFailed && (
-          <span
-            className={`wp-video-pill ${videoPlaying ? 'is-playing' : ''}`}
-            aria-hidden="true"
-          >
-            <Play size={9} fill="currentColor" strokeWidth={0} style={{ marginLeft: 1 }} />
-          </span>
-        )}
+          {isVideo && !coverFailed && (
+            <span
+              className={`wp-video-pill ${videoPlaying ? 'is-playing' : ''}`}
+              aria-hidden="true"
+            >
+              <Play size={9} fill="currentColor" strokeWidth={0} style={{ marginLeft: 1 }} />
+            </span>
+          )}
 
-        <span className="wp-ratio-stamp wp-tabular">{ratioText}</span>
+          {batchMode ? (
+            <span
+              className={`wp-select-check ${selected ? 'is-selected' : ''}`}
+              aria-hidden="true"
+            >
+              {selected && <Check size={13} strokeWidth={3} />}
+            </span>
+          ) : (
+            <button
+              type="button"
+              className={`wp-more-btn ${menuOpen ? 'is-open' : ''}`}
+              aria-label={`项目「${project.name}」操作`}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={(e) => {
+                e.stopPropagation()
+                const r = e.currentTarget.getBoundingClientRect()
+                onOpenMenu(r.right, r.bottom + 6, r.top)
+              }}
+            >
+              <MoreHorizontal size={15} strokeWidth={2} />
+            </button>
+          )}
+        </div>
 
-        {batchMode ? (
-          <span
-            className={`wp-select-check ${selected ? 'is-selected' : ''}`}
-            aria-hidden="true"
-          >
-            {selected && <Check size={13} strokeWidth={3} />}
-          </span>
-        ) : (
-          <button
-            type="button"
-            className={`wp-more-btn ${menuOpen ? 'is-open' : ''}`}
-            aria-label={`项目「${project.name}」操作`}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            onClick={(e) => {
-              e.stopPropagation()
-              const r = e.currentTarget.getBoundingClientRect()
-              onOpenMenu(r.right, r.bottom + 6, r.top)
-            }}
-          >
-            <MoreHorizontal size={15} strokeWidth={2} />
-          </button>
-        )}
+        <div className="wp-hover-corners" aria-hidden="true">
+          {(['tl', 'tr', 'bl', 'br'] as const).map((pos) => (
+            <span key={pos} className={`wp-corner ${pos}`}>
+              <span className="wp-corner-breath">
+                <svg viewBox="0 0 30 30" width="30" height="30" fill="none">
+                  <path
+                    d="M 1.75 26.5 L 1.75 17 A 15.25 15.25 0 0 1 17 1.75 L 26.5 1.75"
+                    stroke="currentColor"
+                    strokeWidth="3.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </span>
+            </span>
+          ))}
+        </div>
       </div>
 
       <div className="wp-meta">
         <div className="wp-title-row">
-          <span className="wp-name" title={project.name}>
-            {project.name}
-          </span>
+          <div className="wp-title-main">
+            <span className="wp-name" title={project.name}>
+              {project.name}
+            </span>
+            <span className="wp-status-inline">
+              {status === 'COMPLETED' ? (
+                <Check size={11} strokeWidth={2.6} aria-hidden="true" />
+              ) : (
+                <span
+                  className={`wp-status-dot ${status === 'DRAFT' ? 'is-draft' : ''}`}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{STATUS_LABEL[status] || STATUS_LABEL.ACTIVE}</span>
+            </span>
+          </div>
           <span className="wp-time wp-tabular" title={formatFullTime(lastActivity)}>
             {formatCompactTime(lastActivity)}
           </span>
-        </div>
-
-        <div className="wp-sub-row">
-          <span className="wp-status-inline">
-            {status === 'COMPLETED' ? (
-              <Check size={11} strokeWidth={2.6} aria-hidden="true" />
-            ) : (
-              <span
-                className={`wp-status-dot ${status === 'DRAFT' ? 'is-draft' : ''}`}
-                aria-hidden="true"
-              />
-            )}
-            <span>{STATUS_LABEL[status] || STATUS_LABEL.ACTIVE}</span>
-          </span>
-          {metaParts.map((part) => (
-            <span key={part} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span className="wp-dot-sep" aria-hidden="true">
-                ·
-              </span>
-              <span>{part}</span>
-            </span>
-          ))}
         </div>
       </div>
     </article>
@@ -1423,10 +1388,12 @@ function SkeletonGrid() {
           <div className="wp-skel-frame" />
           <div className="wp-meta">
             <div className="wp-title-row">
-              <div className="wp-skel-line" style={{ width: '58%' }} />
-              <div className="wp-skel-line" style={{ width: 44 }} />
+              <div className="wp-title-main" style={{ flex: 1 }}>
+                <div className="wp-skel-line" style={{ width: '48%' }} />
+                <div className="wp-skel-line" style={{ width: 42, height: 11 }} />
+              </div>
+              <div className="wp-skel-line" style={{ width: 38, height: 11 }} />
             </div>
-            <div className="wp-skel-line" style={{ width: '36%', height: 11, marginTop: 4 }} />
           </div>
         </div>
       ))}
