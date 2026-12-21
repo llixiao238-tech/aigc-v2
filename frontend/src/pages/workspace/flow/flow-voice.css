@@ -1,0 +1,561 @@
+/* ============================================================================
+   Flow 语音画布单入口（呼应 landing 页 voice-dock 黑曜石极简风格）
+   ============================================================================ */
+
+.flow-voice-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 64;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: min(760px, calc(100% - 140px));
+  pointer-events: none;
+}
+
+.flow-voice-dock > * {
+  pointer-events: auto;
+}
+
+/* 顶部用户实时转写字幕带 */
+.flow-user-ribbon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(15, 17, 21, 0.88);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 13px;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+  max-width: 640px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.flow-user-ribbon.is-interim {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.flow-user-text {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flow-user-stash {
+  color: rgba(255, 255, 255, 0.48);
+  transition: color 120ms ease;
+}
+
+.flow-preempt-dot {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.18);
+  color: #fde047;
+  flex-shrink: 0;
+}
+
+.flow-steps-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.flow-step-chip {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(45, 212, 191, 0.16);
+  color: #5eead4;
+  border: 1px solid rgba(45, 212, 191, 0.3);
+}
+
+.flow-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.flow-wave span {
+  display: block;
+  width: 2.5px;
+  border-radius: 2px;
+  background: #2dd4bf;
+  height: 4px;
+  transition: height 80ms linear;
+}
+
+/* 核心黑曜石 Flow 胶囊 */
+.flow-capsule {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 6px;
+  min-height: 46px;
+  border-radius: 999px;
+  background: rgba(10, 11, 14, 0.94);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  transition: border-color 200ms ease, box-shadow 200ms ease, transform 160ms ease;
+}
+
+.flow-capsule.is-listening {
+  border-color: rgba(45, 212, 191, 0.78);
+  box-shadow:
+    0 14px 40px rgba(0, 0, 0, 0.34),
+    0 0 0 3px rgba(45, 212, 191, 0.22);
+}
+
+.flow-capsule.is-preempting {
+  border-color: rgba(250, 204, 21, 0.72);
+  box-shadow:
+    0 14px 40px rgba(0, 0, 0, 0.34),
+    0 0 0 3px rgba(250, 204, 21, 0.18);
+}
+
+.flow-draft-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px 0 8px;
+  border-radius: 999px;
+  background: rgba(45, 212, 191, 0.16);
+  color: #5eead4;
+  border: 1px solid rgba(45, 212, 191, 0.38);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.flow-draft-close {
+  border: 0;
+  background: transparent;
+  color: rgba(94, 234, 212, 0.75);
+  cursor: pointer;
+  padding: 0 1px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.flow-draft-close:hover {
+  color: #ffffff;
+}
+
+.flow-capsule.is-thinking {
+  border-color: rgba(96, 165, 250, 0.72);
+}
+
+.flow-capsule.is-clarifying {
+  border-color: rgba(251, 191, 36, 0.72);
+}
+
+.flow-capsule.is-confirming {
+  border-color: rgba(248, 113, 113, 0.76);
+}
+
+.flow-orb-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  background: #ffffff;
+  color: #060606;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  position: relative;
+  transition: transform 140ms ease, box-shadow 180ms ease;
+}
+
+.flow-orb-btn:hover {
+  transform: scale(1.06);
+}
+
+.flow-orb-btn:active {
+  transform: scale(0.94);
+}
+
+.flow-orb-btn.is-listening::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid rgba(45, 212, 191, 0.8);
+  animation: flow-orb-pulse 1.1s ease-out infinite;
+}
+
+.flow-orb-btn.is-thinking {
+  animation: flow-orb-breathe 0.9s ease-in-out infinite;
+}
+
+@keyframes flow-orb-pulse {
+  0% { transform: scale(0.95); opacity: 0.95; }
+  100% { transform: scale(1.42); opacity: 0; }
+}
+
+@keyframes flow-orb-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(0.91); }
+}
+
+.flow-subtitle {
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.94);
+  max-width: 460px;
+  line-height: 1.38;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding-right: 4px;
+}
+
+.flow-subtitle.is-muted {
+  color: rgba(255, 255, 255, 0.56);
+  font-weight: 400;
+}
+
+.flow-confirm-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-right: 2px;
+}
+
+.flow-pill-btn {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 11.5px;
+  font-weight: 500;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.flow-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.flow-pill-btn.is-active {
+  background: #ffffff;
+  color: #09090b;
+  border-color: #ffffff;
+}
+
+.flow-pill-btn.is-danger {
+  background: #ef4444;
+  color: #ffffff;
+  border-color: #ef4444;
+}
+
+.flow-pill-btn.is-primary {
+  background: #14b8a6;
+  color: #042f2e;
+  border-color: #14b8a6;
+  font-weight: 600;
+}
+
+.flow-capsule-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.68);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.flow-capsule-icon-btn:hover,
+.flow-capsule-icon-btn.is-active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+/* 可折叠 MVP 调试与测速条 */
+.flow-debug-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 14px;
+  background: rgba(15, 17, 21, 0.86);
+  color: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  font-size: 11px;
+}
+
+.flow-debug-select {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 11px;
+  outline: none;
+  cursor: pointer;
+}
+
+.flow-debug-select option {
+  background: #14161a;
+  color: #ffffff;
+}
+
+.flow-debug-input {
+  width: 210px;
+  height: 25px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.09);
+  color: #ffffff;
+  font-size: 11.5px;
+  outline: none;
+}
+
+.flow-debug-input::placeholder {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.flow-debug-input:focus {
+  border-color: rgba(45, 212, 191, 0.8);
+}
+
+.flow-metrics-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(45, 212, 191, 0.16);
+  color: #5eead4;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.flow-metrics-pill.is-l0 {
+  background: rgba(74, 222, 128, 0.18);
+  color: #86efac;
+}
+
+.flow-metrics-pill.is-preemptive {
+  background: rgba(250, 204, 21, 0.18);
+  color: #fde047;
+}
+
+/* 可展开历史记录抽屉 */
+.flow-history-drawer {
+  width: min(560px, 92vw);
+  max-height: 230px;
+  overflow-y: auto;
+  border-radius: 16px;
+  background: rgba(14, 15, 19, 0.94);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.34);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.flow-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.62);
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.flow-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.flow-history-item-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.48);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 画布节点上的 Flow 视觉句柄 & 高亮态 */
+.flow-node-badge {
+  position: absolute;
+  top: -12px;
+  left: -10px;
+  z-index: 40;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: #0b0c10;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  border: 1.5px solid #ffffff;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.flow-node-badge.is-candidate {
+  background: #f59e0b;
+  color: #18181b;
+  border-color: #fef3c7;
+  animation: flow-badge-pop 240ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+@keyframes flow-badge-pop {
+  0% { transform: scale(0.6); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.wf-node.is-flow-candidate {
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.85), 0 12px 32px rgba(245, 158, 11, 0.28) !important;
+}
+
+.wf-node.is-flow-danger {
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.9), 0 12px 32px rgba(239, 68, 68, 0.24) !important;
+  outline: 2px dashed rgba(239, 68, 68, 0.95);
+  outline-offset: 4px;
+}
+
+.wf-node.is-flow-ready {
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.9), 0 12px 32px rgba(20, 184, 166, 0.25) !important;
+}
+
+.wf-node.is-flow-draft {
+  box-shadow: 0 0 0 2.5px rgba(45, 212, 191, 0.85), 0 10px 28px rgba(45, 212, 191, 0.2) !important;
+  animation: flow-draft-glow 1.8s ease-in-out infinite;
+}
+
+@keyframes flow-draft-glow {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.72), 0 10px 28px rgba(45, 212, 191, 0.18); }
+  50% { box-shadow: 0 0 0 4px rgba(45, 212, 191, 0.92), 0 14px 34px rgba(45, 212, 191, 0.3); }
+}
+
+.flow-draft-pill {
+  position: absolute;
+  top: -12px;
+  right: 8px;
+  z-index: 41;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #5eead4;
+  border: 1.5px solid #2dd4bf;
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.3);
+}
+
+/* 避免原底部工具坞与 Flow 胶囊重叠：移至左下角干净停靠 */
+.wf-bottom-hud {
+  left: 18px !important;
+  transform: none !important;
+}
+
+.wf-bottom-hud.is-away {
+  transform: translateY(18px) !important;
+}
+
+/* Flow v4: 灵感参考卡 / 旧版对照 / 持久焦点节点微高亮 */
+.wf-node.is-flow-focus:not(.is-selected):not(.is-flow-draft) {
+  box-shadow: 0 0 0 1.5px rgba(94, 234, 212, 0.55);
+}
+
+.wf-node.is-flow-inspiration {
+  border: 1px solid rgba(251, 191, 36, 0.42);
+}
+
+.wf-node.is-flow-compare-old {
+  opacity: 0.88;
+  border: 1px dashed rgba(148, 163, 184, 0.55);
+}
+
+.flow-insp-pill,
+.flow-compare-pill {
+  position: absolute;
+  top: -10px;
+  right: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.flow-insp-pill {
+  background: rgba(15, 17, 21, 0.9);
+  color: #fcd34d;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+.flow-compare-pill {
+  background: rgba(15, 17, 21, 0.86);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+}

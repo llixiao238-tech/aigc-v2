@@ -13,6 +13,7 @@ import {
   Download,
   ExternalLink,
   Filter,
+  LayoutGrid,
   ListChecks,
   MessageSquarePlus,
   Minus,
@@ -55,7 +56,7 @@ import {
   mediaNodeWidth,
 } from './mediaRatios'
 import WorkflowToolNodeBody from './WorkflowToolNodeBody'
-import { resolveInputBindings } from './toolInputs'
+import { getToolInputParams, resolveInputBindings } from './toolInputs'
 import {
   getNodeModality,
   isContainerType,
@@ -66,6 +67,10 @@ import {
 import { useWorkspaceStore } from './workspaceStore'
 import { useWorkflowStore } from './workflowStore'
 import { FolderSvg, ModalityIcon, ModalitySolidIcon } from './MaterialPanel'
+import FlowVoiceDock from './flow/FlowVoiceDock'
+import { useFlowVoiceStore } from './flow/flowVoiceStore'
+import { buildAsrHotwordCorpus } from './flow/flowTurnDetector'
+import type { FlowCameraIntent, FlowCanvasCallbacks, FlowCanvasDigest, FlowNodeDigestItem } from './flow/flowTypes'
 
 interface AvailableModelLite {
   id: string
@@ -227,6 +232,30 @@ export default function WorkflowCanvasView() {
   const [glide, setGlide] = useState(false)
   /** 底部工具坞是否已「激活」：平移或缩放过画布后才出现；选中节点期间不显示，避免遮挡参数区 */
   const [hudArmed, setHudArmed] = useState(false)
+  /** Flow 语音悬停节点追踪（纯 ref，避免 mousemove 触发组件重渲染） */
+  const hoveredWfNodeIdRef = useRef<string | null>(null)
+  const flowCandidateBadges = useFlowVoiceStore((s) => s.candidateBadges)
+  const flowDangerIds = useFlowVoiceStore((s) => s.dangerPreviewIds)
+  const flowReadyRunIds = useFlowVoiceStore((s) => s.readyRunIds)
+  const flowShowIndexBadges = useFlowVoiceStore((s) => s.showIndexBadges)
+  const flowFocusNodeId = useFlowVoiceStore((s) => s.focusNodeId)
+  const stickyHandleMap = useFlowVoiceStore((s) => s.stickyHandleByNodeId)
+
+  // 当用户单选某个节点时，同步更新 Flow 的持久话题焦点
+  useEffect(() => {
+    if (selectedWfNodeIds.length === 1) {
+      const id = selectedWfNodeIds[0]
+      const node = wfNodes.find((n) => n.id === id)
+      if (node && node.type !== 'spec') {
+        useFlowVoiceStore.getState().setFocusNodeId(id)
+      }
+    }
+  }, [selectedWfNodeIds, wfNodes])
+
+  // 为画布节点维护会话内固定短句柄（#1/#2/#3 绝不随缩放/平移重排）
+  useEffect(() => {
+    useFlowVoiceStore.getState().ensureStickyHandles(projectId, wfNodes)
+  }, [projectId, wfNodes])
   /** 多选模式：点击节点即增删选择（不必按 Shift），Esc 退出 */
   const [multiSelectMode, setMultiSelectMode] = useState(false)
   /** 光标所在的画布坐标，Ctrl+V 粘贴到光标处用 */
@@ -287,7 +316,16 @@ export default function WorkflowCanvasView() {
   // 平台可用真实模型目录（按模态分组，直接作为工具节点的模型下拉源）
   const [modelCatalog, setModelCatalog] = useState<Record<'image' | 'video' | 'threed' | 'text' | 'audio', string[]>>({
     image: ['doubao-seedream-5-5-261028', 'qwen-image'],
-    video: ['MiniMax-H3', 'doubao-seedance-2-5-260628', 'wan3.0-video', 'minimax/minimax-h3-highspeed'],
+    video: [
+      'MiniMax-H3',
+      'minimax-h3-lite',
+      'doubao-seedance-2-5-260628',
+      'wan3.0-video-prime',
+      'wan3.0-video',
+      'alibaba/happywan-prime',
+      'alibaba/happywan',
+      'minimax/minimax-h3-highspeed',
+    ],
     threed: ['hy-3d-3.0', 'hy-3d-3.1'],
     text: ['deepseek-v4.1-flash', 'qwen/qwen4-max', 'z-ai/glm-5.4', 'kimi-k3'],
     audio: [],
@@ -1013,6 +1051,456 @@ export default function WorkflowCanvasView() {
     })
   }
 
+  /** 平滑缩放并居中聚焦指定节点（未传或空数组则退回 fitView 适应全部） */
+  const fitTargetNodes = (targetIds: string[], padding = 0.16) => {
+    const layer = layerRef.current
+    if (!layer) return
+    const st = useWorkflowStore.getState()
+    const targets = targetIds.length
+      ? st.wfNodes.filter((n) => targetIds.includes(n.id))
+      : []
+    if (!targets.length) {
+      fitView()
+      return
+    }
+    setHudArmed(true)
+    // 如果目标节点所在分组处于折叠态，自动展开
+    const nextCollapsed = { ...st.collapsedGroups }
+    let changedCollapse = false
+    st.wfGroups.forEach((g) => {
+      if (nextCollapsed[g.id] && g.nodeIds.some((id) => targetIds.includes(id))) {
+        nextCollapsed[g.id] = false
+        changedCollapse = true
+      }
+    })
+    if (changedCollapse) useWorkflowStore.setState({ collapsedGroups: nextCollapsed })
+
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    targets.forEach((n) => {
+      const { w, h } = measureNode(n)
+      minX = Math.min(minX, n.x)
+      minY = Math.min(minY, n.y - 24)
+      maxX = Math.max(maxX, n.x + w)
+      maxY = Math.max(maxY, n.y + h)
+    })
+    const vw = layer.clientWidth || 1200
+    const vh = layer.clientHeight || 720
+    const padX = Math.max(48, vw * padding)
+    const padY = Math.max(56, vh * padding)
+    const leftInset = st.asideOpen ? 312 : padX
+    const availW = Math.max(240, vw - leftInset - padX)
+    const availH = Math.max(200, vh - padY - 128)
+    const bw = Math.max(1, maxX - minX)
+    const bh = Math.max(1, maxY - minY)
+    const s = Number(clampScale(Math.min(availW / bw, availH / bh, 1.15)).toFixed(3))
+    glideCam({
+      scale: s,
+      x: Math.round(leftInset + (availW - bw * s) / 2 - minX * s),
+      y: Math.round(padY + (availH - bh * s) / 2 - minY * s),
+    })
+  }
+
+  /** 判断给定节点是否全部舒适地处于当前视口内（用于避免微调参数时视野乱跳） */
+  const areNodesInViewport = (targetIds: string[], marginPx = 44): boolean => {
+    const layer = layerRef.current
+    if (!layer || !targetIds.length) return false
+    const st = useWorkflowStore.getState()
+    const vw = layer.clientWidth || 1200
+    const vh = layer.clientHeight || 720
+    const leftInset = st.asideOpen ? 312 : marginPx
+    const rightBound = vw - marginPx
+    const topBound = marginPx
+    const bottomBound = vh - 112
+    for (const id of targetIds) {
+      const n = st.wfNodes.find((x) => x.id === id)
+      if (!n) return false
+      const { w, h } = measureNode(n)
+      const sx1 = n.x * st.wfCam.scale + st.wfCam.x
+      const sy1 = n.y * st.wfCam.scale + st.wfCam.y
+      const sx2 = (n.x + w) * st.wfCam.scale + st.wfCam.x
+      const sy2 = (n.y + h) * st.wfCam.scale + st.wfCam.y
+      if (sx1 < leftInset || sx2 > rightBound || sy1 < topBound || sy2 > bottomBound) {
+        return false
+      }
+    }
+    return true
+  }
+
+  /** 智能意图运镜调度：只在需要框选时平滑推拉，微调参数时不打扰当前视野 */
+  const applyCameraIntent = (intent: FlowCameraIntent, targetIds: string[]) => {
+    if (intent === 'none') return
+    if (intent === 'fit_all') {
+      fitView()
+      return
+    }
+    if (!targetIds.length) return
+    if (intent === 'param_patch') {
+      if (areNodesInViewport(targetIds, 36)) return
+      fitTargetNodes(targetIds, 0.24)
+      return
+    }
+    if (intent === 'wire') {
+      if (areNodesInViewport(targetIds, 36)) return
+      fitTargetNodes(targetIds, 0.22)
+      return
+    }
+    if (intent === 'inspiration' || intent === 'compare') {
+      fitTargetNodes(targetIds, 0.14)
+      return
+    }
+    if (intent === 'preview_focus') {
+      fitTargetNodes(targetIds, 0.10)
+      return
+    }
+    fitTargetNodes(targetIds, 0.20)
+  }
+
+  /** 展开并聚焦工具节点面板（支持直接呼起涂抹蒙版弹层或底部剪辑台） */
+  const openToolPanel = (nodeId: string, opts?: { openSpatialPaint?: boolean; openTimeline?: boolean }) => {
+    if (opts?.openTimeline) {
+      useWorkspaceStore.getState().toggleTimeline(true)
+    }
+    const st = useWorkflowStore.getState()
+    const node = st.wfNodes.find((n) => n.id === nodeId)
+    if (!node) return
+    if (node.type === 'tool') {
+      if (!st.expandedWfNodeIds.includes(nodeId)) {
+        st.setExpandedWfNodeIds([...st.expandedWfNodeIds, nodeId])
+      }
+    }
+    st.setSelectedWfNodeIds([nodeId])
+    useFlowVoiceStore.getState().setFocusNodeId(nodeId)
+    if (opts?.openSpatialPaint && node.type === 'tool') {
+      setSpatialPaintNodeId(nodeId)
+    }
+    window.requestAnimationFrame(() => applyCameraIntent('create', [nodeId]))
+  }
+
+  /** 兼容保留：按固定短句柄 map 暴露可见节点信息（绝不随视口重排编号！） */
+  const visibleIndexMap = useMemo(() => {
+    const cam = wfCam
+    const vw = viewport.w || 1200
+    const vh = viewport.h || 720
+    const map = new Map<string, { index: number; nx: number; ny: number; region: string }>()
+    for (const n of visibleNodes) {
+      if (n.type === 'spec' || n.id === 'n_agents') continue
+      const stickyNum = stickyHandleMap[n.id]
+      if (stickyNum == null) continue
+      const fb = nodeFallbackSize(n)
+      const cx = (n.x + fb.w / 2) * cam.scale + cam.x
+      const cy = (n.y + fb.h / 2) * cam.scale + cam.y
+      const nx = cx / vw
+      const ny = cy / vh
+      const col = nx < 0.34 ? '左' : nx > 0.66 ? '右' : '中'
+      const row = ny < 0.34 ? '上' : ny > 0.66 ? '下' : '中'
+      const region = col === '中' && row === '中' ? '居中' : `${col}${row}`
+      map.set(n.id, {
+        index: stickyNum,
+        nx: Number(Math.max(0, Math.min(1, nx)).toFixed(2)),
+        ny: Number(Math.max(0, Math.min(1, ny)).toFixed(2)),
+        region,
+      })
+    }
+    return map
+  }, [visibleNodes, wfCam, viewport.w, viewport.h, stickyHandleMap])
+
+  const getViewportDigest = (): FlowCanvasDigest => {
+    const st = useWorkflowStore.getState()
+    const flowSt = useFlowVoiceStore.getState()
+    const cleanNodes = st.wfNodes.filter((n) => n.type !== 'spec' && n.id !== 'n_agents')
+    const stickyMap = flowSt.ensureStickyHandles(projectId, cleanNodes)
+    const groupOfNode = new Map<string, string>()
+    const groupHandleMap: Record<string, string> = {}
+    const groupIdToHandle = new Map<string, string>()
+
+    st.wfGroups.forEach((g, gi) => {
+      const gh = `g${gi + 1}`
+      groupHandleMap[gh] = g.id
+      groupIdToHandle.set(g.id, gh)
+      g.nodeIds.forEach((id) => groupOfNode.set(id, g.id))
+    })
+
+    const handleMap: Record<string, string> = {}
+    const idToHandle = new Map<string, string>()
+    const nodes: FlowNodeDigestItem[] = cleanNodes.map((n) => {
+      const idx = stickyMap[n.id]
+      const h = `#${idx}`
+      handleMap[h] = n.id
+      idToHandle.set(n.id, h)
+      const vis = visibleIndexMap.get(n.id)
+      const promptHead = n.params?.prompt ? n.params.prompt.replace(/\s+/g, ' ').trim().slice(0, 56) : undefined
+      return {
+        id: n.id,
+        index: idx,
+        title: n.title,
+        type: n.type,
+        kind: n.kind,
+        region: vis?.region ?? '视口外',
+        norm_xy: vis ? [vis.nx, vis.ny] : [-1, -1],
+        group_id: groupOfNode.get(n.id) || null,
+        ...(promptHead ? { prompt_head: promptHead } : {}),
+        ...(n.params?.model ? { model: n.params.model } : {}),
+        ...(n.params?.ratio ? { ratio: n.params.ratio } : {}),
+        ...(n.materialNodeId != null ? { materialNodeId: n.materialNodeId } : {}),
+        ...(n.outputFileRef ? { fileRef: n.outputFileRef } : {}),
+        ...(n.isInspiration ? { isInspiration: true, inspirationStyleTag: n.inspirationStyleTag } : {}),
+        ...(n.isCompareOld ? { isCompareOld: true } : {}),
+      }
+    })
+    nodes.sort((a, b) => a.index - b.index)
+
+    const nodeById = new Map(cleanNodes.map((n) => [n.id, n]))
+    const hoveredId = hoveredWfNodeIdRef.current
+    const focusId =
+      (flowSt.focusNodeId && nodeById.has(flowSt.focusNodeId) ? flowSt.focusNodeId : null) ||
+      (st.selectedWfNodeIds.length === 1 && nodeById.has(st.selectedWfNodeIds[0]) ? st.selectedWfNodeIds[0] : null)
+
+    // 计算每个节点的左右空间邻居（帮模型秒懂“把这个节点和下个节点连起来”）
+    const rightNeighborOf = new Map<string, string>()
+    const leftNeighborOf = new Map<string, string>()
+    for (const a of cleanNodes) {
+      let bestRight: { id: string; score: number } | null = null
+      let bestLeft: { id: string; score: number } | null = null
+      for (const b of cleanNodes) {
+        if (a.id === b.id || a.isCompareOld || b.isCompareOld) continue
+        const dx = b.x - a.x
+        const dy = Math.abs(b.y - a.y)
+        if (dx > 40 && dy < 360) {
+          const score = dx + dy * 1.4
+          if (!bestRight || score < bestRight.score) bestRight = { id: b.id, score }
+        }
+        if (dx < -40 && dy < 360) {
+          const score = -dx + dy * 1.4
+          if (!bestLeft || score < bestLeft.score) bestLeft = { id: b.id, score }
+        }
+      }
+      if (bestRight) rightNeighborOf.set(a.id, bestRight.id)
+      if (bestLeft) leftNeighborOf.set(a.id, bestLeft.id)
+    }
+
+    // 面向 LLM 的「节点中心化紧凑拓扑文本」
+    const topoLines: string[] = []
+
+    // 顶部显式输出 [焦点状态]
+    const focusParts: string[] = []
+    if (focusId) {
+      const fn = nodeById.get(focusId)!
+      const emptyPromptNote = fn.type === 'tool' && !fn.params?.prompt?.trim() ? '(提示词为空)' : ''
+      focusParts.push(`当前话题焦点:${idToHandle.get(focusId)}(${fn.title})${emptyPromptNote}`)
+      const rId = rightNeighborOf.get(focusId)
+      if (rId) {
+        const rn = nodeById.get(rId)!
+        focusParts.push(`焦点右邻/下个节点:${idToHandle.get(rId)}(${rn.title})`)
+      }
+      const lId = leftNeighborOf.get(focusId)
+      if (lId) {
+        const ln = nodeById.get(lId)!
+        focusParts.push(`焦点左邻/上个节点:${idToHandle.get(lId)}(${ln.title})`)
+      }
+      const downIds = st.wfEdges.filter((e) => e.from === focusId).map((e) => e.to).filter((id) => nodeById.has(id))
+      if (downIds.length) {
+        focusParts.push(`焦点下游:${downIds.map((id) => idToHandle.get(id)).join(',')}`)
+      }
+    } else {
+      focusParts.push('当前话题焦点:无')
+    }
+    if (st.selectedWfNodeIds.length) {
+      focusParts.push(`选中:${st.selectedWfNodeIds.map((id) => idToHandle.get(id)).filter(Boolean).join(',')}`)
+    }
+    if (hoveredId && nodeById.has(hoveredId)) {
+      focusParts.push(`悬停:${idToHandle.get(hoveredId)}`)
+    }
+    const nowTrail = Date.now()
+    const trailHandles = flowSt.pointerTrail
+      .filter((p) => nowTrail - p.ts < 12_000 && nodeById.has(p.nodeId))
+      .map((p) => `${idToHandle.get(p.nodeId)}(${nodeById.get(p.nodeId)!.title})`)
+    if (trailHandles.length >= 2) {
+      focusParts.push(`近期鼠标指过:${trailHandles.join(' → ')}`)
+    }
+    topoLines.push(`[焦点状态] ${focusParts.join(' | ')}`)
+    if (flowSt.lastTurnDiff) {
+      topoLines.push(`[上轮画布变更] ${flowSt.lastTurnDiff}`)
+    }
+
+    for (const item of nodes.slice(0, 44)) {
+      const n = nodeById.get(item.id)
+      if (!n) continue
+      const h = idToHandle.get(n.id) || `#${item.index}`
+      const flags: string[] = []
+      if (n.isInspiration) flags.push('灵感参考')
+      else if (n.isCompareOld) flags.push('旧版对照')
+      else if (n.type === 'source') flags.push(`源${n.kind === 'VIDEO' ? '视频' : n.kind === 'AUDIO' ? '音频' : n.kind === 'DOCUMENT' ? '文档' : '图'}`)
+      else if (n.type === 'tool') {
+        const sub = isProcessTool(n.toolId) ? resolveProcessSubTool(n.toolId, n.params?.extra?.subTool) : undefined
+        const baseLabel =
+          n.toolId === 'image.generate' ? '生图'
+            : n.toolId === 'video.generate' ? '生视频'
+              : n.toolId === 'audio.tts' ? '配音'
+                : n.toolId === 'audio.music' ? '音乐'
+                  : n.toolId === 'audio.sfx' ? '音效'
+                    : n.toolId === 'edit.timeline' ? '剪辑台'
+                      : n.kind
+        flags.push(sub ? `${sub.label}` : baseLabel)
+      } else {
+        flags.push(n.kind)
+      }
+      if (focusId === n.id) flags.push('焦点')
+      if (st.selectedWfNodeIds.includes(n.id)) flags.push('选中')
+      if (hoveredId === n.id) flags.push('悬停')
+
+      const meta: string[] = []
+      if (n.params?.model) meta.push(`模型:${n.params.model}`)
+      if (n.params?.ratio) meta.push(n.params.ratio)
+      if (n.params?.resolution) meta.push(n.params.resolution)
+      if (n.kind === 'VIDEO' && n.params?.durationSec) meta.push(`${n.params.durationSec}s`)
+
+      const parts: string[] = [
+        `${h} [${flags.join('·')}] ${n.title} (${item.region})${meta.length ? ` [${meta.join(' ')}]` : ''}`,
+      ]
+      if (n.inspirationStyleTag) parts.push(`风格:${n.inspirationStyleTag}`)
+      if (n.params?.prompt && n.params.prompt.trim()) {
+        const limit = focusId === n.id ? 200 : 56
+        parts.push(`提示词:${n.params.prompt.replace(/\s+/g, ' ').trim().slice(0, limit)}`)
+      }
+
+      if (n.type === 'tool') {
+        const upNodes = st.wfEdges
+          .filter((e) => e.to === n.id)
+          .map((e) => nodeById.get(e.from))
+          .filter((x): x is typeof n => Boolean(x))
+        if (upNodes.length > 0) {
+          const bindings = resolveInputBindings(n, upNodes)
+          const slotDesc = bindings
+            .filter((b) => b.nodes.length > 0)
+            .map((b) => {
+              const ns = b.nodes.map((u) => `${idToHandle.get(u.id) || u.id}(${u.title})`).join(',')
+              return `${b.param.key}/${b.param.label}:${ns}`
+            })
+          if (slotDesc.length) parts.push(`← ${slotDesc.join('; ')}`)
+        }
+        const refs = n.params?.refs || []
+        if (refs.length > 0) {
+          parts.push(`@引用:[${refs.map((r) => `${r.title || ''}:${idToHandle.get(r.wfNodeId) || r.wfNodeId}`).join(',')}]`)
+        }
+        const allParams = getToolInputParams(n)
+        const orderedSlots = allParams.filter((p) => !p.action)
+        const modLabelOf = (mod: string) =>
+          mod === 'IMAGE' ? '图' : mod === 'VIDEO' ? '视频' : mod === 'AUDIO' ? '音' : mod
+        if (orderedSlots.length > 0) {
+          parts.push(`槽位:${orderedSlots.map((p, idx) => `${idx + 1}.${p.key}(${p.label}·${modLabelOf(p.modality)})`).join('/')}`)
+        }
+        const bindingsForSlots = upNodes.length > 0 ? resolveInputBindings(n, upNodes) : []
+        const freeSlots = orderedSlots
+          .filter((p) => {
+            if (p.multiple) return true
+            const b = bindingsForSlots.find((x) => x.param.key === p.key)
+            return !b || b.nodes.length === 0
+          })
+          .map((p) => `${p.key}(${p.label}·${modLabelOf(p.modality)})`)
+          .join('/')
+        if (freeSlots) parts.push(`空槽:${freeSlots}`)
+      }
+
+      const downHandles = st.wfEdges
+        .filter((e) => e.from === n.id)
+        .map((e) => idToHandle.get(e.to))
+        .filter((x): x is string => Boolean(x))
+      if (downHandles.length > 0) parts.push(`→ ${downHandles.join(',')}`)
+
+      const lnId = leftNeighborOf.get(n.id)
+      const rnId = rightNeighborOf.get(n.id)
+      if (lnId && idToHandle.get(lnId)) parts.push(`左邻:${idToHandle.get(lnId)}`)
+      if (rnId && idToHandle.get(rnId)) parts.push(`右邻:${idToHandle.get(rnId)}`)
+
+      const gid = groupOfNode.get(n.id)
+      if (gid) {
+        const gObj = st.wfGroups.find((x) => x.id === gid)
+        const gh = groupIdToHandle.get(gid) || gid
+        parts.push(`组:${gh}(${gObj?.label || ''})`)
+      }
+
+      topoLines.push(parts.join(' | '))
+    }
+
+    if (st.wfGroups.length > 0) {
+      const gSummary = st.wfGroups.map((g, gi) => {
+        const members = g.nodeIds.map((id) => idToHandle.get(id) || id).filter(Boolean).join(',')
+        return `g${gi + 1}:${g.label}=[${members}]${st.collapsedGroups[g.id] ? '(折叠)' : ''}`
+      })
+      topoLines.push(`[分组] ${gSummary.join(' ; ')}`)
+    }
+
+    // 显式输出 [工作流链路]（DAG 链视角，方便理解上下游与末端）
+    const validEdges = st.wfEdges.filter((e) => nodeById.has(e.from) && nodeById.has(e.to))
+    if (validEdges.length > 0) {
+      const edgeLabels = validEdges.slice(0, 14).map((e) => {
+        const toNode = nodeById.get(e.to)!
+        const upNodes = validEdges.filter((x) => x.to === e.to).map((x) => nodeById.get(x.from)!).filter(Boolean)
+        const b = toNode.type === 'tool' ? resolveInputBindings(toNode, upNodes).find((x) => x.nodes.some((u) => u.id === e.from)) : undefined
+        const lbl = b ? `--${b.param.label}-->` : '-->'
+        return `${idToHandle.get(e.from)} ${lbl} ${idToHandle.get(e.to)}`
+      })
+      topoLines.push(`[工作流链路] ${edgeLabels.join(' ; ')}`)
+    }
+
+    // 显式输出当前灵感参考图板顺序映射，方便“保留第一张、用第五张风格”精确命中
+    const liveInspIds = flowSt.activeInspirationNodeIds.filter((id) => nodeById.has(id))
+    if (liveInspIds.length > 0) {
+      const inspDesc = liveInspIds.map((id, i) => {
+        const n = nodeById.get(id)!
+        return `图${i + 1}=${idToHandle.get(id)}(${n.title}·${n.inspirationStyleTag || '参考'})`
+      })
+      topoLines.push(`[灵感图板] ${inspDesc.join(' | ')}`)
+    }
+
+    const recentCreated = [...cleanNodes]
+      .slice(-3)
+      .reverse()
+      .map((n) => idToHandle.get(n.id) || n.id)
+
+    return {
+      topology_text: topoLines.join('\n'),
+      handle_map: handleMap,
+      group_handle_map: groupHandleMap,
+      selected_ids: st.selectedWfNodeIds.map((id) => idToHandle.get(id) || id).filter(Boolean),
+      hovered_id: hoveredId ? idToHandle.get(hoveredId) || hoveredId : null,
+      focus_id: focusId ? idToHandle.get(focusId) || focusId : null,
+      recent_created_ids: recentCreated,
+      groups: st.wfGroups.map((g) => ({
+        id: g.id,
+        name: g.label,
+        node_ids: g.nodeIds,
+        collapsed: Boolean(st.collapsedGroups[g.id]),
+      })),
+      edges: st.wfEdges.map((e) => ({ from: e.from, to: e.to })),
+      nodes: nodes.slice(0, 48),
+      pending_confirmation: flowSt.pendingConfirm
+        ? { kind: flowSt.pendingConfirm.kind, node_ids: flowSt.pendingConfirm.nodeIds, message: flowSt.pendingConfirm.message }
+        : null,
+      clarify_candidates: Object.keys(flowSt.candidateBadges).length ? flowSt.candidateBadges : null,
+    }
+  }
+
+  const flowCallbacks: FlowCanvasCallbacks = {
+    fitView,
+    fitTargetNodes,
+    applyCameraIntent,
+    openToolPanel,
+    zoomAt,
+    getHoveredNodeId: () => hoveredWfNodeIdRef.current,
+    getViewportDigest,
+    getAsrHotwords: () => {
+      const wfTitles = useWorkflowStore.getState().wfNodes.filter((n) => n.type !== 'spec').map((n) => n.title)
+      const matTitles = useWorkspaceStore.getState().nodes
+        .filter((n) => n.title.trim().toLowerCase() !== 'agents.md')
+        .map((n) => n.title)
+      return buildAsrHotwordCorpus(wfTitles, matTitles)
+    },
+  }
+
   // 滚轮以光标为锚点缩放；触控板横向滑动 / Shift+滚轮平移（原生非 passive 监听，阻止浏览器整页缩放）
   useEffect(() => {
     const el = layerRef.current
@@ -1397,7 +1885,7 @@ export default function WorkflowCanvasView() {
       onDoubleClick={(e) => {
         if (
           (e.target as HTMLElement).closest(
-            '.wf-node, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-sel-bar, .wf-group-bar, .wf-group-collapsed, .wf-empty-guide, .wf-minimap, .wf-edge-hit, button, input, textarea',
+            '.wf-node, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .flow-voice-dock, .wf-sel-bar, .wf-group-bar, .wf-group-collapsed, .wf-empty-guide, .wf-minimap, .wf-edge-hit, button, input, textarea',
           )
         )
           return
@@ -1405,7 +1893,7 @@ export default function WorkflowCanvasView() {
         fitView()
       }}
       onContextMenu={(e) => {
-        if ((e.target as HTMLElement).closest('.wf-node, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-sel-bar, .wf-group-bar, .wf-group-collapsed, .wf-empty-guide')) return
+        if ((e.target as HTMLElement).closest('.wf-node, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .flow-voice-dock, .wf-sel-bar, .wf-group-bar, .wf-group-collapsed, .wf-empty-guide')) return
         e.preventDefault()
         if (!layerRef.current) return
         const lp = layerPoint(e.clientX, e.clientY)
@@ -1421,7 +1909,7 @@ export default function WorkflowCanvasView() {
       }}
       onMouseDown={(e) => {
         const isMiddle = e.button === 1
-        if (!isMiddle && !spacePan && (e.target as HTMLElement).closest('.wf-node, .wf-group-bar, .wf-group-collapsed, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .wf-sel-bar, .wf-empty-guide')) return
+        if (!isMiddle && !spacePan && (e.target as HTMLElement).closest('.wf-node, .wf-group-bar, .wf-group-collapsed, .wf-aside-drawer, .wf-left-solo, .wf-bottom-hud, .flow-voice-dock, .wf-sel-bar, .wf-empty-guide')) return
         if (e.button !== 0 && !isMiddle) return
         stopGlide()
         if (e.shiftKey && !isMiddle && !spacePan) {
@@ -1679,6 +2167,12 @@ export default function WorkflowCanvasView() {
                   n.status === 'error' ? 'is-error' : '',
                   pulseNodeId === n.id ? 'is-pulse' : '',
                   isWireTarget ? 'is-wire-target' : '',
+                  flowCandidateBadges[n.id] != null ? 'is-flow-candidate' : '',
+                  flowDangerIds.includes(n.id) ? 'is-flow-danger' : '',
+                  flowReadyRunIds.includes(n.id) ? 'is-flow-ready' : '',
+                  flowFocusNodeId === n.id ? 'is-flow-focus' : '',
+                  n.isInspiration ? 'is-flow-inspiration' : '',
+                  n.isCompareOld ? 'is-flow-compare-old' : '',
                   dropState,
                 ]
                   .filter(Boolean)
@@ -1699,11 +2193,18 @@ export default function WorkflowCanvasView() {
                   ['--enter-delay' as string]: enterDelay,
                 }}
                 onMouseEnter={(e) => {
+                  hoveredWfNodeIdRef.current = n.id
+                  if (n.type !== 'spec' && n.id !== 'n_agents') {
+                    useFlowVoiceStore.getState().recordPointerHover(n.id)
+                  }
                   const hint = e.currentTarget.querySelector<HTMLElement>('.wf-node-hint')
                   const lr = layerRef.current?.getBoundingClientRect()
                   if (!hint || !lr) return
                   const r = e.currentTarget.getBoundingClientRect()
                   hint.classList.toggle('is-above', lr.bottom - r.bottom < 44)
+                }}
+                onMouseLeave={() => {
+                  if (hoveredWfNodeIdRef.current === n.id) hoveredWfNodeIdRef.current = null
                 }}
                 onMouseDown={(e) => {
                   if (e.button !== 0 || spacePan) return
@@ -2000,6 +2501,21 @@ export default function WorkflowCanvasView() {
                     }}
                   />
                 ))}
+
+                {/* Flow 语音固定短句柄 (#1/#2) 或歧义候选脉冲编号 */}
+                {(flowCandidateBadges[n.id] != null || (flowShowIndexBadges && stickyHandleMap[n.id] != null && n.type !== 'spec')) && (
+                  <span
+                    className={`flow-node-badge ${flowCandidateBadges[n.id] != null ? 'is-candidate' : ''}`}
+                  >
+                    #{flowCandidateBadges[n.id] ?? stickyHandleMap[n.id]}
+                  </span>
+                )}
+                {n.isInspiration && (
+                  <span className="flow-insp-pill">{n.inspirationStyleTag || '灵感'}</span>
+                )}
+                {n.isCompareOld && (
+                  <span className="flow-compare-pill">旧版对照</span>
+                )}
 
                 {/* 悬浮提示：说明缩放 / 展开 / 菜单的可用操作 */}
                 <div className="wf-node-hint" role="tooltip">
@@ -2410,6 +2926,18 @@ export default function WorkflowCanvasView() {
         <button
           type="button"
           className="hud-btn is-icon"
+          onClick={() => {
+            const moved = useWorkflowStore.getState().autoLayoutWorkflow()
+            if (moved > 0) window.requestAnimationFrame(() => fitView())
+          }}
+          title="一键整理画布排版"
+          aria-label="一键整理布局"
+        >
+          <LayoutGrid size={13.5} />
+        </button>
+        <button
+          type="button"
+          className="hud-btn is-icon"
           onClick={() => fitView()}
           title="适应全部节点 (F)"
           aria-label="适应画布"
@@ -2417,6 +2945,9 @@ export default function WorkflowCanvasView() {
           <Scan size={13.5} />
         </button>
       </div>
+
+      {/* Flow 单入口语音画布 MVP 胶囊 */}
+      <FlowVoiceDock projectId={projectId} callbacks={flowCallbacks} />
 
       {/* 框选矩形（Portal 保证与鼠标 1:1 零偏移） */}
       {marquee &&

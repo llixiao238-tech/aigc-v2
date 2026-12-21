@@ -15,12 +15,19 @@ import {
   type ProcessSubToolDef,
 } from './atomicTools'
 import { findModelCatalogItem } from './modelCatalog'
-import { isMediaGenTool } from './mediaRatios'
+import {
+  SIDE_PARAMS_GAP,
+  SIDE_PARAMS_WIDTH,
+  isMediaGenTool,
+  isPortraitSideParams,
+  mediaNodeWidth,
+} from './mediaRatios'
 import {
   getAllowedRefModalities,
   getToolInputParams,
   inputBindingIds,
   materialMatchesModalities,
+  nodeMatchesModality,
   resolveInputBindings,
 } from './toolInputs'
 import { renderCroppedImageBlob } from './cropMath'
@@ -145,6 +152,13 @@ interface WorkflowUIState {
   redoWorkflow: () => void
 
   addSourceNodeFromMaterial: (material: WorkspaceNode, pos?: { x: number; y: number }) => string
+  /** Flow 本地零积分灵感参考卡：直接上画布（零后端搜图、零扣费） */
+  addInspirationCardNode: (
+    card: { title: string; url: string; styleTag?: string; promptHint?: string; batchId?: string },
+    pos?: { x: number; y: number },
+  ) => string
+  /** 清理画布灵感参考卡（自动保留 keepIds 与已被连线引用的卡片），返回被移除的节点 ID */
+  clearInspirationCards: (keepIds?: string[]) => string[]
   swapSourceNodeMaterial: (wfNodeId: string, material: WorkspaceNode) => boolean
   appendToolNode: (
     sourceWfNodeId: string | null,
@@ -169,7 +183,7 @@ interface WorkflowUIState {
    * 与 bindToolNodeInput 的差别是不新建素材源节点——拖线时上游就在画布里，
    * 缺的只是连线，交给 connectWfEdge 处理（自带防环与撤销快照）。
    */
-  bindWfInputSource: (toolWfNodeId: string, key: string, srcWfNodeId: string) => void
+  bindWfInputSource: (toolWfNodeId: string, key: string, srcWfNodeId: string) => boolean
   /** 只摘掉某个接入参数上的显式绑定、保留连线：改接到别的节点时用（连线由 connectWfEdge 挪走） */
   unbindWfInputSource: (toolWfNodeId: string, key: string, srcWfNodeId: string) => void
   /** 提示词 @素材名 引用 ↔ 画布连线幂等同步（删除标记时回收自动创建的上游节点） */
@@ -190,10 +204,16 @@ interface WorkflowUIState {
 
   // 自由分组（单层扁平）
   groupSelectedWfNodes: (label?: string) => void
+  /** Flow 语音/事务专用：按显式节点 ID 集合创建自由分组，返回新 groupId */
+  groupWfNodes: (nodeIds: string[], label?: string, opts?: { skipUndo?: boolean }) => string | null
+  /** Flow 语音/事务专用：整句多工具调用合并为单条撤销快照并只持久化一次；skipUndo 用于续接活跃草稿合并到同一 Undo 步 */
+  runWfTransaction: (fn: () => void, toastMessage?: string, opts?: { skipUndo?: boolean }) => void
   renameWfGroup: (groupId: string, label: string) => void
   toggleWfGroupCollapse: (groupId: string) => void
   ungroupWfGroup: (groupId: string) => void
   moveWfNodeToGroup: (wfNodeId: string, targetGroupId: string | null) => void
+  /** 一键整理画布排版（DAG 从左到右分层 + 槽位纵向排序 + 无重叠孤立节点网格），返回参与排版的节点数 */
+  autoLayoutWorkflow: (opts?: { nodeIds?: string[]; skipUndo?: boolean }) => number
 
   // 运行与保存为素材
   requestRunWfToolNode: (wfNodeId: string) => void
@@ -207,8 +227,242 @@ interface WorkflowUIState {
 
 let saveTimer: number | null = null
 let toastTimer: number | null = null
+let inTransactionDepth = 0
 const activePollTimers = new Map<string, number>()
 const refSyncTimers = new Map<string, number>()
+
+/** 估算节点在画布上的真实渲染包围盒（含竖屏右侧提示词区），确保碰撞与排版永不重叠 */
+export function estimateNodeBox(
+  n: Pick<WorkflowNode, 'id' | 'type' | 'toolId' | 'w' | 'h' | 'params' | 'isInspiration'>,
+): { w: number; h: number } {
+  if (typeof document !== 'undefined' && n.id) {
+    const el = document.getElementById(`wfnode_${n.id}`)
+    if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+      let w = el.offsetWidth
+      const h = el.offsetHeight
+      if (n.type === 'tool' && isPortraitSideParams(n.toolId, n.params?.ratio) && w < 750) {
+        w += SIDE_PARAMS_GAP + SIDE_PARAMS_WIDTH
+      }
+      return { w, h }
+    }
+  }
+  if (n.type === 'tool') {
+    const baseW = n.w || (isMediaGenTool(n.toolId) ? mediaNodeWidth(n.params?.ratio) : 630)
+    const sideExtra = isPortraitSideParams(n.toolId, n.params?.ratio) ? SIDE_PARAMS_GAP + SIDE_PARAMS_WIDTH : 0
+    const baseH = n.h || (isPortraitSideParams(n.toolId, n.params?.ratio) ? 620 : 540)
+    return { w: baseW + sideExtra, h: baseH }
+  }
+  if (n.type === 'source') {
+    return n.isInspiration
+      ? { w: n.w || 260, h: n.h || 190 }
+      : { w: n.w || 384, h: n.h || 260 }
+  }
+  return { w: n.w || 384, h: n.h || 240 }
+}
+
+/** 计算无重叠空闲节点落点（按真实卡片尺寸估算，支持单源下游、多源下游、独立网格三种模式） */
+export function findFreeNodePosition(
+  existingNodes: WorkflowNode[],
+  opts?: {
+    src?: WorkflowNode | null
+    sources?: WorkflowNode[]
+    node?: Partial<WorkflowNode>
+    width?: number
+    height?: number
+  },
+): { x: number; y: number } {
+  const real = existingNodes.filter((n) => n.type !== 'spec' && n.id !== 'n_agents')
+  const fallbackBox = opts?.node
+    ? estimateNodeBox({
+        id: opts.node.id || '',
+        type: opts.node.type || 'tool',
+        toolId: opts.node.toolId,
+        w: opts.node.w,
+        h: opts.node.h,
+        params: opts.node.params,
+        isInspiration: opts.node.isInspiration,
+      })
+    : { w: 630, h: 540 }
+  const cardW = opts?.width ?? fallbackBox.w
+  const cardH = opts?.height ?? fallbackBox.h
+  const padX = 88
+  const padY = 88
+  const colStep = cardW + 96
+  const rowStep = cardH + 96
+
+  const collides = (x: number, y: number): boolean => {
+    for (const n of real) {
+      const box = estimateNodeBox(n)
+      const overlapX = x < n.x + box.w + padX && x + cardW + padX > n.x
+      const overlapY = y < n.y + box.h + padY && y + cardH + padY > n.y
+      if (overlapX && overlapY) return true
+    }
+    return false
+  }
+
+  const sources = opts?.sources?.filter(Boolean) || []
+  if (sources.length > 0) {
+    const startX = Math.round(Math.max(...sources.map((s) => s.x + estimateNodeBox(s).w)) + 120)
+    const startY = Math.round(
+      sources.reduce((sum, s) => sum + s.y + estimateNodeBox(s).h / 2, 0) / sources.length - cardH / 2,
+    )
+    const offsets = [0, rowStep, -rowStep, rowStep * 2, -rowStep * 2, rowStep * 3, -rowStep * 3, rowStep * 4, -rowStep * 4]
+    for (let colShift = 0; colShift < 6; colShift++) {
+      const cx = startX + colShift * colStep
+      for (const dy of offsets) {
+        const cy = Math.max(80, startY + dy)
+        if (!collides(cx, cy)) return { x: cx, y: cy }
+      }
+    }
+    return { x: startX, y: Math.max(80, startY) }
+  }
+
+  if (opts?.src) {
+    const src = opts.src
+    const startX = Math.round(src.x + estimateNodeBox(src).w + 120)
+    const startY = Math.round(src.y)
+    for (let colShift = 0; colShift < 4; colShift++) {
+      const cx = startX + colShift * colStep
+      for (let row = 0; row < 20; row++) {
+        const cy = startY + row * rowStep
+        if (!collides(cx, cy)) return { x: cx, y: cy }
+      }
+    }
+    return { x: startX, y: startY }
+  }
+
+  if (!real.length) return { x: 240, y: 200 }
+  const baseX = Math.max(160, Math.min(...real.map((n) => n.x)))
+  const baseY = Math.max(120, Math.min(...real.map((n) => n.y)))
+  for (let row = 0; row <= 24; row++) {
+    for (let col = 0; col < 3; col++) {
+      const cx = Math.round(baseX + col * colStep)
+      const cy = Math.round(baseY + row * rowStep)
+      if (!collides(cx, cy)) return { x: cx, y: cy }
+    }
+  }
+  const maxX = Math.max(...real.map((n) => n.x + estimateNodeBox(n).w))
+  return { x: Math.round(maxX + 120), y: Math.round(baseY) }
+}
+
+/** 整块批量寻位：为同批创建的多个节点预留连续矩形空间，避免见缝插针拆散兄弟节点 */
+export function findFreeBatchPositions(
+  existingNodes: WorkflowNode[],
+  count: number,
+  opts?: {
+    sources?: WorkflowNode[]
+    width?: number
+    height?: number
+  },
+): Array<{ x: number; y: number }> {
+  if (count <= 1) {
+    return [findFreeNodePosition(existingNodes, { sources: opts?.sources, width: opts?.width, height: opts?.height })]
+  }
+  const cardW = opts?.width ?? 630
+  const cardH = opts?.height ?? 540
+  const gapX = 96
+  const gapY = 96
+  const padX = 88
+  const padY = 88
+
+  const real = existingNodes.filter((n) => n.type !== 'spec' && n.id !== 'n_agents')
+  const realBoxes = real.map((n) => ({ x: n.x, y: n.y, ...estimateNodeBox(n) }))
+
+  const blockCollides = (bx: number, by: number, bw: number, bh: number): boolean => {
+    for (const rb of realBoxes) {
+      const overlapX = bx < rb.x + rb.w + padX && bx + bw + padX > rb.x
+      const overlapY = by < rb.y + rb.h + padY && by + bh + padY > rb.y
+      if (overlapX && overlapY) return true
+    }
+    return false
+  }
+
+  const sources = opts?.sources?.filter(Boolean) || []
+  if (sources.length > 0) {
+    const cols = count <= 4 ? 1 : 2
+    const rows = Math.ceil(count / cols)
+    const blockW = cols * cardW + (cols - 1) * gapX
+    const blockH = rows * cardH + (rows - 1) * gapY
+    const startX = Math.round(Math.max(...sources.map((s) => s.x + estimateNodeBox(s).w)) + 140)
+    const srcMidY = sources.reduce((sum, s) => sum + s.y + estimateNodeBox(s).h / 2, 0) / sources.length
+    const startY = Math.max(120, Math.round(srcMidY - blockH / 2))
+    const stepY = cardH + gapY
+    const offsets = [0, stepY, -stepY, stepY * 2, -stepY * 2, stepY * 3, -stepY * 3]
+
+    let originX = startX
+    let originY = realBoxes.length > 0 ? Math.round(Math.max(...realBoxes.map((b) => b.y + b.h)) + 120) : startY
+    let found = false
+    for (let colShift = 0; colShift < 6 && !found; colShift++) {
+      const cx = startX + colShift * (blockW + 120)
+      for (const dy of offsets) {
+        const cy = Math.max(80, startY + dy)
+        if (!blockCollides(cx, cy, blockW, blockH)) {
+          originX = cx
+          originY = cy
+          found = true
+          break
+        }
+      }
+    }
+
+    const positions: Array<{ x: number; y: number }> = []
+    for (let i = 0; i < count; i++) {
+      const col = Math.floor(i / rows)
+      const row = i % rows
+      positions.push({
+        x: Math.round(originX + col * (cardW + gapX)),
+        y: Math.round(originY + row * (cardH + gapY)),
+      })
+    }
+    return positions
+  }
+
+  // 无上游独立批量：<=4 强制单行并排，>=5 紧凑 2 行
+  const cols = count <= 4 ? count : Math.ceil(count / 2)
+  const rows = Math.ceil(count / cols)
+  const blockW = cols * cardW + (cols - 1) * gapX
+  const blockH = rows * cardH + (rows - 1) * gapY
+
+  let originX = 240
+  let originY = 200
+  if (realBoxes.length > 0) {
+    const minX = Math.round(Math.min(...realBoxes.map((b) => b.x)))
+    const minY = Math.round(Math.min(...realBoxes.map((b) => b.y)))
+    const maxRight = Math.max(...realBoxes.map((b) => b.x + b.w))
+    const maxBottom = Math.max(...realBoxes.map((b) => b.y + b.h))
+    const isTall = maxBottom - minY > (maxRight - minX) * 1.35
+
+    const candidates = isTall
+      ? [
+          { x: minX, y: Math.max(120, minY) },
+          { x: Math.round(maxRight + 140), y: Math.max(120, minY) },
+          { x: minX, y: Math.round(maxBottom + 120) },
+        ]
+      : [
+          { x: minX, y: Math.max(120, minY) },
+          { x: minX, y: Math.round(maxBottom + 120) },
+          { x: Math.round(maxRight + 140), y: Math.max(120, minY) },
+        ]
+
+    const chosen = candidates.find((c) => !blockCollides(c.x, c.y, blockW, blockH)) || {
+      x: minX,
+      y: Math.round(maxBottom + 120),
+    }
+    originX = chosen.x
+    originY = chosen.y
+  }
+
+  const positions: Array<{ x: number; y: number }> = []
+  for (let i = 0; i < count; i++) {
+    const row = Math.floor(i / cols)
+    const col = i % cols
+    positions.push({
+      x: Math.round(originX + col * (cardW + gapX)),
+      y: Math.round(originY + row * (cardH + gapY)),
+    })
+  }
+  return positions
+}
 
 /** 清洗素材名作为提示词 @ 引用标签（去换行与 @ 符，保证可稳定匹配与序列化） */
 function sanitizeRefTitle(raw?: string): string {
@@ -249,26 +503,9 @@ function stripMdExcerpt(md: string): string {
     .slice(0, 140)
 }
 
-function buildAgentsSpecWfNode(agentsNode: WorkspaceNode | undefined): WorkflowNode {
-  const md = typeof agentsNode?.content?.markdown === 'string' ? agentsNode.content.markdown : ''
-  return {
-    id: 'n_agents',
-    type: 'spec',
-    materialNodeId: agentsNode?.id ?? null,
-    title: 'AGENTS.md · 全局规范',
-    kind: 'DOCUMENT',
-    color: MODALITY_COLOR.DOCUMENT,
-    inColor: MODALITY_COLOR.DOCUMENT,
-    x: 54,
-    y: 66,
-    excerpt: stripMdExcerpt(md) || '自动向所有画布工具与创作助手注入画风与主体一致规范，无需手动连线。',
-  }
-}
-
 function buildInitialWorkflowGraph(materialNodes: WorkspaceNode[]): WorkflowGraphData {
   const nodes: WorkflowNode[] = []
-  const agents = materialNodes.find(isAgentsSpecNode)
-  nodes.push(buildAgentsSpecWfNode(agents))
+  // AGENTS.md 已从画布移除：仅在后台作为项目级隐性规范自动注入，不占画布节点也不占短句柄。
 
   // 如果老项目或已有项目包含 3D 导演台节点，将其作为便捷源头放在画布上方便跳转
   const scene3d = materialNodes.find((n) => n.nodeType === 'SCENE_3D')
@@ -458,44 +695,40 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       graph = buildInitialWorkflowGraph(materialNodes)
     }
 
-    // 保证 AGENTS.md 全局规范卡始终存在且摘要与最新素材一致
-    const agentsMat = materialNodes.find(isAgentsSpecNode)
-    const hasSpec = graph.nodes.some((n) => n.type === 'spec')
-    const mergedNodes = hasSpec
-      ? graph.nodes.map((n) => {
-          if (n.type === 'spec') {
+    // 彻底移除历史画布中残留的 AGENTS.md (type === 'spec') 节点与引用边/分组
+    const removedSpecIds = new Set(
+      graph.nodes
+        .filter((n) => n.type === 'spec' || n.id === 'n_agents')
+        .map((n) => n.id),
+    )
+    const cleanedNodes = graph.nodes
+      .filter((n) => !removedSpecIds.has(n.id))
+      .map((n) => {
+        if (n.materialNodeId != null) {
+          const mat = materialNodes.find((m) => m.id === n.materialNodeId)
+          if (!mat) return { ...n, materialNodeId: null, savedInLib: false }
+          const take = getPrimaryTake(mat)
+          if (n.type === 'source') {
             return {
               ...n,
-              materialNodeId: agentsMat?.id ?? n.materialNodeId,
-              excerpt:
-                typeof agentsMat?.content?.markdown === 'string'
-                  ? stripMdExcerpt(agentsMat.content.markdown) || n.excerpt
-                  : n.excerpt,
+              title: mat.title,
+              outputUrl: take?.url || n.outputUrl,
+              outputFileRef: take?.fileRef || n.outputFileRef,
+              excerpt: typeof mat.content?.markdown === 'string' ? stripMdExcerpt(mat.content.markdown) : n.excerpt,
             }
           }
-          // 同步最新已保存状态与名称
-          if (n.materialNodeId != null) {
-            const mat = materialNodes.find((m) => m.id === n.materialNodeId)
-            if (!mat) return { ...n, materialNodeId: null, savedInLib: false }
-            const take = getPrimaryTake(mat)
-            if (n.type === 'source') {
-              return {
-                ...n,
-                title: mat.title,
-                outputUrl: take?.url || n.outputUrl,
-                outputFileRef: take?.fileRef || n.outputFileRef,
-                excerpt: typeof mat.content?.markdown === 'string' ? stripMdExcerpt(mat.content.markdown) : n.excerpt,
-              }
-            }
-          }
-          return n
-        })
-      : [buildAgentsSpecWfNode(agentsMat), ...graph.nodes]
+        }
+        return n
+      })
+    const cleanedEdges = graph.edges.filter((e) => !removedSpecIds.has(e.from) && !removedSpecIds.has(e.to))
+    const cleanedGroups = graph.groups
+      .map((g) => ({ ...g, nodeIds: g.nodeIds.filter((id) => !removedSpecIds.has(id)) }))
+      .filter((g) => g.nodeIds.length > 0)
 
     set({
-      wfNodes: mergedNodes,
-      wfEdges: graph.edges,
-      wfGroups: graph.groups,
+      wfNodes: cleanedNodes,
+      wfEdges: cleanedEdges,
+      wfGroups: cleanedGroups,
       wfCam: graph.cam,
       globalSpecInject: graph.globalSpecInject,
       collapsedGroups: graph.collapsedGroups || {},
@@ -503,29 +736,20 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       wfRedoStack: [],
     })
 
-    if (isFresh) {
+    if (isFresh || removedSpecIds.size > 0) {
       get().persistWorkflowGraph()
     }
 
     // 恢复刷新前仍在后台执行的工具节点轮询
-    for (const n of mergedNodes) {
+    for (const n of cleanedNodes) {
       if (n.type === 'tool' && n.status === 'running' && n.jobId) {
         startJobPolling(n.id, n.jobId)
       }
     }
   },
 
-  syncAgentsSpecFromMaterials: (materialNodes) => {
-    const agentsMat = materialNodes.find(isAgentsSpecNode)
-    if (!agentsMat) return
-    const excerpt = stripMdExcerpt(agentsMat.content?.markdown || '')
-    set((s) => ({
-      wfNodes: s.wfNodes.map((n) =>
-        n.type === 'spec'
-          ? { ...n, materialNodeId: agentsMat.id, excerpt: excerpt || n.excerpt }
-          : n,
-      ),
-    }))
+  syncAgentsSpecFromMaterials: (_materialNodes) => {
+    // AGENTS.md 不再作为画布节点存在，仅在运行生成时由后台隐性读取注入。
   },
 
   persistWorkflowGraph: () => {
@@ -593,7 +817,8 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       }
     }),
 
-  pushWfUndo: () =>
+  pushWfUndo: () => {
+    if (inTransactionDepth > 0) return
     set((s) => ({
       wfUndoStack: [
         ...s.wfUndoStack.slice(-24),
@@ -604,7 +829,8 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
         },
       ],
       wfRedoStack: [],
-    })),
+    }))
+  },
 
   undoWorkflow: () => {
     const { wfUndoStack, wfNodes, wfEdges, wfGroups } = get()
@@ -649,7 +875,7 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     const is3D = material.nodeType === 'SCENE_3D'
     const take = getPrimaryTake(material)
     const id = `n_src_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
-    const existingCount = get().wfNodes.length
+    const autoPos = pos ?? findFreeNodePosition(get().wfNodes, { width: 384, height: 260 })
     const node: WorkflowNode = {
       id,
       type: is3D ? 'scene3d' : 'source',
@@ -659,8 +885,8 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       color: isEdit ? MODALITY_COLOR.VIDEO : MODALITY_COLOR[kind],
       badgeColor: MODALITY_COLOR[kind],
       inColor: MODALITY_COLOR[kind],
-      x: pos ? pos.x : 180 + (existingCount % 4) * 34,
-      y: pos ? pos.y : 220 + (existingCount % 5) * 44,
+      x: autoPos.x,
+      y: autoPos.y,
       outputUrl: take?.url || '',
       outputFileRef: take?.fileRef || '',
       excerpt:
@@ -673,6 +899,57 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     set((s) => ({ wfNodes: [...s.wfNodes, node], selectedWfNodeIds: [id] }))
     get().persistWorkflowGraph()
     return id
+  },
+
+  addInspirationCardNode: (card, pos) => {
+    get().pushWfUndo()
+    const id = `n_insp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
+    const existingCount = get().wfNodes.length
+    const node: WorkflowNode = {
+      id,
+      type: 'source',
+      materialNodeId: null,
+      title: card.title,
+      kind: 'IMAGE',
+      color: MODALITY_COLOR.IMAGE,
+      badgeColor: MODALITY_COLOR.IMAGE,
+      inColor: MODALITY_COLOR.IMAGE,
+      x: pos ? pos.x : 180 + (existingCount % 4) * 260,
+      y: pos ? pos.y : 120 + Math.floor(existingCount / 4) * 180,
+      outputUrl: card.url,
+      outputFileRef: '',
+      excerpt: card.promptHint || card.styleTag || '灵感参考图',
+      savedInLib: false,
+      isInspiration: true,
+      inspirationBatchId: card.batchId,
+      inspirationStyleTag: card.styleTag,
+    }
+    set((s) => ({ wfNodes: [...s.wfNodes, node] }))
+    get().persistWorkflowGraph()
+    return id
+  },
+
+  clearInspirationCards: (keepIds = []) => {
+    const keepSet = new Set(keepIds)
+    const { wfNodes, wfEdges } = get()
+    const wiredIds = new Set(wfEdges.map((e) => e.from))
+    const toRemove = wfNodes
+      .filter((n) => n.isInspiration && !keepSet.has(n.id) && !wiredIds.has(n.id))
+      .map((n) => n.id)
+    if (!toRemove.length) return []
+    const rmSet = new Set(toRemove)
+    get().pushWfUndo()
+    set((s) => ({
+      wfNodes: s.wfNodes.filter((n) => !rmSet.has(n.id)),
+      wfEdges: s.wfEdges.filter((e) => !rmSet.has(e.from) && !rmSet.has(e.to)),
+      wfGroups: s.wfGroups
+        .map((g) => ({ ...g, nodeIds: g.nodeIds.filter((id) => !rmSet.has(id)) }))
+        .filter((g) => g.nodeIds.length > 0),
+      selectedWfNodeIds: s.selectedWfNodeIds.filter((id) => !rmSet.has(id)),
+      expandedWfNodeIds: s.expandedWfNodeIds.filter((id) => !rmSet.has(id)),
+    }))
+    get().persistWorkflowGraph()
+    return toRemove
   },
 
   swapSourceNodeMaterial: (wfNodeId, material) => {
@@ -731,6 +1008,13 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
               : 'qwen-image')
     // 生成模式由后端 Agent 轻量判断，前端不再持有 subMode
     const defaultSubMode = tool.presets?.[0] || ''
+    const toolBox = estimateNodeBox({
+      id,
+      type: 'tool',
+      toolId: tool.id,
+      params: { ratio: src?.params?.ratio || '16:9' } as any,
+    })
+    const autoPos = pos ?? findFreeNodePosition(wfNodes, { src, width: toolBox.w, height: toolBox.h })
     const newNode: WorkflowNode = {
       id,
       type: 'tool',
@@ -742,8 +1026,8 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       color: MODALITY_COLOR[tool.kind] || MODALITY_COLOR.IMAGE,
       inColor: src ? src.color : srcKind ? MODALITY_COLOR[srcKind] : MODALITY_COLOR[tool.kind],
       spatial: Boolean(procSub ? procSub.spatial : tool.spatial),
-      x: pos ? pos.x : src ? src.x + 340 : 420,
-      y: pos ? pos.y : src ? src.y + 12 : 240,
+      x: autoPos.x,
+      y: autoPos.y,
       status: 'idle',
       savedInLib: false,
       params: {
@@ -1071,15 +1355,18 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     get().persistWorkflowGraph()
   },
 
-  // 画布拖线落在参数行上：只写 params.inputs，不新建上游节点（上游本来就在画布上）
+  // 画布拖线落在参数行上：只写 params.inputs，不新建上游节点；返回真实成功布尔值防止假成功提示
   bindWfInputSource: (toolWfNodeId, key, srcWfNodeId) => {
+    if (!toolWfNodeId || !srcWfNodeId || toolWfNodeId === srcWfNodeId) return false
     const tool = get().wfNodes.find((n) => n.id === toolWfNodeId)
-    if (!tool || tool.type !== 'tool' || !tool.params) return
+    const src = get().wfNodes.find((n) => n.id === srcWfNodeId)
+    if (!tool || !src || tool.type !== 'tool' || !tool.params) return false
     const param = getToolInputParams(tool).find((x) => x.key === key)
-    if (!param) return
+    if (!param) return false
+    if (!nodeMatchesModality(src, param.modality)) return false
     // 连线不存在才补：connectWfEdge 自带防环检查、撤销快照与提示，失败就不写绑定
     if (!get().wfEdges.some((e) => e.from === srcWfNodeId && e.to === toolWfNodeId)) {
-      if (!get().connectWfEdge(srcWfNodeId, toolWfNodeId)) return
+      if (!get().connectWfEdge(srcWfNodeId, toolWfNodeId)) return false
     }
     set((s) => ({
       wfNodes: s.wfNodes.map((n) => {
@@ -1100,6 +1387,7 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       }),
     }))
     get().persistWorkflowGraph()
+    return true
   },
 
   unbindWfInputSource: (toolWfNodeId, key, srcWfNodeId) => {
@@ -1254,8 +1542,14 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     get().pushWfUndo()
     const copy: WorkflowNode = JSON.parse(JSON.stringify(src))
     copy.id = `n_dup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 4)}`
-    copy.x += 48
-    copy.y += 56
+    const srcBox = estimateNodeBox(src)
+    const dupPos = findFreeNodePosition(get().wfNodes, {
+      src: { ...src, x: src.x - srcBox.w - 120, y: src.y + srcBox.h + 96 },
+      width: srcBox.w,
+      height: srcBox.h,
+    })
+    copy.x = dupPos.x
+    copy.y = dupPos.y
     copy.materialNodeId = null
     copy.savedInLib = false
     copy.jobId = null
@@ -1290,7 +1584,6 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       }),
     )
     if (!delSet.size) {
-      if (wfNodeIds.length) get().showToast('AGENTS.md 全局规范卡不可删除，可点击关闭自动注入')
       return
     }
     delSet.forEach(clearPoll)
@@ -1358,21 +1651,46 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
       get().showToast('请先选中（或按住 Shift 框选）要成组的节点')
       return
     }
-    get().pushWfUndo()
+    get().groupWfNodes(valid, label)
+  },
+
+  groupWfNodes: (nodeIds, label, opts) => {
+    const valid = Array.from(new Set(nodeIds)).filter((id) =>
+      get().wfNodes.some((n) => n.id === id && n.type !== 'spec'),
+    )
+    if (!valid.length) return null
+    if (!opts?.skipUndo) get().pushWfUndo()
+    let createdId: string | null = null
     set((s) => {
       // 单层扁平铁律：先从旧组移出，再成新组
       const cleaned = s.wfGroups
         .map((g) => ({ ...g, nodeIds: g.nodeIds.filter((id) => !valid.includes(id)) }))
         .filter((g) => g.nodeIds.length > 0)
+      createdId = `fg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
       const nextGroup: WorkflowFreeGroup = {
-        id: `fg_${Date.now().toString(36)}`,
-        label: label || `自由工位 ${cleaned.length + 1}`,
+        id: createdId,
+        label: (label || '').trim() || `自由工位 ${cleaned.length + 1}`,
         nodeIds: [...valid],
       }
       return { wfGroups: [...cleaned, nextGroup] }
     })
-    get().persistWorkflowGraph()
+    if (inTransactionDepth === 0) get().persistWorkflowGraph()
     get().showToast(`已将 ${valid.length} 个节点打成自由分组`)
+    return createdId
+  },
+
+  runWfTransaction: (fn, toastMessage, opts) => {
+    if (inTransactionDepth === 0 && !opts?.skipUndo) get().pushWfUndo()
+    inTransactionDepth += 1
+    try {
+      fn()
+    } finally {
+      inTransactionDepth -= 1
+      if (inTransactionDepth === 0) {
+        get().persistWorkflowGraph()
+        if (toastMessage) get().showToast(toastMessage)
+      }
+    }
   },
 
   renameWfGroup: (groupId, label) => {
@@ -1419,6 +1737,283 @@ export const useWorkflowStore = create<WorkflowUIState>((set, get) => ({
     })
     get().persistWorkflowGraph()
     get().showToast(targetGroupId ? '已移入自由分组' : '已移出自由分组')
+  },
+
+  autoLayoutWorkflow: (opts) => {
+    const { wfNodes, wfEdges } = get()
+    const explicitSet = opts?.nodeIds?.length ? new Set(opts.nodeIds) : null
+    const scopeNodes = wfNodes.filter((n) => {
+      if (n.type === 'spec' || n.id === 'n_agents') return false
+      if (explicitSet) return explicitSet.has(n.id)
+      return !n.isCompareOld
+    })
+    if (!scopeNodes.length) return 0
+
+    const scopeIds = new Set(scopeNodes.map((n) => n.id))
+    const nodeById = new Map(scopeNodes.map((n) => [n.id, n]))
+    const boxOf = (id: string) => {
+      const n = nodeById.get(id)!
+      return estimateNodeBox(n)
+    }
+
+    const scopeEdges = wfEdges.filter((e) => scopeIds.has(e.from) && scopeIds.has(e.to))
+    const outMap = new Map<string, string[]>()
+    const inMap = new Map<string, string[]>()
+    for (const n of scopeNodes) {
+      outMap.set(n.id, [])
+      inMap.set(n.id, [])
+    }
+    for (const e of scopeEdges) {
+      outMap.get(e.from)!.push(e.to)
+      inMap.get(e.to)!.push(e.from)
+    }
+
+    const dagNodes = scopeNodes.filter(
+      (n) => (outMap.get(n.id)!.length > 0 || inMap.get(n.id)!.length > 0),
+    )
+    const standaloneNodes = scopeNodes.filter(
+      (n) => outMap.get(n.id)!.length === 0 && inMap.get(n.id)!.length === 0 && (explicitSet || !n.isInspiration),
+    )
+
+    // 计算节点在某个共同下游里的槽位顺序（如首帧排在尾帧上方）
+    const slotOrderOf = (parentId: string, childId: string): number => {
+      const child = nodeById.get(childId)
+      if (!child || child.type !== 'tool' || !child.params?.inputs) return 999
+      const params = getToolInputParams(child).filter((p) => !p.action)
+      for (let i = 0; i < params.length; i++) {
+        const ids = inputBindingIds(child.params.inputs[params[i].key])
+        if (ids.includes(parentId)) return i
+      }
+      return 999
+    }
+
+    const COL_GAP = 140
+    const ROW_GAP = 80
+    const COMPONENT_GAP = 120
+    const nextPos = new Map<string, { x: number; y: number }>()
+
+    const isPartial = Boolean(explicitSet)
+    const anchorX = isPartial ? Math.max(160, Math.min(...scopeNodes.map((n) => n.x))) : 240
+    const anchorY = isPartial ? Math.max(120, Math.min(...scopeNodes.map((n) => n.y))) : 180
+
+    // 1. 按弱连通分量拆解 DAG
+    const visited = new Set<string>()
+    const components: string[][] = []
+    for (const n of dagNodes) {
+      if (visited.has(n.id)) continue
+      const comp: string[] = []
+      const q = [n.id]
+      visited.add(n.id)
+      while (q.length) {
+        const cur = q.shift()!
+        comp.push(cur)
+        for (const nxt of [...(outMap.get(cur) || []), ...(inMap.get(cur) || [])]) {
+          if (!visited.has(nxt) && nodeById.has(nxt)) {
+            visited.add(nxt)
+            q.push(nxt)
+          }
+        }
+      }
+      components.push(comp)
+    }
+
+    let cursorY = anchorY
+
+    for (const comp of components) {
+      const compSet = new Set(comp)
+      // 拓扑最长路径分层（防环兜底）
+      const inDeg = new Map<string, number>()
+      const layer = new Map<string, number>()
+      for (const id of comp) {
+        const deg = (inMap.get(id) || []).filter((p) => compSet.has(p)).length
+        inDeg.set(id, deg)
+        layer.set(id, 0)
+      }
+      const q = comp.filter((id) => (inDeg.get(id) || 0) === 0)
+      let processed = 0
+      while (q.length) {
+        const u = q.shift()!
+        processed++
+        for (const v of (outMap.get(u) || []).filter((x) => compSet.has(x))) {
+          layer.set(v, Math.max(layer.get(v) || 0, (layer.get(u) || 0) + 1))
+          const nd = (inDeg.get(v) || 0) - 1
+          inDeg.set(v, nd)
+          if (nd === 0) q.push(v)
+        }
+      }
+      // 残余节点（极少见环）兜底分层
+      if (processed < comp.length) {
+        for (const id of comp) {
+          if (!layer.has(id)) layer.set(id, 0)
+        }
+      }
+
+      // 将入度为 0 且只连向深层 (L >= 2) 的根节点前移到 L - 1，贴近目标节点
+      for (const id of comp) {
+        const parents = (inMap.get(id) || []).filter((p) => compSet.has(p))
+        const children = (outMap.get(id) || []).filter((c) => compSet.has(c))
+        if (parents.length === 0 && children.length > 0) {
+          const minChildLayer = Math.min(...children.map((c) => layer.get(c) || 0))
+          if (minChildLayer >= 2) layer.set(id, minChildLayer - 1)
+        }
+      }
+
+      const maxLayer = Math.max(...comp.map((id) => layer.get(id) || 0))
+      const layers: string[][] = Array.from({ length: maxLayer + 1 }, () => [])
+      for (const id of comp) {
+        layers[layer.get(id) || 0].push(id)
+      }
+
+      // 第 0 层：若共享同一下游节点，优先按槽位顺序（首帧→尾帧→参考图）排序；其余按原 y 排序
+      if (layers[0]?.length > 1) {
+        layers[0].sort((a, b) => {
+          const childA = outMap.get(a) || []
+          const childB = outMap.get(b) || []
+          const sharedChild = childA.find((c) => childB.includes(c))
+          if (sharedChild) {
+            const sa = slotOrderOf(a, sharedChild)
+            const sb = slotOrderOf(b, sharedChild)
+            if (sa !== sb) return sa - sb
+          }
+          return (nodeById.get(a)?.y || 0) - (nodeById.get(b)?.y || 0)
+        })
+      }
+
+      // 每列宽度与 X 坐标
+      const colWidths = layers.map((ids) => Math.max(...ids.map((id) => boxOf(id).w), 260))
+      const colX: number[] = []
+      let cx = anchorX
+      for (let l = 0; l <= maxLayer; l++) {
+        colX.push(cx)
+        cx += colWidths[l] + COL_GAP
+      }
+
+      // 估算每列总高度，让较矮列垂直居中对齐最高列
+      const colHeights = layers.map((ids) =>
+        ids.reduce((sum, id) => sum + boxOf(id).h, 0) + Math.max(0, ids.length - 1) * ROW_GAP,
+      )
+      const compMaxH = Math.max(...colHeights, 240)
+
+      // 逐层排 Y（后层按上游重心排序，若单节点有 >=2 上游则直接对准上游中点）
+      const tempY = new Map<string, number>()
+      for (let l = 0; l <= maxLayer; l++) {
+        const ids = layers[l]
+        if (l > 0 && ids.length > 1) {
+          ids.sort((a, b) => {
+            const pa = (inMap.get(a) || []).filter((p) => tempY.has(p))
+            const pb = (inMap.get(b) || []).filter((p) => tempY.has(p))
+            const ya = pa.length
+              ? pa.reduce((s, p) => s + (tempY.get(p)! + boxOf(p).h / 2), 0) / pa.length
+              : (nodeById.get(a)?.y || 0)
+            const yb = pb.length
+              ? pb.reduce((s, p) => s + (tempY.get(p)! + boxOf(p).h / 2), 0) / pb.length
+              : (nodeById.get(b)?.y || 0)
+            return ya - yb
+          })
+        }
+
+        if (l > 0 && ids.length === 1) {
+          const single = ids[0]
+          const parents = (inMap.get(single) || []).filter((p) => tempY.has(p))
+          if (parents.length >= 2) {
+            const minP = Math.min(...parents.map((p) => tempY.get(p)!))
+            const maxP = Math.max(...parents.map((p) => tempY.get(p)! + boxOf(p).h))
+            const centeredY = Math.round((minP + maxP) / 2 - boxOf(single).h / 2)
+            tempY.set(single, Math.max(cursorY, centeredY))
+            continue
+          }
+        }
+
+        let cy = cursorY + Math.round((compMaxH - colHeights[l]) / 2)
+        for (const id of ids) {
+          tempY.set(id, cy)
+          cy += boxOf(id).h + ROW_GAP
+        }
+      }
+
+      // 归一化组件顶部至 cursorY（防单节点对齐时往上溢出）
+      const compMinY = Math.min(...comp.map((id) => tempY.get(id) ?? cursorY))
+      const shiftY = cursorY - compMinY
+      let compBottom = cursorY
+      for (let l = 0; l <= maxLayer; l++) {
+        for (const id of layers[l]) {
+          const py = Math.round((tempY.get(id) ?? cursorY) + shiftY)
+          nextPos.set(id, { x: Math.round(colX[l]), y: py })
+          compBottom = Math.max(compBottom, py + boxOf(id).h)
+        }
+      }
+      cursorY = compBottom + COMPONENT_GAP
+    }
+
+    // 2. 孤立节点：按 3 列整洁网格排在 DAG 分量下方（使用真实节点宽高）
+    if (standaloneNodes.length > 0) {
+      const sortedStandalone = [...standaloneNodes].sort((a, b) =>
+        Math.abs(a.y - b.y) > 120 ? a.y - b.y : a.x - b.x,
+      )
+      const cols =
+        isPartial && sortedStandalone.length <= 4
+          ? Math.max(1, sortedStandalone.length)
+          : Math.min(3, Math.max(1, sortedStandalone.length))
+      for (let i = 0; i < sortedStandalone.length; i += cols) {
+        const rowItems = sortedStandalone.slice(i, i + cols)
+        let rx = anchorX
+        let rowMaxH = 0
+        for (const item of rowItems) {
+          const box = boxOf(item.id)
+          nextPos.set(item.id, { x: Math.round(rx), y: Math.round(cursorY) })
+          rx += box.w + 96
+          rowMaxH = Math.max(rowMaxH, box.h)
+        }
+        cursorY += rowMaxH + 96
+      }
+    }
+
+    // 3. 局部整理（partial）防撞外部未选节点：若整个块会压到外部节点，整体下移避让
+    if (isPartial && nextPos.size > 0) {
+      const external = wfNodes.filter(
+        (n) => n.type !== 'spec' && n.id !== 'n_agents' && !scopeIds.has(n.id),
+      )
+      if (external.length > 0) {
+        const computeBlockBounds = (dy: number) => {
+          let bx1 = Infinity, by1 = Infinity, bx2 = -Infinity, by2 = -Infinity
+          for (const [id, p] of nextPos.entries()) {
+            const box = boxOf(id)
+            bx1 = Math.min(bx1, p.x)
+            by1 = Math.min(by1, p.y + dy)
+            bx2 = Math.max(bx2, p.x + box.w)
+            by2 = Math.max(by2, p.y + dy + box.h)
+          }
+          return { bx1, by1, bx2, by2 }
+        }
+        let extraDy = 0
+        for (let attempt = 0; attempt < 12; attempt++) {
+          const b = computeBlockBounds(extraDy)
+          const hit = external.find((en) => {
+            const eb = estimateNodeBox(en)
+            return b.bx1 < en.x + eb.w + 64 && b.bx2 + 64 > en.x && b.by1 < en.y + eb.h + 64 && b.by2 + 64 > en.y
+          })
+          if (!hit) break
+          const hb = estimateNodeBox(hit)
+          extraDy = hit.y + hb.h + 96 - computeBlockBounds(0).by1
+        }
+        if (extraDy > 0) {
+          for (const [id, p] of nextPos.entries()) {
+            nextPos.set(id, { x: p.x, y: Math.round(p.y + extraDy) })
+          }
+        }
+      }
+    }
+
+    if (!opts?.skipUndo) get().pushWfUndo()
+    set((s) => ({
+      wfNodes: s.wfNodes.map((n) => {
+        const p = nextPos.get(n.id)
+        return p ? { ...n, x: p.x, y: p.y } : n
+      }),
+    }))
+    get().persistWorkflowGraph()
+    if (!isPartial) get().showToast(`已整理 ${nextPos.size} 个节点的画布排版`)
+    return nextPos.size
   },
 
   requestRunWfToolNode: (wfNodeId) => {

@@ -65,6 +65,12 @@ export interface WorkflowNode {
   directorEpisodeId?: number | null
   /** 该节点由哪个工具节点通过 @素材名 引用自动创建；手动连线/拖拽创建的节点没有此字段 */
   autoRefOf?: string
+  /** Flow 本地零积分灵感参考图标记 */
+  isInspiration?: boolean
+  inspirationBatchId?: string
+  inspirationStyleTag?: string
+  /** 批量对比替换生成的左侧旧版对照节点标记 */
+  isCompareOld?: boolean
   params?: WorkflowNodeParams
 }
 

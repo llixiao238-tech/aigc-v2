@@ -77,6 +77,13 @@ app:
     vlm-model: ${VISUAL_REF_VLM_MODEL:qwen/qwen4-max}
     vlm-rerank-enabled: ${VISUAL_REF_VLM_RERANK_ENABLED:true}
     vlm-extract-enabled: ${VISUAL_REF_VLM_EXTRACT_ENABLED:true}
+  # Flow 语音画布 v4 配置（快轨零 SQLite 写入，Key 外置在 config/secrets.properties）
+  flow:
+    dashscope-api-key: ${DASHSCOPE_API_KEY:}
+    dashscope-base-url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    dashscope-asr-ws-url: wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime
+    default-fast-model: qwen4-35b-a3b
+    escalate-model: qwen3.8-flash
   # 默认用户配置（原型阶段）
   account:
     default-username: admin
