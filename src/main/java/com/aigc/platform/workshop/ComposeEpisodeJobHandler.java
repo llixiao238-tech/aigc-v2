@@ -39,14 +39,10 @@ public class ComposeEpisodeJobHandler implements JobHandler {
     private final AssetStorage assetStorage;
     private final ObjectMapper objectMapper;
 
-    // #region debug-point helper:send-event
     private void sendDbgEvent(String runId, String hypothesisId, String location, String msg, Object data) {
-        try {
-            String json = "{\"sessionId\":\"compose-video-corrupt\",\"runId\":\"" + runId + "\",\"hypothesisId\":\"" + hypothesisId + "\",\"location\":\"" + location + "\",\"msg\":\"[DEBUG] " + msg + "\",\"data\":" + (data != null ? objectMapper.writeValueAsString(data) : "{}") + ",\"ts\":" + System.currentTimeMillis() + "}";
-            HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:7777/event")).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json)).build(), HttpResponse.BodyHandlers.discarding());
-        } catch (Exception ignored) {}
+        // 已移除无条件本地 7777 HTTP 调试上报，改用常规 debug 日志
+        log.debug("[compose:{}] {} {} {}", hypothesisId, location, msg, data);
     }
-    // #endregion
 
     @Override
     public JobType getJobType() {

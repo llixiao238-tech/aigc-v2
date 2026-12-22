@@ -32,6 +32,11 @@ public class WorkspaceWorkflowGraph {
     @Column(name = "graph_json", columnDefinition = "TEXT", nullable = false)
     private String graphJson;
 
+    /** 乐观锁版本号（从 1 开始单调递增，防止并发/多标签页静默覆盖） */
+    @Column(name = "version")
+    @Builder.Default
+    private Long version = 1L;
+
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 }

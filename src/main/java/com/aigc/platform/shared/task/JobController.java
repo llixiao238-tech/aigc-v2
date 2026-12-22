@@ -8,6 +8,7 @@ import com.aigc.platform.workshop.Episode;
 import com.aigc.platform.workshop.EpisodeRepository;
 import com.aigc.platform.workshop.Shot;
 import com.aigc.platform.workshop.ShotRepository;
+import com.aigc.platform.workshop.WorkflowSseHub;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -30,6 +31,7 @@ public class JobController {
     private final GenerationJobRepository jobRepository;
     private final ShotRepository shotRepository;
     private final EpisodeRepository episodeRepository;
+    private final WorkflowSseHub workflowSseHub;
     private final RoleGuard roleGuard;
     private final SqliteBusyRetry sqliteBusyRetry;
 
@@ -101,6 +103,13 @@ public class JobController {
                 jobRepository.flagCancelIfRunning(id);
             }
         });
+        if ("WF_NODE".equals(job.getTargetType()) && job.getTargetId() != null && job.getWfNodeId() != null) {
+            workflowSseHub.publish(job.getTargetId(), "job_cancelled", Map.of(
+                    "wfNodeId", job.getWfNodeId(),
+                    "jobId", id,
+                    "status", "idle"
+            ));
+        }
         return jobRepository.findById(id).orElse(job);
     }
 

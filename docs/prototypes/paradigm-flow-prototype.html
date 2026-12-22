@@ -1214,6 +1214,38 @@ html, body {
 }
 .stage-root.is-closing .closing-stage {
   opacity: 1;
+  z-index: 36;
+}
+
+/* 嵌入模式下第四章顶居中极简返回上一章按钮 */
+.paradigm-back-up-btn {
+  position: absolute;
+  top: clamp(16px, 2.4vh, 26px);
+  left: 50%;
+  z-index: 35;
+  transform: translate(-50%, -8px);
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.72);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 360ms var(--ease-expo), transform 360ms var(--ease-expo), color 200ms ease, background-color 200ms ease;
+}
+.stage-root.is-embedded.is-framed:not(.is-closing):not(.has-panel) .paradigm-back-up-btn {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  pointer-events: auto;
+}
+.paradigm-back-up-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.16);
+  transform: translate(-50%, -2px);
 }
 
 /* 顶部极简无字向上返回折线（点击或向上滚动皆可无痕倒放回核心范式页） */
@@ -1389,6 +1421,11 @@ html, body {
   flex-shrink: 0;
   pointer-events: auto;
   cursor: pointer;
+  border-radius: 50%;
+  transition: transform 220ms var(--ease-expo);
+}
+.closing-agent-slot.is-booped {
+  transform: scale(0.92);
 }
 
 .closing-wordmark-mask {
@@ -1532,19 +1569,20 @@ html, body {
 }
 .closing-email-copied {
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: 600;
   color: #09090b;
   opacity: 0;
   transform: translateX(-4px);
   max-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  transition: opacity 240ms ease, transform 280ms var(--ease-expo), max-width 320ms var(--ease-expo);
+  flex-shrink: 0;
+  transition: opacity 180ms ease, transform 200ms var(--ease-expo), max-width 180ms var(--ease-expo);
 }
 .closing-email-btn.is-copied .closing-email-copied {
-  opacity: 0.62;
+  opacity: 0.95;
   transform: translateX(0);
-  max-width: 60px;
+  max-width: 110px;
 }
 
 .closing-contact-dash {
@@ -1857,6 +1895,10 @@ html, body {
 </head>
 <body>
 <main class="stage-root" id="stageRoot" aria-label="语音画布核心架构">
+  <!-- 嵌入模式下顶部极简返回上一章按钮 -->
+  <button type="button" class="paradigm-back-up-btn" id="paradigmBackUpBtn" aria-label="返回上一章">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>
+  </button>
 
   <!-- ======================================================================
        1. 中央纯白大平行四边形实时引擎（全视口 1:1 像素坐标，任何屏比圆形零畸变！）
@@ -2218,7 +2260,7 @@ html, body {
         <div class="mem-poster-stage" id="memPosterStage">
           <div class="mem-poster-head" id="memPosterHead">
             <h3 class="mem-poster-title" id="memPosterTitle">默契模式</h3>
-            <div class="mem-poster-def" id="memPosterDef">适应用户的关注点提问</div>
+            <div class="mem-poster-def" id="memPosterDef">适应你的关注点提问</div>
           </div>
           <div class="mem-poster-frame" id="memPosterFrame">
             <img class="mem-poster-img" data-mode="ok" src="assets/paradigm-flow/mode-ok.jpg" alt="OK 模式" />
@@ -2318,7 +2360,7 @@ html, body {
           </div>
           <div class="mem-mob-band-2">
             <h3 class="mem-mob-title" id="memMobTitle">默契模式</h3>
-            <div class="mem-mob-def" id="memMobDef">适应用户的关注点提问</div>
+            <div class="mem-mob-def" id="memMobDef">适应你的关注点提问</div>
             <div class="mem-mob-frame">
               <img id="memMobImg" src="assets/paradigm-flow/mode-sync.jpg" alt="默契模式" />
             </div>
@@ -2587,7 +2629,7 @@ html, body {
     <div class="closing-contact-row">
       <button type="button" class="closing-email-btn" id="closingEmailBtn" aria-label="复制联系邮箱 llixiao238@gmail.com">
         <span>llixiao238@gmail.com</span>
-        <span class="closing-email-copied" aria-live="polite">已复制</span>
+        <span class="closing-email-copied" aria-live="polite">✓ 已复制</span>
       </button>
       <span class="closing-contact-dash" aria-hidden="true"></span>
       <span class="closing-intents">
@@ -2600,7 +2642,7 @@ html, body {
     <!-- 中央视觉重心：纯粹黑曜石 ● flow 品牌落版 -->
     <div class="closing-center" id="closingCenter">
       <div class="closing-lockup">
-        <span class="closing-agent-slot" id="closingAgentSlot" title="flow"></span>
+        <span class="closing-agent-slot" id="closingAgentSlot" role="button" tabindex="0" aria-label="与 flow 互动" title="flow"></span>
         <div class="closing-wordmark-mask">
           <h1 class="closing-wordmark">flow</h1>
         </div>
@@ -2778,6 +2820,7 @@ const st = {
   closing: false,
   agentGlideActive: false,
   transitionLockUntil: 0,
+  wheelIdleDeadline: 0,
   activePanel: null,
 
   agentX: M.agentCenter.x,
@@ -3944,11 +3987,12 @@ function resetAll() {
   st.closing = false;
   st.agentGlideActive = false;
   st.transitionLockUntil = 0;
+  st.wheelIdleDeadline = 0;
   st.wheelNeedsIdle = false;
   st.closingExitNeedsIdle = false;
   setActivePanel(null);
   blackPanelsLayer.classList.remove('is-framed', 'is-closing');
-  stageRoot.classList.remove('is-closing');
+  stageRoot.classList.remove('is-closing', 'is-framed');
   if (typeof closingStage !== 'undefined' && closingStage) closingStage.setAttribute('aria-hidden', 'true');
   slashLineLeft.setAttribute('opacity', '0');
   slashLineRight.setAttribute('opacity', '0');
@@ -4048,6 +4092,7 @@ async function startIntroAndLoop() {
   later(220, () => {
     st.framed = true;
     blackPanelsLayer.classList.add('is-framed');
+    stageRoot.classList.add('is-framed');
     userOuterShell.style.opacity = '0';
     const ux0 = st.userX, uy0 = st.userY;
     tween(860, rid, (raw) => {
@@ -4267,7 +4312,7 @@ const MEM_MODES = {
   sync: {
     id: 'sync',
     name: '默契模式',
-    def: '适应用户的关注点提问',
+    def: '适应你的关注点提问',
     desc: '兼顾心流与掌控感，只在你在意的环节发问。通过持续分析你的历史选项与语音语气，不断校准审美偏好与放权边界，越用越懂你。',
     img: 'assets/paradigm-flow/mode-sync.jpg',
   },
@@ -5418,7 +5463,8 @@ function enterClosingPage() {
   st.closing = true;
   st.trackAudioHead = false;
   st.agentGlideActive = true;
-  st.transitionLockUntil = performance.now() + 1000;
+  st.transitionLockUntil = performance.now() + 750;
+  st.wheelIdleDeadline = st.transitionLockUntil + 380;
   st.wheelNeedsIdle = true;
   closingGazeLock = null;
 
@@ -5460,7 +5506,8 @@ function enterClosingPage() {
 function exitClosingPage() {
   if (!st.closing) return;
   st.closing = false;
-  st.transitionLockUntil = performance.now() + 1150;
+  st.transitionLockUntil = performance.now() + 650;
+  st.wheelIdleDeadline = st.transitionLockUntil + 380;
   st.wheelNeedsIdle = true;
   st.closingExitNeedsIdle = true;
   closingGazeLock = null;
@@ -5522,9 +5569,23 @@ let embeddedStarted = !IS_EMBEDDED;
 
 function requestParentScrollUp() {
   if (!IS_EMBEDDED || window.parent === window) return;
-  st.transitionLockUntil = performance.now() + 1100;
+  st.transitionLockUntil = performance.now() + 700;
+  st.wheelIdleDeadline = st.transitionLockUntil + 380;
   st.wheelNeedsIdle = true;
   window.parent.postMessage({ type: 'paradigm-scroll-up' }, '*');
+}
+
+function requestParentScrollHome() {
+  if (!IS_EMBEDDED || window.parent === window) return;
+  st.transitionLockUntil = performance.now() + 700;
+  st.wheelIdleDeadline = st.transitionLockUntil + 380;
+  st.wheelNeedsIdle = true;
+  window.parent.postMessage({ type: 'paradigm-scroll-home' }, '*');
+}
+
+const paradigmBackUpBtn = document.getElementById('paradigmBackUpBtn');
+if (paradigmBackUpBtn) {
+  paradigmBackUpBtn.addEventListener('click', () => requestParentScrollUp());
 }
 
 let lastParadigmWheelAt = 0;
@@ -5540,9 +5601,9 @@ window.addEventListener('wheel', (e) => {
   const gap = now - lastParadigmWheelAt;
   lastParadigmWheelAt = now;
 
-  // 触控板/鼠标惯性尾流隔离：一次上滑离开结尾章后，必须出现 >=260ms 滚动静默间隔（即全新的第二次手势）才能继续滑回第三章！
+  // 触控板/鼠标惯性尾流隔离：静默 >=220ms 或到达截止时间后自动解锁，防止连续滚动永久卡死
   if (st.wheelNeedsIdle) {
-    if (gap >= 260 && now >= st.transitionLockUntil) {
+    if (now >= st.transitionLockUntil && (gap >= 220 || now >= st.wheelIdleDeadline)) {
       st.wheelNeedsIdle = false;
       st.closingExitNeedsIdle = false;
     } else {
@@ -5654,23 +5715,38 @@ window.addEventListener('pointermove', (e) => {
 });
 
 // 点击黑曜石 Agent 球体轻盈点头回应
+let closingBoopTimer = null;
+function triggerClosingOrbBoop() {
+  if (!st.closing || !closingAgentSlot) return;
+  pulseSquash(st.runId, 0.10);
+  closingAgentSlot.classList.add('is-booped');
+  if (closingBoopTimer) clearTimeout(closingBoopTimer);
+  closingBoopTimer = setTimeout(() => {
+    closingAgentSlot.classList.remove('is-booped');
+  }, 220);
+}
 if (closingAgentSlot) {
-  closingAgentSlot.addEventListener('click', () => {
-    if (!st.closing) return;
-    pulseSquash(st.runId, 0.10);
+  closingAgentSlot.addEventListener('click', triggerClosingOrbBoop);
+  closingAgentSlot.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      triggerClosingOrbBoop();
+    }
   });
 }
 
-// 一键复制邮箱 llixiao238@gmail.com（同步原位无弹窗轻反馈，绝不被剪贴板权限挂起！）
+// 一键复制邮箱 llixiao238@gmail.com（同步原位无弹窗轻反馈，HTTP 下直接走 execCommand 兜底！）
 if (closingEmailBtn) {
   closingEmailBtn.addEventListener('click', () => {
     const email = 'llixiao238@gmail.com';
     closingEmailBtn.classList.add('is-copied');
+    closingEmailBtn.setAttribute('data-copied', '1');
     closingEmailBtn.blur();
     if (closingCopyTimer) clearTimeout(closingCopyTimer);
     closingCopyTimer = setTimeout(() => {
       closingEmailBtn.classList.remove('is-copied');
-    }, 1800);
+      closingEmailBtn.removeAttribute('data-copied');
+    }, 2200);
 
     const fallbackCopy = () => {
       try {
@@ -5678,14 +5754,18 @@ if (closingEmailBtn) {
         ta.value = email;
         ta.setAttribute('readonly', '');
         ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
         ta.style.opacity = '0';
         document.body.appendChild(ta);
+        ta.focus();
         ta.select();
+        ta.setSelectionRange(0, 9999);
         document.execCommand('copy');
         ta.remove();
       } catch (_) { /* ignore */ }
     };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
+    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(email).catch(fallbackCopy);
     } else {
       fallbackCopy();
@@ -5712,6 +5792,13 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (st.closing) exitClosingPage();
     else setActivePanel(null);
+  } else if (e.key === 'Home') {
+    if (st.closing) exitClosingPage();
+    if (st.activePanel) setActivePanel(null);
+    if (IS_EMBEDDED && window.parent !== window) {
+      e.preventDefault();
+      requestParentScrollHome();
+    }
   } else if (e.key === 'ArrowDown' || e.key === 'PageDown') {
     if (!st.closing && st.framed && !st.activePanel) enterClosingPage();
   } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
@@ -5731,6 +5818,7 @@ window.addEventListener('keydown', (e) => {
 
 if (IS_EMBEDDED) {
   // 嵌入在落地页第四章时：先保持 100% 纯净空白背景，待景深转场落位后再触发开场演出！
+  stageRoot.classList.add('is-embedded');
   resetAll();
   window.addEventListener('message', (e) => {
     const data = e.data;
@@ -5739,9 +5827,9 @@ if (IS_EMBEDDED) {
       if (!embeddedStarted) {
         embeddedStarted = true;
         startIntroAndLoop();
-        st.transitionLockUntil = performance.now() + 920;
+        st.transitionLockUntil = performance.now() + 700;
       } else {
-        st.transitionLockUntil = performance.now() + 720;
+        st.transitionLockUntil = performance.now() + 500;
       }
     } else if (data.type === 'paradigm-reset') {
       embeddedStarted = false;

@@ -97,7 +97,8 @@ const HANDSHAKE_TIMEOUT_MS = 10_000
 const HANDSHAKE_RETRY_DELAY_MS = 400
 const HEARTBEAT_INTERVAL_MS = 20_000
 const PONG_TIMEOUT_MS = 6_000
-const HF_PAUSE_COMMIT_MS = 380
+const HF_PAUSE_COMMIT_IDLE_MS = 380
+const HF_PAUSE_COMMIT_BUSY_MS = 320
 const HF_MAX_UTTERANCE_MS = 25_000
 const PENDING_AUDIO_CAP = 80 // 4s @ 50ms chunks
 const PRE_ROLL_CAP = 6 // 300ms @ 50ms chunks
@@ -137,6 +138,7 @@ export class FlowAudioEngine {
   private micPromise: Promise<void> | null = null
 
   private softMuted = false
+  private routerBusy = false
   private activePtt = false
   private pttWanted = false
   private pttChunksSent = 0
@@ -510,10 +512,11 @@ export class FlowAudioEngine {
       if (this.silenceStartMs === 0) this.silenceStartMs = now
       const silenceDur = now - this.silenceStartMs
 
-      if (silenceDur < HF_PAUSE_COMMIT_MS) {
+      const pauseCommitMs = this.routerBusy ? HF_PAUSE_COMMIT_BUSY_MS : HF_PAUSE_COMMIT_IDLE_MS
+      if (silenceDur < pauseCommitMs) {
         this.pushHfAudioChunk(pcm)
       } else {
-        // 停顿达到 380ms：精准手动 commit 收口
+        // 停顿达到动态阈值（忙 320ms / 闲 380ms）：精准手动 commit 收口
         this.finishHandsFreeUtterance(false)
         return
       }
@@ -524,6 +527,11 @@ export class FlowAudioEngine {
       this.noiseFloor = Math.min(0.025, this.noiseFloor * 1.3)
       this.finishHandsFreeUtterance(true)
     }
+  }
+
+  /** 协调器同步当前是否有在途路由：忙时收口 320ms 更紧凑，闲时 380ms 防断句 */
+  setRouterBusy(busy: boolean) {
+    this.routerBusy = Boolean(busy)
   }
 
   private pushHfAudioChunk(pcm: ArrayBuffer) {

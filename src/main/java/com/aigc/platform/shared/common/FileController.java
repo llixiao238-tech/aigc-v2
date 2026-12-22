@@ -68,11 +68,16 @@ public class FileController {
     }
 
     /**
-     * 按 fileRef 的 scope/ownerKey 校验归属：
-     * project/{projectId}、episode/{episodeId}、generated/{jobId} 走项目数据隔离守卫，
-     * canvas/{userId} 仅本人可读，library/* 为全平台共享素材（登录即可读）。
+     * 按 fileRef 的 scope/ownerKey 校验归属（默认拒绝）：
+     * - project/{projectId}、workspace/{projectId}、voice/{projectId}、subtitle/{projectId} 走项目隔离守卫；
+     * - episode/{episodeId}、generated/{jobId} 走剧集/任务隔离守卫；
+     * - canvas/{userId} 仅本人可读；library/* 为平台公共素材（登录即可读）；
+     * - 其余未知前缀一律拒绝，防止跨租户目录枚举。
      */
-    private boolean canAccess(String fileRef, Long userId) {
+    public boolean canAccess(String fileRef, Long userId) {
+        if (fileRef == null || fileRef.isBlank() || fileRef.contains("..")) {
+            return false;
+        }
         String[] parts = fileRef.split("/");
         if (parts.length < 2) {
             return false;
@@ -80,23 +85,29 @@ public class FileController {
         String scope = parts[0];
         String owner = parts[1];
         try {
-            switch (scope) {
-                case "project":
-                    projectAccessGuard.checkProject(parseId(owner));
-                    return true;
-                case "episode":
-                    projectAccessGuard.checkEpisode(parseId(owner));
-                    return true;
-                case "generated":
-                    projectAccessGuard.checkJob(parseId(owner));
-                    return true;
-                case "canvas":
-                    return String.valueOf(userId).equals(owner);
-                case "library":
-                    return true;
-                default:
-                    return true;
-            }
+            return switch (scope) {
+                case "project", "workspace", "voice", "subtitle" -> {
+                    Long pid = parseId(owner);
+                    if (pid == null) yield false;
+                    projectAccessGuard.checkProject(pid);
+                    yield true;
+                }
+                case "episode" -> {
+                    Long eid = parseId(owner);
+                    if (eid == null) yield false;
+                    projectAccessGuard.checkEpisode(eid);
+                    yield true;
+                }
+                case "generated" -> {
+                    Long jid = parseId(owner);
+                    if (jid == null) yield false;
+                    projectAccessGuard.checkJob(jid);
+                    yield true;
+                }
+                case "canvas" -> userId != null && String.valueOf(userId).equals(owner);
+                case "library" -> true;
+                default -> false;
+            };
         } catch (BusinessException e) {
             return false;
         }

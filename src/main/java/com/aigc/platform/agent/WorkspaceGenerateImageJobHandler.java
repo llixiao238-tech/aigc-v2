@@ -26,6 +26,7 @@ import java.util.*;
 public class WorkspaceGenerateImageJobHandler implements JobHandler {
 
     private final AdapterRegistry adapterRegistry;
+    private final ApiKeyResolver apiKeyResolver;
     private final WorkspaceNodeService workspaceNodeService;
     private final WorkspaceWorkflowService workspaceWorkflowService;
     private final ApplicationEventPublisher eventPublisher;
@@ -34,6 +35,11 @@ public class WorkspaceGenerateImageJobHandler implements JobHandler {
     @Override
     public JobType getJobType() {
         return JobType.WORKSPACE_GENERATE_IMAGE;
+    }
+
+    @Override
+    public long getTimeoutMs() {
+        return 240_000L;
     }
 
     @Override
@@ -88,7 +94,7 @@ public class WorkspaceGenerateImageJobHandler implements JobHandler {
             params.put("resolution", resolution);
             params.put("referenceLabels", referenceLabels);
 
-            ModelAdapter adapter = adapterRegistry.getAdapterForModel(Modality.IMAGE, model);
+            ModelAdapter adapter = resolveImageAdapter(model);
             List<String> generatedRefs = new ArrayList<>();
             int totalCost = 0;
 
@@ -133,7 +139,7 @@ public class WorkspaceGenerateImageJobHandler implements JobHandler {
                         job.getId(), projectId, nodeId, agentRunId, sessionId, takeId, "IMAGE", true, primaryRef, null));
             }
             if (wfNodeId != null && !wfNodeId.isBlank()) {
-                workspaceWorkflowService.onCanvasJobFinished(projectId, wfNodeId, true, primaryRef, totalCost, null);
+                workspaceWorkflowService.onCanvasJobFinished(projectId, wfNodeId, job.getId(), true, primaryRef, totalCost, null);
             }
 
             Map<String, Object> result = new LinkedHashMap<>();
@@ -154,10 +160,21 @@ public class WorkspaceGenerateImageJobHandler implements JobHandler {
                         job.getId(), projectId, nodeId, agentRunId, sessionId, takeId, "IMAGE", false, null, e.getMessage()));
             }
             if (wfNodeId != null && !wfNodeId.isBlank()) {
-                workspaceWorkflowService.onCanvasJobFinished(projectId, wfNodeId, false, null, 0, e.getMessage());
+                workspaceWorkflowService.onCanvasJobFinished(projectId, wfNodeId, job.getId(), false, null, 0, e.getMessage());
             }
             throw new RuntimeException(e.getMessage(), e);
         }
+    }
+
+    private ModelAdapter resolveImageAdapter(String model) {
+        if (model != null && !model.isBlank()) {
+            var custom = apiKeyResolver.findUserCustomModel(model);
+            if (custom.isPresent() && "openai-images".equals(custom.get().getProtocol())) {
+                return adapterRegistry.getAdapter(Modality.IMAGE, "volcengine")
+                        .orElseGet(() -> adapterRegistry.getAdapter(Modality.IMAGE));
+            }
+        }
+        return adapterRegistry.getAdapterForModel(Modality.IMAGE, model);
     }
 
     private static String guessContentType(String fileRef) {

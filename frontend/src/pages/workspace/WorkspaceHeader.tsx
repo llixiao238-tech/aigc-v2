@@ -6,7 +6,7 @@ import { useWorkflowStore } from './workflowStore'
 
 /**
  * 新版工作台顶栏 (52px 暖纸白哑光)：
- * - 左侧：返回项目列表 + 薄荷青小球标识 + 项目名（点击行内重命名），无同步状态胶囊
+ * - 左侧：返回画布集 + 薄荷青小球标识 + 画布名（点击行内重命名），无同步状态胶囊
  * - 中间：「对话 | 画布」实心图标分段切换器（支持 Tab 快捷键）
  * - 右侧：剪辑台开关（莓果粉色点）+ 实时积分余额，无演示按钮与主题切换
  */
@@ -32,16 +32,16 @@ export default function WorkspaceHeader() {
 
   return (
     <header className="studio-header">
-      {/* 左区：返回 + 薄荷青小球 + 可编辑项目名 */}
+      {/* 左区：返回 + 薄荷青小球 + 可编辑画布名 */}
       <div className="hdr-left">
         <button
           type="button"
           className="pill-btn is-soft hdr-back-btn"
           onClick={() => navigate('/workshop')}
-          title="返回项目列表"
+          title="返回画布集"
         >
           <ArrowLeft size={13.5} strokeWidth={2} />
-          <span>项目</span>
+          <span>画布集</span>
         </button>
 
         <div className="brand-lockup">
@@ -67,9 +67,9 @@ export default function WorkspaceHeader() {
               type="button"
               className="brand-name"
               onClick={startRename}
-              title="点击重命名项目"
+              title="点击重命名画布"
             >
-              {project?.name || '未命名项目'}
+              {project?.name || '未命名画布'}
             </button>
           )}
         </div>

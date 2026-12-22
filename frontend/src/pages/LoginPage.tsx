@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, Eye, EyeOff, Loader2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Copy, Eye, EyeOff, Loader2 } from 'lucide-react'
 import { useAuth } from '../stores/auth'
 import './LoginPage.css'
 
 type AuthMode = 'login' | 'register'
 type AuthStep = 'username' | 'password' | 'confirm'
+
+const BETA_CONTACT_EMAIL = 'llixiao238@gmail.com'
 
 interface LoginPageProps {
   initialMode?: AuthMode
@@ -31,18 +33,23 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
   const userInputRef = useRef<HTMLInputElement>(null)
   const passInputRef = useRef<HTMLInputElement>(null)
   const confirmInputRef = useRef<HTMLInputElement>(null)
+  const contactInputRef = useRef<HTMLInputElement>(null)
   const rafRef = useRef<number | null>(null)
   const gazeTargetRef = useRef<{ x: number; y: number }>({ x: 4.5, y: -3.5 })
   const ackTimerRef = useRef<number | null>(null)
   const shakeTimerRef = useRef<number | null>(null)
   const morphTimerRef = useRef<number | null>(null)
   const unlockTimerRef = useRef<number | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
 
   const [mode, setMode] = useState<AuthMode>(initialMode)
   const [step, setStep] = useState<AuthStep>('username')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [contact, setContact] = useState('')
+  const [betaSubmitted, setBetaSubmitted] = useState(false)
+  const [copiedEmail, setCopiedEmail] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [unlocked, setUnlocked] = useState(false)
@@ -58,6 +65,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
     setError('')
     setPassword('')
     setConfirmPassword('')
+    setBetaSubmitted(false)
     setShowPassword(false)
     setUnlocked(false)
   }, [initialMode])
@@ -65,7 +73,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
   // 更新标题并在卸载时还原
   useEffect(() => {
     const prevTitle = document.title
-    document.title = mode === 'register' ? 'flow · 注册' : 'flow · 登录'
+    document.title = mode === 'register' ? 'flow · 申请内测' : 'flow · 登录'
     return () => {
       document.title = prevTitle
     }
@@ -75,12 +83,14 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
   useEffect(() => {
     if (unlocked) return
     const timer = window.setTimeout(() => {
-      if (step === 'username') userInputRef.current?.focus()
+      if (mode === 'register') {
+        if (!betaSubmitted) contactInputRef.current?.focus()
+      } else if (step === 'username') userInputRef.current?.focus()
       else if (step === 'password') passInputRef.current?.focus()
       else if (step === 'confirm') confirmInputRef.current?.focus()
     }, 60)
     return () => window.clearTimeout(timer)
-  }, [step, mode, unlocked])
+  }, [step, mode, unlocked, betaSubmitted])
 
   // 清理定时器
   useEffect(() => {
@@ -89,6 +99,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
       if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current)
       if (morphTimerRef.current !== null) window.clearTimeout(morphTimerRef.current)
       if (unlockTimerRef.current !== null) window.clearTimeout(unlockTimerRef.current)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
       if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current)
     }
   }, [])
@@ -171,9 +182,47 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
     setError('')
     setPassword('')
     setConfirmPassword('')
+    setBetaSubmitted(false)
     setShowPassword(false)
     triggerAck()
     triggerMorph()
+  }
+
+  const copyContactEmail = async () => {
+    let ok = false
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(BETA_CONTACT_EMAIL)
+        ok = true
+      }
+    } catch {
+      ok = false
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = BETA_CONTACT_EMAIL
+        ta.setAttribute('readonly', '')
+        ta.style.position = 'fixed'
+        ta.style.left = '-9999px'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        ok = document.execCommand('copy')
+        document.body.removeChild(ta)
+      } catch {
+        ok = false
+      }
+    }
+    if (ok) {
+      setCopiedEmail(true)
+      triggerAck()
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedEmail(false)
+        copyTimerRef.current = null
+      }, 2000)
+    }
   }
 
   const goToStep = (target: AuthStep) => {
@@ -243,7 +292,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
   const handleUsernameSubmit = () => {
     const clean = username.trim()
     if (!clean) {
-      setError('请输入账号')
+      setError('请先输入账号')
       triggerShake()
       return
     }
@@ -261,7 +310,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
   const submitLogin = async () => {
     const clean = username.trim()
     if (!password) {
-      setError('请输入密码')
+      setError('请先输入密码')
       triggerShake()
       return
     }
@@ -275,7 +324,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
       })
       const data = (await res.json().catch(() => ({}))) as AuthResponsePayload
       if (!res.ok) {
-        setError('账号或密码有误，请重试')
+        setError(data.message || data.error || '账号或密码有误，请重试')
         setLoading(false)
         triggerShake()
         return
@@ -294,7 +343,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
       return
     }
     if (!password) {
-      setError('请输入密码')
+      setError('请先输入密码')
       triggerShake()
       return
     }
@@ -312,7 +361,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
   const submitRegister = async () => {
     const clean = username.trim()
     if (!confirmPassword) {
-      setError('请再次输入密码')
+      setError('请先再次输入密码')
       triggerShake()
       return
     }
@@ -347,20 +396,58 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
     }
   }
 
+  const submitBetaRequest = async () => {
+    const clean = contact.trim()
+    if (clean.length < 3) {
+      setError('请先填写有效的联系方式（邮箱、微信号或手机号）')
+      triggerShake()
+      return
+    }
+    setError('')
+    setLoading(true)
+    try {
+      const res = await fetch('/api/beta-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contact: clean }),
+      })
+      const data = (await res.json().catch(() => ({}))) as AuthResponsePayload
+      if (!res.ok) {
+        setError(data.message || data.error || '发送失败，请稍后重试')
+        setLoading(false)
+        triggerShake()
+        return
+      }
+      setLoading(false)
+      setBetaSubmitted(true)
+      setContact('')
+      triggerAck()
+      triggerMorph()
+    } catch {
+      setError('网络连接异常，请重试')
+      setLoading(false)
+      triggerShake()
+    }
+  }
+
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (loading || unlocked) return
+    if (mode === 'register') {
+      if (!betaSubmitted) void submitBetaRequest()
+      return
+    }
     if (step === 'username') handleUsernameSubmit()
     else if (step === 'password') handlePasswordAdvance()
     else void submitRegister()
   }
 
-  // 抬升后的四段式清晰度递进（登录 16 -> 11 -> 6.5 -> 3 -> 0；注册 6 档平滑递增）
+  // 抬升后的清晰度递进（登录仅两步，每步对焦幅值更大：20 -> 12 -> 5 -> 1.2 -> 0）
   const trimmedUser = username.trim()
-  let blurPx = 16
-  let scale = 1.06
-  let bright = 0.56
-  let scrim = 0.76
+  let blurPx = 20
+  let scale = 1.075
+  let bright = 0.52
+  let scrim = 0.78
 
   if (unlocked) {
     blurPx = 0
@@ -369,56 +456,54 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
     scrim = 0.02
   } else if (mode === 'login') {
     if (step === 'username' && !trimmedUser) {
-      blurPx = 16; scale = 1.06; bright = 0.56; scrim = 0.76
+      blurPx = 20; scale = 1.075; bright = 0.52; scrim = 0.78
     } else if (step === 'username') {
-      blurPx = 11; scale = 1.045; bright = 0.66; scrim = 0.62
+      blurPx = 12; scale = 1.048; bright = 0.66; scrim = 0.60
     } else if (step === 'password' && !password) {
-      blurPx = 6.5; scale = 1.028; bright = 0.76; scrim = 0.46
+      blurPx = 5; scale = 1.022; bright = 0.80; scrim = 0.40
     } else {
-      blurPx = 3; scale = 1.012; bright = 0.86; scrim = 0.30
+      blurPx = 1.2; scale = 1.006; bright = 0.92; scrim = 0.22
     }
   } else {
-    if (step === 'username' && !trimmedUser) {
-      blurPx = 16; scale = 1.06; bright = 0.56; scrim = 0.76
-    } else if (step === 'username') {
-      blurPx = 12.5; scale = 1.05; bright = 0.63; scrim = 0.66
-    } else if (step === 'password' && !password) {
-      blurPx = 9; scale = 1.038; bright = 0.71; scrim = 0.56
-    } else if (step === 'password') {
-      blurPx = 6; scale = 1.026; bright = 0.78; scrim = 0.44
-    } else if (!confirmPassword) {
-      blurPx = 3.5; scale = 1.015; bright = 0.85; scrim = 0.32
+    if (betaSubmitted) {
+      blurPx = 6.5; scale = 1.028; bright = 0.78; scrim = 0.44
+    } else if (contact.trim().length > 0) {
+      blurPx = 11; scale = 1.045; bright = 0.66; scrim = 0.62
     } else {
-      blurPx = 1.5; scale = 1.006; bright = 0.92; scrim = 0.20
+      blurPx = 15; scale = 1.058; bright = 0.58; scrim = 0.74
     }
   }
 
   // 克制自然的电影字幕
   let subtitle = ''
+  const isBetaNotice = mode === 'register' && !error && !loading
   if (error) {
     subtitle = error
   } else if (loading) {
-    subtitle = mode === 'login' ? '正在验证…' : '正在创建账号…'
+    subtitle = mode === 'login' ? '正在验证…' : '正在发送…'
   } else if (mode === 'login') {
     if (step === 'username') {
       subtitle = '请输入账号'
     } else {
       subtitle = showPassword ? '已显示密码' : '请输入密码'
     }
+  } else if (betaSubmitted) {
+    subtitle = `已收到，我们会尽快联系你开通内测账号，问题可联系${BETA_CONTACT_EMAIL}`
   } else {
-    if (step === 'username') {
-      subtitle = '请设置你的账号'
-    } else if (step === 'password') {
-      subtitle = showPassword ? '已显示密码' : '请设置登录密码'
-    } else {
-      subtitle = showPassword ? '请核对密码' : '请再次输入密码'
-    }
+    subtitle = `感谢体验，请提供联系方式获取内测账号，问题可联系${BETA_CONTACT_EMAIL}`
   }
 
-  const steps: AuthStep[] = mode === 'login' ? ['username', 'password'] : ['username', 'password', 'confirm']
+  const steps: AuthStep[] = mode === 'login' ? ['username', 'password'] : ['username']
   const stepIndex = steps.indexOf(step)
-  const isShy = (step === 'password' || step === 'confirm') && !showPassword && !unlocked
-  const currentValue = step === 'username' ? trimmedUser : step === 'password' ? password : confirmPassword
+  const isShy = mode === 'login' && (step === 'password' || step === 'confirm') && !showPassword && !unlocked
+  const currentValue =
+    mode === 'register'
+      ? contact.trim()
+      : step === 'username'
+        ? trimmedUser
+        : step === 'password'
+          ? password
+          : confirmPassword
   const isReady = currentValue.length > 0
 
   const dynamicStyle = {
@@ -433,7 +518,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
   return (
     <div style={dynamicStyle} className={`fd-root ${unlocked ? 'is-unlocked' : ''}`}>
       {/* 等距纯黑外框包裹的圆角电影作品画板 */}
-      <main className="fd-canvas">
+      <div className="fd-canvas">
         <img
           src="/home-showcase/p1-crimson-final.jpg"
           alt=""
@@ -456,13 +541,13 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
             noValidate
           >
             <h1 className="fd-sr-only">
-              {mode === 'register' ? '注册 flow' : '登录 flow'}
+              {mode === 'register' ? '申请 flow 内测账号' : '登录 flow'}
             </h1>
 
             {/* 偏右上：唯一输入胶囊 + 无框微字回显与步骤光点 */}
             <div className="fd-user-zone">
               <div className="fd-meta-row">
-                {step !== 'username' ? (
+                {mode === 'login' && step !== 'username' ? (
                   <button
                     type="button"
                     className="fd-back-echo"
@@ -476,31 +561,51 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
                   <span className="fd-meta-spacer" />
                 )}
 
-                <div className="fd-dots" role="tablist" aria-label="步骤">
-                  {steps.map((s, idx) => {
-                    const isDone = idx < stepIndex
-                    const isActive = idx === stepIndex
-                    return isDone ? (
-                      <button
-                        key={s}
-                        type="button"
-                        className="fd-dot is-done"
-                        aria-label={`返回第 ${idx + 1} 步`}
-                        onClick={() => goToStep(s)}
-                      />
-                    ) : (
-                      <span
-                        key={s}
-                        className={`fd-dot ${isActive ? 'is-active' : ''}`}
-                        aria-hidden="true"
-                      />
-                    )
-                  })}
-                </div>
+                {mode === 'login' && (
+                  <div className="fd-dots" role="tablist" aria-label="步骤">
+                    {steps.map((s, idx) => {
+                      const isDone = idx < stepIndex
+                      const isActive = idx === stepIndex
+                      return isDone ? (
+                        <button
+                          key={s}
+                          type="button"
+                          className="fd-dot is-done"
+                          aria-label={`返回第 ${idx + 1} 步`}
+                          onClick={() => goToStep(s)}
+                        />
+                      ) : (
+                        <span
+                          key={s}
+                          className={`fd-dot ${isActive ? 'is-active' : ''}`}
+                          aria-hidden="true"
+                        />
+                      )
+                    })}
+                  </div>
+                )}
               </div>
 
-              <div className={`fd-capsule ${morphing ? 'is-morph' : ''} ${shaking ? 'is-jitter' : ''}`}>
-                {step === 'username' && (
+              <div className={`fd-capsule ${morphing ? 'is-morph' : ''} ${shaking ? 'is-jitter' : ''} ${error ? 'is-error' : ''}`}>
+                {mode === 'register' ? (
+                  <input
+                    ref={contactInputRef}
+                    id="fd-beta-contact"
+                    name="contact"
+                    type="text"
+                    className="fd-input"
+                    value={contact}
+                    onChange={(e) => {
+                      setContact(e.target.value)
+                      if (error) setError('')
+                    }}
+                    placeholder={betaSubmitted ? '已发送，等待联系…' : '邮箱 / 微信号 / 手机号'}
+                    aria-label="联系方式"
+                    autoComplete="email"
+                    autoFocus
+                    disabled={loading || betaSubmitted}
+                  />
+                ) : step === 'username' ? (
                   <input
                     ref={userInputRef}
                     id="fd-username"
@@ -512,14 +617,12 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
                       setUsername(e.target.value)
                       if (error) setError('')
                     }}
-                    aria-label={mode === 'register' ? '新账号' : '账号'}
+                    aria-label="账号"
                     autoComplete="username"
                     autoFocus
                     disabled={unlocked}
                   />
-                )}
-
-                {step === 'password' && (
+                ) : step === 'password' ? (
                   <input
                     ref={passInputRef}
                     id="fd-password"
@@ -531,13 +634,11 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
                       setPassword(e.target.value)
                       if (error) setError('')
                     }}
-                    aria-label={mode === 'register' ? '设置密码' : '密码'}
-                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    aria-label="密码"
+                    autoComplete="current-password"
                     disabled={loading || unlocked}
                   />
-                )}
-
-                {step === 'confirm' && (
+                ) : (
                   <input
                     ref={confirmInputRef}
                     id="fd-confirm-password"
@@ -555,7 +656,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
                   />
                 )}
 
-                {(step === 'password' || step === 'confirm') && (
+                {mode === 'login' && (step === 'password' || step === 'confirm') && (
                   <button
                     type="button"
                     className="fd-eye-btn"
@@ -574,12 +675,22 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
 
                 <button
                   type="submit"
-                  className={`fd-send-btn ${isReady ? 'is-ready' : ''}`}
-                  aria-label={step === 'username' || (mode === 'register' && step === 'password') ? '下一步' : mode === 'login' ? '登录' : '完成注册'}
-                  disabled={loading || unlocked}
+                  className={`fd-send-btn ${isReady && !betaSubmitted ? 'is-ready' : ''} ${betaSubmitted ? 'is-done' : ''}`}
+                  aria-label={
+                    mode === 'register'
+                      ? betaSubmitted
+                        ? '已发送'
+                        : '发送联系方式'
+                      : step === 'username'
+                        ? '下一步'
+                        : '登录'
+                  }
+                  disabled={loading || unlocked || betaSubmitted}
                 >
                   {loading ? (
                     <Loader2 size={15} className="fd-spin" aria-hidden="true" />
+                  ) : betaSubmitted ? (
+                    <Check size={16} strokeWidth={2.4} aria-hidden="true" />
                   ) : (
                     <ArrowRight size={16} strokeWidth={2.3} aria-hidden="true" />
                   )}
@@ -642,7 +753,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
               </div>
 
               <div
-                className={`fd-subtitle-wrap ${error ? 'is-error' : ''}`}
+                className={`fd-subtitle-wrap ${error ? 'is-error' : ''} ${isBetaNotice ? 'is-wide' : ''}`}
                 role={error ? 'alert' : 'status'}
                 aria-live="polite"
               >
@@ -651,9 +762,26 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
                   <i />
                   <i />
                 </span>
-                <span key={subKey} className="fd-subtitle">
-                  {subtitle}
-                </span>
+                <div className="fd-subtitle-body">
+                  <span key={`${subKey}-${betaSubmitted ? 'ok' : 'ask'}`} className="fd-subtitle">
+                    {subtitle}
+                  </span>
+                  {isBetaNotice && (
+                    <button
+                      type="button"
+                      className={`fd-copy-btn ${copiedEmail ? 'is-copied' : ''}`}
+                      onClick={() => void copyContactEmail()}
+                      aria-label={`一键复制邮箱 ${BETA_CONTACT_EMAIL}`}
+                    >
+                      {copiedEmail ? (
+                        <Check size={12} strokeWidth={2.4} aria-hidden="true" />
+                      ) : (
+                        <Copy size={12} strokeWidth={2.1} aria-hidden="true" />
+                      )}
+                      <span>{copiedEmail ? '已复制邮箱' : '一键复制邮箱'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </form>
@@ -668,7 +796,7 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
             <span>{mode === 'login' ? '注册账号' : '返回登录'}</span>
           </button>
         </div>
-      </main>
+      </div>
     </div>
   )
 }

@@ -21,27 +21,27 @@ const PIPELINE_NODES = [
     title: '01 · ART DIRECTION SEED',
     subtitle: '暗黑黑曜石金属丝绸 + 85/15 标志性记忆点法则',
     accent: '#38BDF8',
-    x: 24,
-    y: 66,
-    width: 220
+    x: 16,
+    y: 56,
+    width: 188
   },
   {
     id: 'shader',
     title: '02 · OGL DOMAIN WARP',
     subtitle: '真 WebGL2 GLSL 实时流场 · 3.5% 胶片微粒防色带',
     accent: '#FB923C',
-    x: 294,
-    y: 158,
-    width: 230
+    x: 212,
+    y: 224,
+    width: 194
   },
   {
     id: 'gate',
     title: '03 · AUDIT & RENDER',
     subtitle: 'Anti-Slop 100/100 门禁通过 · 60fps 离屏休眠',
     accent: '#34D399',
-    x: 576,
-    y: 78,
-    width: 224
+    x: 412,
+    y: 74,
+    width: 188
   }
 ];
 
@@ -102,13 +102,37 @@ export default function CraftShowcasePage() {
   };
 
   const handleCopyEmail = async () => {
-    try {
-      await navigator.clipboard.writeText('hello@craftatelier.dev');
-    } catch {
-      // ignore
+    const email = 'hello@craftatelier.dev';
+    const fallbackCopy = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = email;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, 9999);
+        document.execCommand('copy');
+        ta.remove();
+      } catch {
+        // ignore
+      }
+    };
+    if (window.isSecureContext && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(email);
+      } catch {
+        fallbackCopy();
+      }
+    } else {
+      fallbackCopy();
     }
     if (haptic) playHardwareTick(1280);
-    flashMsg('已复制 hello@craftatelier.dev');
+    flashMsg(`已复制 ${email}`);
   };
 
   return (
@@ -238,7 +262,7 @@ export default function CraftShowcasePage() {
             </div>
 
             {wbTab === 'shader' ? (
-              <div className="cs-stage-canvas">
+              <div className="cs-stage-canvas" data-palette={palette}>
                 <SilkShaderCanvas palette={palette} speed={speed / 100} grain={grain / 1000} />
                 <div className="cs-art-blend" style={{ opacity: blendOpacity / 100 }} />
                 <div className="cs-shader-overlay">

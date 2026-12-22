@@ -22,7 +22,6 @@ import { api } from '../../api/client'
 import { Spinner } from '../../components/motion'
 import { feedback } from '../../components/ui/feedback'
 import { clampFixedMenuPos } from '../workspace/menuPosition'
-import StylePickerModal, { type StyleSelection } from './StylePickerModal'
 import './workshop.css'
 
 /* ============================ Types ============================ */
@@ -139,7 +138,7 @@ export default function WorkshopPage() {
   // 内联状态切换
   const [statusFilter, setStatusFilter] = useState<'ALL' | ProjectStatus>('ALL')
 
-  // 项目列表查询
+  // 画布列表查询
   const { data: rawData, isLoading } = useQuery({
     queryKey: ['workshop-projects', search],
     queryFn: () =>
@@ -158,25 +157,6 @@ export default function WorkshopPage() {
     if (statusFilter === 'ALL') return allProjects
     return allProjects.filter((p) => (p.status || 'ACTIVE') === statusFilter)
   }, [allProjects, statusFilter])
-
-  // 新建项目弹窗
-  const [form, setForm] = useState<{
-    name: string
-    aspectRatio: AspectRatio
-    showType: ShowType
-  }>({ name: '', aspectRatio: 'RATIO_16_9', showType: 'ANIMATION' })
-  const [formError, setFormError] = useState('')
-  const [styleOpen, setStyleOpen] = useState(false)
-  const [styleValue, setStyleValue] = useState<StyleSelection>({
-    styleKey: null,
-    styleSkillId: null,
-    lightingSkillId: null,
-    textureSkillId: null,
-    aspectRatio: 'RATIO_16_9',
-    episodeCount: 12,
-    episodeDuration: null,
-    story: '人物成长',
-  })
 
   // 顶栏更多菜单（收纳批量选择 + 回收站）
   const [utilMenuPos, setUtilMenuPos] = useState<UtilityMenuPos | null>(null)
@@ -224,27 +204,6 @@ export default function WorkshopPage() {
     [navigate],
   )
 
-  const resetModal = () => {
-    setStyleOpen(false)
-    setForm({ name: '', aspectRatio: 'RATIO_16_9', showType: 'ANIMATION' })
-    setFormError('')
-  }
-
-  const openCreate = () => {
-    resetModal()
-    setStyleValue({
-      styleKey: null,
-      styleSkillId: null,
-      lightingSkillId: null,
-      textureSkillId: null,
-      aspectRatio: 'RATIO_16_9',
-      episodeCount: 12,
-      episodeDuration: null,
-      story: '人物成长',
-    })
-    setStyleOpen(true)
-  }
-
   const createMutation = useMutation({
     mutationFn: (payload: {
       name: string
@@ -264,13 +223,28 @@ export default function WorkshopPage() {
       }),
     onSuccess: (project) => {
       queryClient.invalidateQueries({ queryKey: ['workshop-projects'] })
-      resetModal()
       enterProject(String(project.id))
     },
     onError: (err: unknown) => {
-      setFormError(err instanceof Error ? err.message : '创建失败，请重试')
+      feedback.error(err instanceof Error ? err.message : '创建画布失败，请重试')
     },
   })
+
+  const openCreate = () => {
+    if (createMutation.isPending) return
+    createMutation.mutate({
+      name: '未命名画布',
+      aspectRatio: 'RATIO_16_9',
+      showType: 'LIVE_ACTION',
+      styleKey: null,
+      styleSkillId: null,
+      lightingSkillId: null,
+      textureSkillId: null,
+      episodeCount: 12,
+      episodeDuration: null,
+      story: '人物成长',
+    })
+  }
 
   const batchDeleteMutation = useMutation({
     mutationFn: async (ids: string[]) => {
@@ -335,7 +309,7 @@ export default function WorkshopPage() {
   const handleDeleteOne = async (p: Project) => {
     const ok = await feedback.confirm({
       title: '移入回收站',
-      message: `确认将项目「${p.name}」移入回收站？内容会完整保留，可在回收站中随时恢复。`,
+      message: `确认将画布「${p.name}」移入回收站？内容会完整保留，可在回收站中随时恢复。`,
       danger: true,
       confirmText: '移入回收站',
     })
@@ -346,26 +320,6 @@ export default function WorkshopPage() {
   const handleToggleStatus = (p: Project) => {
     const next: ProjectStatus = p.status === 'COMPLETED' ? 'ACTIVE' : 'COMPLETED'
     statusMutation.mutate({ id: p.id, status: next })
-  }
-
-  const handleCreateWithStyle = (style: StyleSelection) => {
-    setFormError('')
-    if (!form.name.trim()) {
-      setFormError('请输入项目名称')
-      return
-    }
-    createMutation.mutate({
-      name: form.name.trim(),
-      aspectRatio: style.aspectRatio,
-      showType: form.showType,
-      styleKey: style.styleKey,
-      styleSkillId: style.styleSkillId,
-      lightingSkillId: style.lightingSkillId,
-      textureSkillId: style.textureSkillId,
-      episodeCount: style.episodeCount,
-      episodeDuration: style.episodeDuration,
-      story: style.story,
-    })
   }
 
   const toggleSelect = (id: string) => {
@@ -442,7 +396,7 @@ export default function WorkshopPage() {
         !!target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
 
-      if (e.key === '/' && !inEditable && !styleOpen && !renameTarget && !trashOpen) {
+      if (e.key === '/' && !inEditable && !renameTarget && !trashOpen) {
         e.preventDefault()
         setSearchOpen(true)
         window.setTimeout(() => searchInputRef.current?.focus(), 40)
@@ -466,7 +420,7 @@ export default function WorkshopPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [cardMenu, utilMenuPos, renameTarget, trashOpen, batchMode, searchOpen, searchInput, styleOpen])
+  }, [cardMenu, utilMenuPos, renameTarget, trashOpen, batchMode, searchOpen, searchInput])
 
   // 与首页一致的平滑连续呼吸滚屏动效 + 顶栏滚动态检测
   const projectKeySig = useMemo(() => projects.map((p) => p.id).join(','), [projects])
@@ -625,7 +579,7 @@ export default function WorkshopPage() {
           <div className="wp-header-inner">
             <div className="wp-head-left">
               <div className="wp-title-group">
-                <h1 className="wp-title">项目</h1>
+                <h1 className="wp-title">画布集</h1>
                 <span className="wp-count wp-tabular">
                   {isLoading ? '…' : String(projects.length)}
                 </span>
@@ -633,7 +587,7 @@ export default function WorkshopPage() {
 
               <span className="wp-vsep" aria-hidden="true" />
 
-              <div className="wp-tabs" role="tablist" aria-label="项目状态筛选">
+              <div className="wp-tabs" role="tablist" aria-label="画布状态筛选">
                 {STATUS_TABS.map((tab) => {
                   const active = statusFilter === tab.value
                   return (
@@ -675,8 +629,8 @@ export default function WorkshopPage() {
                     <button
                       type="button"
                       className="wp-search-trigger"
-                      aria-label="搜索项目"
-                      title="搜索项目 (/)"
+                      aria-label="搜索画布"
+                      title="搜索画布 (/)"
                       onClick={() => {
                         setSearchOpen(true)
                         window.setTimeout(() => searchInputRef.current?.focus(), 40)
@@ -690,8 +644,8 @@ export default function WorkshopPage() {
                           ref={searchInputRef}
                           type="text"
                           className="wp-search-input"
-                          placeholder="搜索项目…"
-                          aria-label="搜索项目名称"
+                          placeholder="搜索画布…"
+                          aria-label="搜索画布名称"
                           value={searchInput}
                           onChange={(e) => setSearchInput(e.target.value)}
                           onBlur={() => {
@@ -735,15 +689,19 @@ export default function WorkshopPage() {
                     <MoreHorizontal size={15} strokeWidth={2} />
                   </button>
 
-                  {/* 唯一纯白高反差主操作 */}
+                  {/* 唯一纯白高反差主操作：直接新建画布并进入 */}
                   <button
                     type="button"
                     className="wp-primary-btn"
-                    data-tour="create-project"
+                    disabled={createMutation.isPending}
                     onClick={openCreate}
                   >
-                    <Plus size={14} strokeWidth={2.5} />
-                    <span>新建项目</span>
+                    {createMutation.isPending ? (
+                      <Spinner size="sm" />
+                    ) : (
+                      <Plus size={14} strokeWidth={2.5} />
+                    )}
+                    <span>{createMutation.isPending ? '创建中…' : '新建画布'}</span>
                   </button>
                 </>
               )}
@@ -765,6 +723,7 @@ export default function WorkshopPage() {
                 setStatusFilter('ALL')
               }}
               onCreate={openCreate}
+              creating={createMutation.isPending}
             />
           ) : (
             <div className="wp-grid">
@@ -836,7 +795,7 @@ export default function WorkshopPage() {
           document.body,
         )}
 
-      {/* 单项目右键 / 更多操作菜单 Portal */}
+      {/* 单画布右键 / 更多操作菜单 Portal */}
       {cardMenu &&
         createPortal(
           <div className="wp-portal-root">
@@ -864,7 +823,7 @@ export default function WorkshopPage() {
                 }}
               >
                 <ArrowUpRight size={14} strokeWidth={1.9} />
-                <span>打开项目</span>
+                <span>打开画布</span>
               </button>
               <button
                 type="button"
@@ -918,25 +877,6 @@ export default function WorkshopPage() {
           document.body,
         )}
 
-      {/* 创建项目弹窗（暗房纯黑白视觉） */}
-      <StylePickerModal
-        open={styleOpen}
-        mode="create"
-        name={form.name}
-        showType={form.showType}
-        createError={formError}
-        onNameChange={(v) => setForm((prev) => ({ ...prev, name: v }))}
-        onShowTypeChange={(v) => setForm((prev) => ({ ...prev, showType: v }))}
-        value={styleValue}
-        showRatio
-        submitting={createMutation.isPending}
-        onCancel={() => {
-          setStyleOpen(false)
-          setFormError('')
-        }}
-        onConfirm={handleCreateWithStyle}
-      />
-
       {/* 重命名弹窗（Portal 脱离主内容列裁切，始终居中覆盖整视口） */}
       {createPortal(
         <AnimatePresence>
@@ -953,7 +893,7 @@ export default function WorkshopPage() {
                 className="wp-modal"
                 role="dialog"
                 aria-modal="true"
-                aria-label="重命名项目"
+                aria-label="重命名画布"
                 onClick={(e) => e.stopPropagation()}
                 initial={{ scale: 0.96, y: 10, opacity: 0 }}
                 animate={{ scale: 1, y: 0, opacity: 1 }}
@@ -963,7 +903,7 @@ export default function WorkshopPage() {
                 <div className="wp-modal-head">
                   <span className="wp-modal-title">
                     <Pencil size={15} strokeWidth={2} />
-                    重命名项目
+                    重命名画布
                   </span>
                   <button
                     type="button"
@@ -983,7 +923,7 @@ export default function WorkshopPage() {
                     if (e.key === 'Enter') handleRenameSubmit()
                     if (e.key === 'Escape') setRenameTarget(null)
                   }}
-                  placeholder="输入新的项目名称"
+                  placeholder="输入新的画布名称"
                 />
                 <div className="wp-modal-actions">
                   <button
@@ -1048,7 +988,7 @@ export default function WorkshopPage() {
                   </button>
                 </div>
                 <p className="wp-modal-desc">
-                  已删除的项目会暂存于此，恢复后内容完整可用；彻底删除不可撤销。
+                  已删除的画布会暂存于此，恢复后内容完整可用；彻底删除不可撤销。
                 </p>
 
                 {trashProjects.length === 0 ? (
@@ -1272,7 +1212,7 @@ function ProjectCard({
             <button
               type="button"
               className={`wp-more-btn ${menuOpen ? 'is-open' : ''}`}
-              aria-label={`项目「${project.name}」操作`}
+              aria-label={`画布「${project.name}」操作`}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={(e) => {
@@ -1336,11 +1276,13 @@ function EmptyState({
   hasStatusFilter,
   onResetFilter,
   onCreate,
+  creating,
 }: {
   hasSearch: boolean
   hasStatusFilter: boolean
   onResetFilter: () => void
   onCreate: () => void
+  creating?: boolean
 }) {
   const isFiltered = hasSearch || hasStatusFilter
   return (
@@ -1353,27 +1295,27 @@ function EmptyState({
         <Film size={22} strokeWidth={1.6} />
       </div>
       <div className="wp-empty-title">
-        {isFiltered ? '没有匹配的项目' : '还没有项目'}
+        {isFiltered ? '没有匹配的画布' : '还没有画布'}
       </div>
       <div className="wp-empty-sub">
         {isFiltered
-          ? '尝试调整关键词或切换状态筛选，也可以直接新建一个项目。'
-          : '新建你的第一个创作项目，进入无界画布开始制作。'}
+          ? '尝试调整关键词或切换状态筛选，也可以直接新建一个画布。'
+          : '新建你的第一个创作画布，进入无界画布开始制作。'}
       </div>
       {isFiltered ? (
         <button type="button" className="wp-secondary-btn" onClick={onResetFilter}>
-          查看全部项目
+          查看全部画布
         </button>
       ) : (
         <button
           type="button"
           className="wp-primary-btn"
-          data-tour="create-project"
           style={{ height: 38, padding: '0 20px 0 16px' }}
+          disabled={creating}
           onClick={onCreate}
         >
-          <Plus size={15} strokeWidth={2.5} />
-          <span>新建项目</span>
+          {creating ? <Spinner size="sm" /> : <Plus size={15} strokeWidth={2.5} />}
+          <span>{creating ? '创建中…' : '新建画布'}</span>
         </button>
       )}
     </div>
@@ -1382,7 +1324,7 @@ function EmptyState({
 
 function SkeletonGrid() {
   return (
-    <div className="wp-grid" aria-label="加载项目中">
+    <div className="wp-grid" aria-label="加载画布中">
       {[0, 1, 2, 3, 4, 5].map((i) => (
         <div key={i} className="wp-card">
           <div className="wp-skel-frame" />

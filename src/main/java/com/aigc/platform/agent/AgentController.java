@@ -32,6 +32,7 @@ import java.util.UUID;
 public class AgentController {
 
     private final AgentOrchestrator orchestrator;
+    private final AgentSessionRepository sessionRepository;
     private final AgentSseHub sseHub;
     private final ProjectAccessGuard accessGuard;
     private final SkillLibraryRepository skillLibraryRepository;
@@ -96,6 +97,9 @@ public class AgentController {
     @GetMapping(value = "/sessions/{sessionId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamSession(@PathVariable Long projectId, @PathVariable Long sessionId) {
         accessGuard.checkProject(projectId);
+        if (sessionRepository.findByIdAndProjectId(sessionId, projectId).isEmpty()) {
+            throw new com.aigc.platform.shared.common.BusinessException("FORBIDDEN", "会话不存在或无权访问");
+        }
         return sseHub.subscribe(sessionId);
     }
 

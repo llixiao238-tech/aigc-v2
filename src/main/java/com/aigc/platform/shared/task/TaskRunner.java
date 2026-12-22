@@ -2,6 +2,7 @@ package com.aigc.platform.shared.task;
 
 import com.aigc.platform.shared.common.SqliteBusyRetry;
 import com.aigc.platform.shared.context.UserContext;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -14,10 +15,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -49,7 +54,18 @@ public class TaskRunner {
     /** 同时在执行的 handler 数量上限（配置项 app.task.max-concurrent-jobs） */
     private final int maxConcurrentJobs;
 
+    /** 蓝绿热切换启动新槽位时关闭启动中断任务回收，避免误杀旧槽位仍在执行的任务 */
+    private final boolean recoverOnStartup;
+
+    /** 是否继续领取新任务（优雅停机时置 false） */
+    private final AtomicBoolean accepting = new AtomicBoolean(true);
+
     private final ExecutorService jobExecutor;
+    private final ScheduledExecutorService timeoutWatchdog = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "job-timeout-watchdog");
+        t.setDaemon(true);
+        return t;
+    });
 
     /** 当前已提交但尚未结束的任务数 */
     private final AtomicInteger inFlight = new AtomicInteger(0);
@@ -60,12 +76,14 @@ public class TaskRunner {
                       JobHandlerRegistry handlerRegistry,
                       TransactionTemplate transactionTemplate,
                       SqliteBusyRetry sqliteBusyRetry,
-                      @Value("${app.task.max-concurrent-jobs:8}") int maxConcurrentJobs) {
+                      @Value("${app.task.max-concurrent-jobs:8}") int maxConcurrentJobs,
+                      @Value("${app.task.recover-on-startup:true}") boolean recoverOnStartup) {
         this.jobRepository = jobRepository;
         this.handlerRegistry = handlerRegistry;
         this.transactionTemplate = transactionTemplate;
         this.sqliteBusyRetry = sqliteBusyRetry;
         this.maxConcurrentJobs = Math.max(1, maxConcurrentJobs);
+        this.recoverOnStartup = recoverOnStartup;
 
         AtomicInteger seq = new AtomicInteger(0);
         this.jobExecutor = new ThreadPoolExecutor(
@@ -102,6 +120,10 @@ public class TaskRunner {
 
     @EventListener(ApplicationReadyEvent.class)
     public void recoverInterruptedJobs() {
+        if (!recoverOnStartup) {
+            log.info("Skipping startup interrupted-job recovery (app.task.recover-on-startup=false)");
+            return;
+        }
         sqliteBusyRetry.executeVoid("task.recover", () -> transactionTemplate.executeWithoutResult(status -> {
             int count = jobRepository.markInterruptedJobsAsFailed();
             if (count > 0) {
@@ -110,11 +132,34 @@ public class TaskRunner {
         }));
     }
 
+    @PreDestroy
+    public void shutdownExecutor() {
+        accepting.set(false);
+        log.info("TaskRunner graceful shutdown initiated (inFlight={})", inFlight.get());
+        timeoutWatchdog.shutdownNow();
+        jobExecutor.shutdown();
+        try {
+            if (!jobExecutor.awaitTermination(90, TimeUnit.SECONDS)) {
+                log.warn("TaskRunner timed out waiting for {} in-flight jobs after 90s; forcing shutdown", inFlight.get());
+                jobExecutor.shutdownNow();
+            } else {
+                log.info("TaskRunner graceful shutdown completed cleanly");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("TaskRunner shutdown interrupted (inFlight={})", inFlight.get());
+            jobExecutor.shutdownNow();
+        }
+    }
+
     /**
      * 定时扫描并执行 PENDING 任务（每 2 秒一轮）
      */
     @Scheduled(fixedDelay = 2000)
     public void pollAndExecute() {
+        if (!accepting.get()) {
+            return;
+        }
         int free = maxConcurrentJobs - inFlight.get();
         if (free <= 0) {
             return;
@@ -245,9 +290,22 @@ public class TaskRunner {
                 return;
             }
             JobHandler handler = handlerOpt.get();
+            long timeoutMs = effectiveTimeoutMs(job.getType(), handler.getTimeoutMs());
+            Thread workerThread = Thread.currentThread();
+            AtomicBoolean timedOut = new AtomicBoolean(false);
+            ScheduledFuture<?> watchdog = timeoutWatchdog.schedule(() -> {
+                timedOut.set(true);
+                log.warn("Job {} (type={}) exceeded timeout {}ms, interrupting worker thread", jobId, job.getType(), timeoutMs);
+                workerThread.interrupt();
+            }, timeoutMs, TimeUnit.MILLISECONDS);
 
             try {
                 String result = handler.execute(job);
+
+                if (timedOut.get()) {
+                    handleJobFailure(jobId, "任务执行超时（超过 " + (timeoutMs / 1000) + " 秒）");
+                    return;
+                }
 
                 if (isCancelRequested(jobId)) {
                     apply("task.cancel", () -> jobRepository.transition(
@@ -266,6 +324,10 @@ public class TaskRunner {
                 }
 
             } catch (Exception e) {
+                if (timedOut.get()) {
+                    handleJobFailure(jobId, "任务执行超时（超过 " + (timeoutMs / 1000) + " 秒）");
+                    return;
+                }
                 if (isCancelRequested(jobId)) {
                     apply("task.cancel", () -> jobRepository.transition(
                             jobId, JobStatus.RUNNING, JobStatus.CANCELLED, null, LocalDateTime.now()));
@@ -273,10 +335,22 @@ public class TaskRunner {
                     return;
                 }
                 handleJobFailure(jobId, e.getMessage());
+            } finally {
+                watchdog.cancel(false);
+                // 清除潜在中断标志，避免污染线程池复用的 worker 线程
+                Thread.interrupted();
             }
         } finally {
             UserContext.clear();
         }
+    }
+
+    private static long effectiveTimeoutMs(JobType type, long declaredMs) {
+        long minMs = switch (type) {
+            case GENERATE_VIDEO, WORKSPACE_GENERATE_VIDEO, COMPOSE_EPISODE, GENERATE_3D_MODEL -> 900_000L;
+            default -> 240_000L;
+        };
+        return Math.max(minMs, declaredMs);
     }
 
     /**

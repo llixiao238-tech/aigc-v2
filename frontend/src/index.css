@@ -109,6 +109,19 @@ body {
   zoom: 1.2;
 }
 
+@media (max-width: 767px) {
+  body {
+    zoom: 1;
+  }
+}
+
+/* Flow 新版纯黑白光学暗房画布：消除 body zoom:1.2 带来的坐标与浮层偏移，回归 1:1 物理像素 */
+html[data-flow-canvas='1'] body {
+  zoom: 1;
+  background: #060606;
+  overflow: hidden;
+}
+
 /* Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

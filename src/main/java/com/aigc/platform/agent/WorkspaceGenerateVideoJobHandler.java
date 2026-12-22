@@ -24,6 +24,7 @@ import java.util.*;
 public class WorkspaceGenerateVideoJobHandler implements JobHandler {
 
     private final AdapterRegistry adapterRegistry;
+    private final ApiKeyResolver apiKeyResolver;
     private final WorkspaceNodeService workspaceNodeService;
     private final WorkspaceWorkflowService workspaceWorkflowService;
     private final ApplicationEventPublisher eventPublisher;
@@ -32,6 +33,11 @@ public class WorkspaceGenerateVideoJobHandler implements JobHandler {
     @Override
     public JobType getJobType() {
         return JobType.WORKSPACE_GENERATE_VIDEO;
+    }
+
+    @Override
+    public long getTimeoutMs() {
+        return 900_000L;
     }
 
     @Override
@@ -89,7 +95,7 @@ public class WorkspaceGenerateVideoJobHandler implements JobHandler {
             params.put("duration", durationSec);
             params.put("referenceLabels", referenceLabels);
 
-            ModelAdapter adapter = adapterRegistry.getAdapterForModel(Modality.VIDEO, model);
+            ModelAdapter adapter = resolveVideoAdapter(model);
             ModelRequest req = ModelRequest.builder()
                     .modality(Modality.VIDEO)
                     .prompt(prompt)
@@ -110,7 +116,7 @@ public class WorkspaceGenerateVideoJobHandler implements JobHandler {
                         job.getId(), projectId, nodeId, agentRunId, sessionId, takeId, "VIDEO", true, fileRef, null));
             }
             if (wfNodeId != null && !wfNodeId.isBlank()) {
-                workspaceWorkflowService.onCanvasJobFinished(projectId, wfNodeId, true, fileRef, cost, null);
+                workspaceWorkflowService.onCanvasJobFinished(projectId, wfNodeId, job.getId(), true, fileRef, cost, null);
             }
 
             Map<String, Object> result = new LinkedHashMap<>();
@@ -130,16 +136,41 @@ public class WorkspaceGenerateVideoJobHandler implements JobHandler {
                         job.getId(), projectId, nodeId, agentRunId, sessionId, takeId, "VIDEO", false, null, e.getMessage()));
             }
             if (wfNodeId != null && !wfNodeId.isBlank()) {
-                workspaceWorkflowService.onCanvasJobFinished(projectId, wfNodeId, false, null, 0, e.getMessage());
+                workspaceWorkflowService.onCanvasJobFinished(projectId, wfNodeId, job.getId(), false, null, 0, e.getMessage());
             }
             throw new RuntimeException(e.getMessage(), e);
         }
+    }
+
+    private ModelAdapter resolveVideoAdapter(String model) {
+        if (model != null && !model.isBlank()) {
+            var custom = apiKeyResolver.findUserCustomModel(model);
+            if (custom.isPresent()) {
+                String providerKey = switch (custom.get().getProtocol() == null ? "" : custom.get().getProtocol()) {
+                    case "ark-tasks" -> "volcengine";
+                    case "tokenhub-tasks" -> "tokenhub-custom";
+                    case "openai-video-tasks" -> "openai-video-custom";
+                    case "compshare-minimax" -> "compshare-minimax";
+                    default -> null;
+                };
+                if (providerKey != null) {
+                    return adapterRegistry.getAdapter(Modality.VIDEO, providerKey)
+                            .orElseThrow(() -> new RuntimeException("自定义视频模型协议适配器未配置: " + custom.get().getProtocol()));
+                }
+            }
+        }
+        return adapterRegistry.getAdapterForModel(Modality.VIDEO, model);
     }
 
     private static String guessContentType(String fileRef) {
         String low = fileRef.toLowerCase(Locale.ROOT);
         if (low.endsWith(".png")) return "image/png";
         if (low.endsWith(".webp")) return "image/webp";
+        if (low.endsWith(".mp4")) return "video/mp4";
+        if (low.endsWith(".webm")) return "video/webm";
+        if (low.endsWith(".mov")) return "video/quicktime";
+        if (low.endsWith(".mp3")) return "audio/mpeg";
+        if (low.endsWith(".wav")) return "audio/wav";
         return "image/jpeg";
     }
 }

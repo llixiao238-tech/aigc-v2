@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface SpatialNodeItem {
   id: string;
@@ -38,6 +38,40 @@ export function SpatialNodeCanvas({
   const hostRef = useRef<HTMLDivElement>(null);
   const [nodes, setNodes] = useState<SpatialNodeItem[]>(initialNodes);
   const [dragId, setDragId] = useState<string | null>(null);
+
+  const fitNodesToWidth = useCallback(
+    (rawNodes: SpatialNodeItem[], containerWidth: number): SpatialNodeItem[] => {
+      if (containerWidth <= 0) return rawNodes;
+      const rightEdge = rawNodes.reduce((max, n) => Math.max(max, n.x + (n.width || 210)), 0);
+      const pad = 16;
+      const avail = Math.max(240, containerWidth - pad);
+      if (rightEdge <= avail) return rawNodes;
+      const scaleX = avail / rightEdge;
+      return rawNodes.map((n) => ({
+        ...n,
+        x: Math.max(12, Math.min(Math.max(12, containerWidth - (n.width || 210) - 12), Math.round(n.x * scaleX)))
+      }));
+    },
+    []
+  );
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const applyFit = () => {
+      const cw = host.clientWidth;
+      if (cw <= 0) return;
+      setNodes((prev) => {
+        const rightEdge = prev.reduce((max, n) => Math.max(max, n.x + (n.width || 210)), 0);
+        if (rightEdge <= cw - 12) return prev;
+        return fitNodesToWidth(initialNodes, cw);
+      });
+    };
+    applyFit();
+    const ro = new ResizeObserver(applyFit);
+    ro.observe(host);
+    return () => ro.disconnect();
+  }, [fitNodesToWidth, initialNodes]);
 
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
 
@@ -161,7 +195,10 @@ export function SpatialNodeCanvas({
       >
         <button
           type="button"
-          onClick={() => setNodes(initialNodes)}
+          onClick={() => {
+            const cw = hostRef.current?.clientWidth || 0;
+            setNodes(cw > 0 ? fitNodesToWidth(initialNodes, cw) : initialNodes);
+          }}
           style={{
             border: 0,
             background: 'var(--craft-bg-2)',

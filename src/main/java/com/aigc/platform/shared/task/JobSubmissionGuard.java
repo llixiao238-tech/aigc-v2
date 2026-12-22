@@ -56,6 +56,17 @@ public class JobSubmissionGuard {
         if (job.getType() == null || job.getTargetType() == null || targetId == null || targetId <= 0) {
             return;
         }
+        // 画布节点任务按 (type, projectId, wfNodeId) 细粒度去重：同项目不同节点允许真并行
+        if ("WF_NODE".equals(job.getTargetType()) && job.getWfNodeId() != null && !job.getWfNodeId().isBlank()) {
+            List<GenerationJob> nodeRunning = jobRepository.findActiveByTypeAndWfNode(
+                    job.getType(), job.getTargetType(), targetId, job.getWfNodeId());
+            if (!nodeRunning.isEmpty()) {
+                throw new BusinessException("JOB_ALREADY_RUNNING",
+                        "该画布节点已有同类任务在进行中（任务 #" + nodeRunning.get(0).getId()
+                                + "），请等待完成或先取消");
+            }
+            return;
+        }
         List<GenerationJob> running = jobRepository.findActiveByTypeAndTarget(
                 job.getType(), job.getTargetType(), targetId);
         if (!running.isEmpty()) {

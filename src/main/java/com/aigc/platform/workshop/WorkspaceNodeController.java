@@ -1,6 +1,7 @@
 package com.aigc.platform.workshop;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ContentDisposition;
@@ -9,6 +10,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -35,6 +37,7 @@ public class WorkspaceNodeController {
 
     private final WorkspaceNodeService workspaceNodeService;
     private final WorkspaceWorkflowService workspaceWorkflowService;
+    private final WorkflowSseHub workflowSseHub;
     private final ProjectAccessGuard guard;
 
     private Long currentUserId(HttpServletRequest req) {
@@ -91,6 +94,14 @@ public class WorkspaceNodeController {
         return workspaceNodeService.uploadMedia(projectId, parentId, targetNodeId, file);
     }
 
+    /** 画布临时媒体上传（本地灵感图物化/裁剪/摄像头录制动作视频，不写入正式素材树） */
+    @PostMapping("/upload-ephemeral")
+    public Map<String, Object> uploadEphemeral(@PathVariable Long projectId,
+                                               @RequestParam("file") MultipartFile file) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowService.uploadEphemeral(projectId, file);
+    }
+
     @PostMapping("/edits/{editId}/export-video")
     public ResponseEntity<byte[]> exportEditVideo(@PathVariable Long projectId, @PathVariable Long editId) {
         guard.checkProject(projectId);
@@ -134,7 +145,40 @@ public class WorkspaceNodeController {
     public Map<String, Object> saveWorkflowGraph(@PathVariable Long projectId,
                                                  @RequestBody SaveWorkflowGraphRequest req) {
         guard.checkProject(projectId);
-        return workspaceWorkflowService.saveGraph(projectId, req.getGraphJson());
+        return workspaceWorkflowService.saveGraph(projectId, req.getGraphJson(), req.getExpectedVersion(), req.getForce());
+    }
+
+    @GetMapping(value = "/workflow/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter streamWorkflowEvents(@PathVariable Long projectId, HttpServletResponse response) {
+        guard.checkProject(projectId);
+        response.setHeader("X-Accel-Buffering", "no");
+        response.setHeader("Cache-Control", "no-cache");
+        return workflowSseHub.subscribe(projectId);
+    }
+
+    @GetMapping("/workflow/versions")
+    public List<Map<String, Object>> listWorkflowVersions(@PathVariable Long projectId) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowService.listVersions(projectId);
+    }
+
+    @PostMapping("/workflow/versions")
+    public Map<String, Object> createWorkflowVersion(@PathVariable Long projectId,
+                                                     @RequestBody(required = false) CreateVersionRequest req) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowService.createSnapshot(
+                projectId,
+                req != null ? req.getLabel() : null,
+                req != null ? req.getTriggerType() : "MANUAL",
+                req != null ? req.getGraphJson() : null
+        );
+    }
+
+    @PostMapping("/workflow/versions/{versionId}/restore")
+    public Map<String, Object> restoreWorkflowVersion(@PathVariable Long projectId,
+                                                      @PathVariable Long versionId) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowService.restoreVersion(projectId, versionId);
     }
 
     @PostMapping("/workflow/run-node")
@@ -218,6 +262,17 @@ public class WorkspaceNodeController {
     @Data
     public static class SaveWorkflowGraphRequest {
         private String graphJson;
+        /** 可选：乐观锁期望版本号（新版 Flow 画布必传；旧版 /legacy 省略时兼容放行） */
+        private Long expectedVersion;
+        /** 可选：强制覆盖保存（忽略版本冲突） */
+        private Boolean force;
+    }
+
+    @Data
+    public static class CreateVersionRequest {
+        private String label;
+        private String triggerType;
+        private String graphJson;
     }
 
     @Data
@@ -231,6 +286,10 @@ public class WorkspaceNodeController {
         private String resolution;
         private Integer durationSec;
         private String mode;
+        /** 可选：前端已确定性解析的槽位提示，避免后端重复调 LLM 猜模式 */
+        private Boolean hasStartFrame;
+        private Boolean hasEndFrame;
+        private Boolean hasRefVideo;
         private List<String> referenceFileRefs;
         /** 与 referenceFileRefs 等长的 @图N 标记；无标记的参考传空串 */
         private List<String> referenceLabels;

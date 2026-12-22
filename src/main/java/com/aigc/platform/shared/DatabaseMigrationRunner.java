@@ -47,6 +47,7 @@ public class DatabaseMigrationRunner implements ApplicationRunner {
         migrateLessonToCourse();
         migrateUserModelConfigToCustom();
         stripSeedanceBrandPrefix();
+        ensureFlowCanvasColumns();
     }
 
     /** 展示名统一：去掉 Seedance 模型前的 Doubao 前缀（含历史自定义模型） */
@@ -534,6 +535,21 @@ public class DatabaseMigrationRunner implements ApplicationRunner {
             s.executeUpdate("UPDATE episode SET points_used = 0 WHERE points_used IS NULL");
         } catch (Exception e) {
             log.warn("Schema 迁移: 剧集来源/积分回填失败 - {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Flow 画布并发控制与多节点并行任务补列与索引（幂等）
+     */
+    private void ensureFlowCanvasColumns() {
+        ensureColumnExists("workspace_workflow_graph", "version", "INTEGER");
+        ensureColumnExists("generation_job", "wf_node_id", "VARCHAR(64)");
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("UPDATE workspace_workflow_graph SET version = 1 WHERE version IS NULL");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_gen_job_wf_node "
+                    + "ON generation_job (target_type, target_id, wf_node_id, status)");
+        } catch (Exception e) {
+            log.warn("Schema 迁移: Flow 画布版本/并行任务索引补齐失败 - {}", e.getMessage());
         }
     }
 

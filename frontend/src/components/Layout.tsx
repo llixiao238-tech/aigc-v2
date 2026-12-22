@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { useAuth } from '../stores/auth'
 import { applyTheme } from '../lib/theme'
+import { isAuthOverlayRoute, isCinemaRoute, shouldHideNav } from '../routeLoaders'
 import AppSidebar from './AppSidebar'
 
 export default function Layout({ children }: { children: React.ReactNode }) {
@@ -17,31 +18,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   }, [])
 
   // 项目详情工作台与分镜导演台保持全屏沉浸画布（仅已登录态隐藏主侧边栏）
-  const hideNav =
-    isAuthed &&
-    (/^\/workshop\/[^/]+/.test(location.pathname) ||
-      location.pathname.includes('/episode/') ||
-      location.pathname.includes('/episodes/') ||
-      location.pathname.includes('/workspace'))
+  const hideNav = shouldHideNav(location.pathname, isAuthed)
 
-  const isCinema =
-    !isAuthed ||
-    location.pathname === '/home' ||
-    location.pathname === '/' ||
-    location.pathname === '/workshop' ||
-    location.pathname === '/workshop/' ||
-    location.pathname === '/login' ||
-    location.pathname === '/register'
+  const isCinema = isCinemaRoute(location.pathname, isAuthed)
 
-  const isAuthOverlay =
-    !isAuthed &&
-    (location.pathname.startsWith('/workshop') ||
-      location.pathname.startsWith('/library') ||
-      location.pathname.startsWith('/skills') ||
-      location.pathname.startsWith('/settings') ||
-      location.pathname === '/account' ||
-      location.pathname === '/login' ||
-      location.pathname === '/register')
+  const isAuthOverlay = isAuthOverlayRoute(location.pathname, isAuthed)
 
   return (
     <div className="app-shell">
@@ -58,11 +39,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         {!hideNav && !isCinema && isAuthed && passwordResetRequired && !pwdBannerHidden && (
           <div
             role="status"
+            className="app-pwd-banner"
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: 10,
-              padding: '9px 24px',
               background: 'var(--warning-light)',
               borderBottom: '1px solid rgba(245,158,11,0.35)',
               color: 'var(--text-primary)',

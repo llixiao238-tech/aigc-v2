@@ -33,6 +33,10 @@ spring:
         hbm2ddl:
           jdbc_metadata_extraction_strategy: individually
 
+  # 优雅停机超时
+  lifecycle:
+    timeout-per-shutdown-phase: 45s
+
   # Servlet 配置
   servlet:
     multipart:
@@ -41,7 +45,8 @@ spring:
 
 # 服务器配置
 server:
-  port: 8080
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
   # 强制 HTTP 请求/响应使用 UTF-8 编码
   servlet:
     encoding:
@@ -55,9 +60,10 @@ app:
   # 超出部分保持 PENDING 排队，可随时用环境变量调整，不必改代码
   task:
     max-concurrent-jobs: ${AIGC_MAX_CONCURRENT_JOBS:8}
+    recover-on-startup: ${APP_TASK_RECOVER_ON_STARTUP:true}
   # API Key 加密密钥（用户自有模型 Key 落库 AES-GCM 加密用；生产环境务必更换）
   security:
-    api-key-aes-secret: aigc-platform-local-dev-secret-change-me
+    api-key-aes-secret: ${APP_SECURITY_API_KEY_AES_SECRET:aigc-platform-local-dev-secret-change-me}
   # 文件存储根目录
   storage:
     root-dir: data
@@ -84,11 +90,18 @@ app:
     dashscope-asr-ws-url: wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime
     default-fast-model: qwen4-35b-a3b
     escalate-model: qwen3.8-flash
-  # 默认用户配置（原型阶段）
+  # 默认用户配置（原型阶段；内测期间默认关闭自助注册）
   account:
     default-username: admin
     default-password: admin123
     initial-token-balance: 1000000
+    self-register-enabled: ${APP_ACCOUNT_SELF_REGISTER_ENABLED:false}
+  # 内测账号申请通知配置（均可在 config/secrets.properties 按需填写）
+  beta:
+    notify-email: ${BETA_NOTIFY_EMAIL:llixiao238@gmail.com}
+    notify-webhook-url: ${BETA_NOTIFY_WEBHOOK_URL:}
+    resend-api-key: ${BETA_NOTIFY_RESEND_API_KEY:}
+    resend-from: ${BETA_NOTIFY_RESEND_FROM:onboarding@resend.dev}
   # 模型适配配置
   model:
     # 文本模型 — DeepSeek V4.1 Flash via Tokengine AI 网关（OpenAI 兼容）
@@ -204,7 +217,7 @@ app:
 logging:
   level:
     com.aigc.platform: DEBUG
-    org.hibernate.SQL: DEBUG
+    org.hibernate.SQL: WARN
   file:
     name: logs/app.log
   pattern:

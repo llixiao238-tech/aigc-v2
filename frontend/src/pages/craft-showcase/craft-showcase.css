@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 @import '../../components/craft/craft-tokens.css';
 
 .cs-root {
@@ -105,7 +104,7 @@
 .cs-wb-shell {
   height: calc(100dvh - 50px);
   display: grid;
-  grid-template-columns: 232px 1fr 312px;
+  grid-template-columns: 204px minmax(0, 1fr) 272px;
   overflow: hidden;
   background: #08090C;
 }
@@ -202,7 +201,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   min-height: 38px;
   position: relative;
   z-index: 20;
@@ -211,7 +211,7 @@
 .cs-island-anchor {
   position: relative;
   height: 36px;
-  min-width: 210px;
+  min-width: 170px;
   display: flex;
   justify-content: center;
   align-items: flex-start;
@@ -310,6 +310,50 @@
   font-size: 19px;
   font-weight: 600;
   color: #F5F7FB;
+}
+
+/* Wabi 和纸亮色预设：高对比度深墨色排版覆盖 */
+.cs-stage-canvas[data-palette="wabi"] .cs-shader-overlay {
+  background: linear-gradient(
+    95deg,
+    rgba(244, 241, 234, 0.88) 0%,
+    rgba(244, 241, 234, 0.56) 58%,
+    rgba(244, 241, 234, 0.22) 100%
+  );
+}
+
+.cs-stage-canvas[data-palette="wabi"] .cs-art-blend {
+  opacity: 0.14 !important;
+  mix-blend-mode: multiply;
+}
+
+.cs-stage-canvas[data-palette="wabi"] .cs-shader-overlay > div:first-child > .cs-mono {
+  color: #B8371A !important;
+}
+
+.cs-stage-canvas[data-palette="wabi"] .cs-stage-h {
+  color: #191816;
+}
+
+.cs-stage-canvas[data-palette="wabi"] .cs-stage-h em {
+  color: #C43B27;
+}
+
+.cs-stage-canvas[data-palette="wabi"] .cs-stage-sub {
+  color: rgba(25, 24, 22, 0.8);
+}
+
+.cs-stage-canvas[data-palette="wabi"] .cs-kpi-cell {
+  background: rgba(250, 248, 244, 0.86);
+  border-color: rgba(25, 24, 22, 0.16);
+}
+
+.cs-stage-canvas[data-palette="wabi"] .cs-kpi-cell span {
+  color: rgba(25, 24, 22, 0.62);
+}
+
+.cs-stage-canvas[data-palette="wabi"] .cs-kpi-cell strong {
+  color: #191816;
 }
 
 /* 工作台右侧 Teenage Engineering 硬件调参台 */

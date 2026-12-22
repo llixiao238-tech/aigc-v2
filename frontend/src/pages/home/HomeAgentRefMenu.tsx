@@ -185,9 +185,14 @@ export default function HomeAgentRefMenu({
 
   if (!open) return null
 
-  // 大画幅居中二级界面尺寸（基于未缩放的固定视口，避免 body { zoom: 1.2 } 下溢出）
-  const panelW = Math.min(940, Math.max(360, vp.width - 56))
-  const panelH = Math.min(448, Math.max(340, vp.height - 76))
+  // 大画幅居中二级界面尺寸（基于未缩放的固定视口，避免 body { zoom: 1.2 } 下溢出；移动端全宽堆叠适配）
+  const isMobileVp = vp.width <= 767
+  const panelW = isMobileVp
+    ? Math.max(300, vp.width - 20)
+    : Math.min(940, Math.max(360, vp.width - 56))
+  const panelH = isMobileVp
+    ? Math.min(620, Math.max(400, vp.height - 48))
+    : Math.min(448, Math.max(340, vp.height - 76))
 
   const handleSelectGroup = (group: AgentRefGroupKey) => {
     onGroupChange(group)
@@ -238,9 +243,9 @@ export default function HomeAgentRefMenu({
         onClick={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        {/* ============ 左侧五类纵向导航栏（风格 / 镜头 / 运镜 / 光影 / 色彩） ============ */}
+        {/* ============ 左侧六类纵向导航栏（镜头 / 运镜 / 快门 / 布光 / 影调 / 介质） ============ */}
         <aside className="fh-arm-sidebar" aria-label="参考分类">
-          <div className="fh-arm-nav-list" role="tablist" aria-orientation="vertical">
+          <div className="fh-arm-nav-list" role="tablist" aria-orientation={isMobileVp ? 'horizontal' : 'vertical'}>
             {AGENT_REF_GROUPS.map((g) => {
               const Icon = GROUP_ICONS[g.key]
               const active = !detailPreset
@@ -412,7 +417,7 @@ export default function HomeAgentRefMenu({
                     {/* 2. 下方其余参考素材（纯图无下方文字、无右侧提示文字；可预览大图与直接引用素材） */}
                     <section ref={assetsSectionRef} className="fh-arm-ed-assets" aria-label="更多参考素材">
                       <div className="fh-arm-ed-assets-head">
-                        <span className="fh-arm-ed-assets-title">更多参考素材</span>
+                        <span className="fh-arm-ed-assets-title">更多参考素材（{extraDemos.length}）</span>
                       </div>
 
                       <div className="fh-arm-ed-grid">
@@ -458,7 +463,9 @@ export default function HomeAgentRefMenu({
                   ) : (
                     <div className="fh-arm-term-line">
                       <span className="fh-arm-term-name">{activeGroupMeta.label}</span>
-                      <span className="fh-arm-term-desc">{activeGroupMeta.subtitle}</span>
+                      <span className="fh-arm-term-desc">
+                        {activeGroupMeta.subtitle} · {visiblePresets.length} 项
+                      </span>
                     </div>
                   )}
                 </div>
@@ -472,7 +479,7 @@ export default function HomeAgentRefMenu({
                         type="text"
                         className="fh-arm-search-input"
                         value={searchQuery}
-                        placeholder="搜索镜头、运镜、快门…"
+                        placeholder={`搜索 ${AGENT_REF_PRESETS.length} 种技法与风格…`}
                         onChange={(e) => setSearchQuery(e.target.value)}
                       />
                       {searchQuery && (
@@ -523,26 +530,23 @@ export default function HomeAgentRefMenu({
                     {visiblePresets.map((preset) => {
                       const isSelected = selectedSet.has(preset.id)
                       const coverUrl = preset.demos[0].url
+                      const openDetail = () => {
+                        setDetailPresetId(preset.id)
+                        setSpotlightDemoId(null)
+                      }
                       return (
                         <div
                           key={preset.id}
-                          role="button"
-                          tabIndex={0}
                           className={`fh-arm-l2-card ${isSelected ? 'is-selected' : ''}`}
-                          onClick={() => {
-                            setDetailPresetId(preset.id)
-                            setSpotlightDemoId(null)
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault()
-                              setDetailPresetId(preset.id)
-                              setSpotlightDemoId(null)
-                            }
-                          }}
                         >
                           <div className="fh-arm-cover">
                             <img src={coverUrl} alt={preset.label} loading="lazy" draggable={false} />
+                            <button
+                              type="button"
+                              className="fh-arm-cover-hit"
+                              aria-label={`查看 ${preset.label} 详细内容`}
+                              onClick={openDetail}
+                            />
                             <span className="fh-arm-cover-veil" aria-hidden="true" />
 
                             {/* 已选中静态小圆标（非悬停时保持画面通透，悬停后由中央大按钮接管） */}
@@ -570,7 +574,7 @@ export default function HomeAgentRefMenu({
                               )}
                             </button>
 
-                            {/* 卡片右下角：极简打开图标（进一步查看详情与参考素材） */}
+                            {/* 卡片右下角：极简打开详情图标（进一步查看详情与参考素材） */}
                             <button
                               type="button"
                               className="fh-arm-open-btn"
@@ -578,8 +582,7 @@ export default function HomeAgentRefMenu({
                               aria-label={`查看 ${preset.label} 详细内容`}
                               onClick={(e) => {
                                 e.stopPropagation()
-                                setDetailPresetId(preset.id)
-                                setSpotlightDemoId(null)
+                                openDetail()
                               }}
                             >
                               <ArrowUpRight size={16} strokeWidth={2.2} />
@@ -587,7 +590,9 @@ export default function HomeAgentRefMenu({
                           </div>
 
                           {/* 卡片下方仅居中展示名称，不放多余描述 */}
-                          <div className="fh-arm-l2-label">{preset.label}</div>
+                          <button type="button" className="fh-arm-l2-label" onClick={openDetail}>
+                            {preset.label}
+                          </button>
                         </div>
                       )
                     })}

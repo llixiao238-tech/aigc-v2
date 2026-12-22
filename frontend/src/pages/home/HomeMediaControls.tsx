@@ -195,7 +195,7 @@ export function HomeModelPicker({
   }, [open, value, onClose])
 
   const { width: vw, height: vh } = open ? getFixedViewport() : { width: 1280, height: 800 }
-  const listW = 296
+  const listW = Math.min(296, vw - 24)
   const cardW = 412
   const gap = 10
   const canFitSpec = vw >= 740
@@ -358,7 +358,7 @@ export function HomeMediaSettingsButton({
   const durationSec = Math.min(durationMax, Math.max(durationMin, params.durationSec || 5))
 
   const { width: vw, height: vh } = open ? getFixedViewport() : { width: 1280, height: 800 }
-  const popW = 292
+  const popW = Math.min(292, vw - 24)
   const left = anchor ? Math.max(12, Math.min(anchor.left, vw - popW - 12)) : 20
   const bottomOffset = anchor ? Math.max(10, vh - anchor.top + 8) : 72
 

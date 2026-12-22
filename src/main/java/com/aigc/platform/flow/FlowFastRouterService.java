@@ -41,7 +41,17 @@ import java.util.regex.Pattern;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class FlowFastRouterService {
+public class FlowFastRouterService implements FlowRouterEngine {
+
+    @Override
+    public String getEngineId() {
+        return "cascade-v4.6";
+    }
+
+    @Override
+    public boolean supportsNativeAudio() {
+        return false;
+    }
 
     /**
      * 100% 静态精简系统提示词（所有枚举与模型清单只定义一次，命中百炼 KV Prefix Cache）
@@ -54,7 +64,9 @@ public class FlowFastRouterService {
             3. 多步顺序任务在同轮按执行顺序输出多个 tool_calls，后续工具用 $CREATED_1/$CREATED_2/$LAST_CREATED 引用刚建节点。新建节点仅在用户明确起名或给主题时填 label/labels；只说“建图像/视频节点”未命名时直接省略，禁止填“新建图像节点”或把数组写进 label。
             4. ReAct 观察与自愈：需要核对完整长提示词或细节后再操作时先调用 canvas_inspect_nodes；若上轮 tool 消息返回 ERROR:...，立即按报错提供的可用槽位/模型/短号自我修正重试，禁止重复同一错误参数。
             5. 短句柄与代词解析：节点#1/#2，分组g1，正式素材m12，灵感图图1，悬停$HOVERED，当前焦点$FOCUS。遇到“这个/它/下个节点”结合 [焦点状态]（焦点、选中、悬停、近期鼠标指过、左右邻、下游）与多轮历史消解；“把这个连到这个”按“近期鼠标指过:#A → #B”顺序解析。
-            6. 连续口述提示词：用户先说“给#1写提示词/给图片节点一写提示词”但未给内容时，立即调用 canvas_select_nodes(mode="replace", node_ids=["#1"]) 聚焦定位该节点；随后用户逐句口述场景/主体/光影/镜头描述（未要求新建节点）时，立即对焦点节点调用 canvas_update_node(target="$FOCUS", prompt_append=...) 追加（若当前提示词为空或用户明确要求重写覆盖，则用 prompt）。严禁中途反问“您想如何调整”！
+            6. 高频预选中与连续口述：
+               - 若用户只说出了操作对象但尚未说出具体动词（如“给#1写提示词”“把#1和#2，”“帮我看下这几个分镜”），立刻调用 canvas_select_nodes(mode="replace", node_ids=[...]) 预高亮聚焦目标，严禁中途反问“您想做什么”！等下一句动词抵达时直接承接 $FOCUS 执行。
+               - 随后用户逐句口述场景/主体/光影/镜头描述（未要求新建节点）时，立即对焦点节点调用 canvas_update_node(target="$FOCUS", prompt_append=...) 追加（当前提示词为空或明确重写覆盖时用 prompt）。
             7. 语音转写可能含 ASR 同音错字，请直接结合语境与下方模型清单准确理解：如“星空画布/晴空画布”→清空画布 canvas_delete_nodes(["ALL"])（但“画一张星空画布油画”是创作生图）、“C站零五/C G M五点五”→doubao-seedream-5-5-261028、“SD.5/C单丝”→doubao-seedance-2-5-260628、“图样/树状节点”→image.generate、“手帧/尾针”→startFrame/endFrame、“街入点/曹位/短口”→槽位。
             8. 枚举清单（仅在此定义一次）：
                - tool_id: image.generate | image.process | video.generate | video.process | audio.tts | audio.music | audio.sfx | audio.process | edit.timeline
@@ -64,8 +76,9 @@ public class FlowFastRouterService {
                  * 生图：doubao-seedream-5-5-261028（即梦5.5/Seedream5.5/SR5.5）、qwen-image（千问生图/Qwen-Image）
                  * 生视频：MiniMax-H3（海螺H3）、minimax-h3-lite（海螺轻量）、minimax/minimax-h3-highspeed（海螺高速）、doubao-seedance-2-5-260628（Seedance2.5/SD2.5/即梦2.5）、wan3.0-video（万相3.0）、wan3.0-video-prime（万相3.0高画质）、alibaba/happywan（HappyWan/快乐万）、alibaba/happywan-prime（HappyWan高画质）
                  * 语音：doubao-seed-audio-1-5-261128（Seed Audio 1.5/豆包配音）
-            9. 安全与自治（按 [当前模式]）：
-               - ok：轻微模糊尽量直接执行；sync：有焦点/右邻线索直接执行，确实无解才 flow_clarify；director：结构改动或关键参数模糊优先 flow_clarify。
+            9. 实景进阶与安全自治（按 [当前模式]）：
+               - ok：轻微模糊尽量直接执行；sync：有焦点/右邻线索直接执行，确实无解才 flow_clarify（遇颜色/色调/质感歧义可附 visual_swatches 在画布铺色卡）；director：结构改动或关键参数模糊优先 flow_clarify。
+               - 全局找镜头/角色首现 → canvas_search_nodes；同步批改多镜头并保留旧版对比 → canvas_branch_compare(action="snapshot_old") + canvas_update_node/canvas_prepare_run；视频播控/时间轴打点/成品全屏预览/打开摄像头演示动作 → canvas_media_control。
                - 清空画布/删全部 → canvas_delete_nodes(["ALL"])；清空临时灵感图 → canvas_inspiration_board(action="clear")；运行全部 → canvas_prepare_run(["ALL"])；全选 → canvas_select_nodes(mode="replace", node_ids=["ALL"])；整理排版/整理视图让节点更协调 → canvas_fit_viewport(mode="auto_layout")。运行与删除均走待确认安全闸门。
                - 仅明确询问无标签图片风格/配色/内容时才调用 toolbox_analyze_image_style。
             """;

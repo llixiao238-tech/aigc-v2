@@ -1,6 +1,6 @@
 import { useSearchParams } from 'react-router-dom'
 import {
-  Users, BookOpen, LayoutGrid, ClipboardCheck, UserCog, SlidersHorizontal,
+  Users, BookOpen, LayoutGrid, ClipboardCheck, UserCog, SlidersHorizontal, Inbox, Eye,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { DashboardTab } from './admin/DashboardTab'
@@ -9,20 +9,24 @@ import { LedgerTab } from './admin/LedgerTab'
 import { ApprovalTab } from './admin/ApprovalTab'
 import { UsersTab } from './admin/UsersTab'
 import { SystemConfigTab } from './admin/SystemConfigTab'
+import { BetaRequestsTab } from './admin/BetaRequestsTab'
+import { VisitorsTab } from './admin/VisitorsTab'
 
-export type TabKey = 'dashboard' | 'approval' | 'classes' | 'users' | 'ledger' | 'system'
+export type TabKey = 'dashboard' | 'approval' | 'classes' | 'users' | 'beta' | 'visitors' | 'ledger' | 'system'
 
 const TABS: { key: TabKey; label: string; icon: React.ReactNode }[] = [
   { key: 'dashboard', label: '总览', icon: <LayoutGrid size={14} /> },
   { key: 'approval', label: '审批管理', icon: <ClipboardCheck size={14} /> },
   { key: 'classes', label: '班级管理', icon: <Users size={14} /> },
   { key: 'users', label: '用户管理', icon: <UserCog size={14} /> },
+  { key: 'beta', label: '内测申请', icon: <Inbox size={14} /> },
+  { key: 'visitors', label: '访客记录', icon: <Eye size={14} /> },
   { key: 'ledger', label: '资金流水', icon: <BookOpen size={14} /> },
   { key: 'system', label: '系统配置', icon: <SlidersHorizontal size={14} /> },
 ]
 
 /** 仅平台控制台（管理员）可见的页签 */
-const CONSOLE_ONLY: TabKey[] = ['users', 'system']
+const CONSOLE_ONLY: TabKey[] = ['users', 'beta', 'visitors', 'system']
 
 export default function AdminPage({ plane }: { plane: 'teach' | 'console' }) {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -125,6 +129,8 @@ export default function AdminPage({ plane }: { plane: 'teach' | 'console' }) {
             {activeTab === 'approval' && <ApprovalTab />}
             {activeTab === 'classes' && <ClassesTab />}
             {activeTab === 'users' && plane === 'console' && <UsersTab />}
+            {activeTab === 'beta' && plane === 'console' && <BetaRequestsTab />}
+            {activeTab === 'visitors' && plane === 'console' && <VisitorsTab />}
             {activeTab === 'ledger' && <LedgerTab />}
             {activeTab === 'system' && plane === 'console' && <SystemConfigTab />}
           </motion.div>

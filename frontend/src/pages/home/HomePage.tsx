@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { X } from 'lucide-react'
 import { useAuth } from '../../stores/auth'
+import { resolveMediaUrl } from '../../lib/mediaUrl'
 import {
   alignMediaParamsForModel,
   findModelCatalogItem,
@@ -30,22 +31,27 @@ function appendPromptSnippet(current: string, snippet: string): string {
   const cleanSnippet = snippet.trim()
   if (!cleanSnippet) return current
   if (current.includes(cleanSnippet)) return current
-  const trimmed = current.trim()
+  const trimmed = current.trimEnd()
   if (!trimmed) return cleanSnippet
-  const needsSep = !/[，,。.；;！!？?\n]$/.test(trimmed)
-  return `${trimmed}${needsSep ? '，' : ''}${cleanSnippet}`
+  return `${trimmed}\n${cleanSnippet}`
 }
 
 function removePromptSnippet(current: string, snippet: string): string {
   const cleanSnippet = snippet.trim()
   if (!cleanSnippet || !current.includes(cleanSnippet)) return current
   return current
-    .split(cleanSnippet)
-    .join('')
-    .replace(/[，,、；;]\s*[，,、；;]+/g, '，')
-    .replace(/^[，,、；;\s]+/, '')
-    .replace(/[，,、；;\s]+$/, '')
-    .trim()
+    .split('\n')
+    .map((line) =>
+      line
+        .split(cleanSnippet)
+        .join('')
+        .replace(/[，,、；;]\s*[，,、；;]+/g, '，')
+        .replace(/^[，,、；;\s]+/, '')
+        .replace(/[，,、；;\s]+$/, '')
+        .trim(),
+    )
+    .filter(Boolean)
+    .join('\n')
 }
 
 const DEFAULT_MEDIA_PARAMS: HomeMediaParams = {
@@ -100,6 +106,65 @@ export default function HomePage() {
     }
   }, [])
 
+  // 首屏就绪后闲时低并发（2 路）静默预取后续卡片主封面，下滑时实现零加载感（图片绝对优先于视频）
+  useEffect(() => {
+    const urls: string[] = []
+    const seen = new Set<string>()
+    const add = (u?: string) => {
+      if (!u || seen.has(u) || urls.length >= 16) return
+      seen.add(u)
+      urls.push(resolveMediaUrl(u))
+    }
+    for (const block of HOME_FEED_BLOCKS) {
+      if (block.type === 'hero') {
+        add(block.item.image)
+      } else {
+        for (const it of block.items) {
+          add(it.afterImage || it.image)
+        }
+      }
+    }
+    if (urls.length === 0) return
+
+    let cancelled = false
+    let cursor = 0
+    const pump = () => {
+      if (cancelled || cursor >= urls.length) return
+      const nextUrl = urls[cursor++]
+      const img = new Image()
+      img.decoding = 'async'
+      const finish = () => {
+        if (!cancelled) window.setTimeout(pump, 120)
+      }
+      img.onload = () => {
+        if (typeof img.decode === 'function') img.decode().then(finish, finish)
+        else finish()
+      }
+      img.onerror = finish
+      img.src = nextUrl
+    }
+
+    const startTimer = window.setTimeout(() => {
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      }
+      const launch = () => {
+        pump()
+        pump()
+      }
+      if (typeof win.requestIdleCallback === 'function') {
+        win.requestIdleCallback(launch, { timeout: 2000 })
+      } else {
+        launch()
+      }
+    }, 1500)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(startTimer)
+    }
+  }, [])
+
   // 上下滑动丝滑强呼吸感入场 / 退场动效（连续 rAF 丝绒阻尼 + 3D 景深仰俯 + 逐列波纹错峰）
   useEffect(() => {
     const scroller = scrollRef.current
@@ -119,20 +184,29 @@ export default function HomePage() {
       trx: number
     }
 
-    const states: BreathState[] = Array.from(
-      scroller.querySelectorAll<HTMLElement>('[data-breath-item]'),
-    ).map((el) => ({
-      el,
-      col: Number(el.dataset.breathCol || '0') || 0,
-      o: 1,
-      y: 0,
-      s: 1,
-      rx: 0,
-      to: 1,
-      ty: 0,
-      ts: 1,
-      trx: 0,
-    }))
+    const collectStates = (): BreathState[] =>
+      Array.from(scroller.querySelectorAll<HTMLElement>('[data-breath-item]')).map((el) => ({
+        el,
+        col: Number(el.dataset.breathCol || '0') || 0,
+        o: 1,
+        y: 0,
+        s: 1,
+        rx: 0,
+        to: 1,
+        ty: 0,
+        ts: 1,
+        trx: 0,
+      }))
+
+    let states: BreathState[] = collectStates()
+
+    const syncStates = () => {
+      const nodes = scroller.querySelectorAll<HTMLElement>('[data-breath-item]')
+      const stale = nodes.length !== states.length || states.some((st) => !st.el.isConnected)
+      if (stale) {
+        states = collectStates()
+      }
+    }
 
     let rafId: number | null = null
     let wm = 0
@@ -249,12 +323,17 @@ export default function HomePage() {
       }
     }
 
+    const handleResize = () => {
+      syncStates()
+      schedule()
+    }
+
     computeTargets(true)
     scroller.addEventListener('scroll', schedule, { passive: true })
-    window.addEventListener('resize', schedule)
+    window.addEventListener('resize', handleResize)
     return () => {
       scroller.removeEventListener('scroll', schedule)
-      window.removeEventListener('resize', schedule)
+      window.removeEventListener('resize', handleResize)
       if (rafId !== null) window.cancelAnimationFrame(rafId)
       for (const st of states) {
         st.el.style.opacity = ''
@@ -269,9 +348,25 @@ export default function HomePage() {
     }
   }, [])
 
-  // 点击任意 Hero 或瀑布流卡片：直接将提示词、参考图、Agent 参考与模型规格载入底部输入框
+  // 点击任意 Hero 或瀑布流卡片：直接将提示词（含分行术语描述）、参考图、Agent 参考与模型规格载入底部输入框
   const handlePickCard = useCallback((seed: HomeComposerSeed, cardId: string) => {
-    setPrompt(seed.prompt)
+    const seenGroups = new Set<string>()
+    const dedupedIds: string[] = []
+    for (const id of seed.agentRefIds) {
+      const preset = AGENT_REF_MAP.get(id)
+      if (!preset || seenGroups.has(preset.group)) continue
+      seenGroups.add(preset.group)
+      dedupedIds.push(id)
+      if (dedupedIds.length >= 6) break
+    }
+    let compiledPrompt = seed.prompt.trim()
+    for (const id of dedupedIds) {
+      const preset = AGENT_REF_MAP.get(id)
+      if (preset) {
+        compiledPrompt = appendPromptSnippet(compiledPrompt, formatAgentRefSnippet(preset))
+      }
+    }
+    setPrompt(compiledPrompt)
     setMediaParams((prev) => {
       const aligned = alignMediaParamsForModel(seed.modelId, {
         ratio: seed.ratio,
@@ -291,7 +386,7 @@ export default function HomePage() {
       const uploaded = prev.filter((item) => item.isLocalObjectUrl)
       return [...seed.userRefs, ...uploaded].slice(0, 6)
     })
-    setAgentRefIds(seed.agentRefIds.slice(0, 5))
+    setAgentRefIds(dedupedIds)
     setComposerExpanded(true)
     setPulseSeq((n) => n + 1)
     setPickedCardId(cardId)

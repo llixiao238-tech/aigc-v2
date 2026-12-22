@@ -96,6 +96,13 @@ button {
 .app-root.is-p3-to-p4 {
   background: #ffffff;
 }
+.app-root.is-p1-touch-locked {
+  overflow-y: hidden;
+  touch-action: none;
+}
+.landing-curtain:not(.is-dismissed) {
+  touch-action: none;
+}
 .app-root::-webkit-scrollbar { display: none; }
 
 .chapter-deck {
@@ -647,12 +654,12 @@ button {
   position: absolute; top: -14px; left: 18px;
   display: inline-flex; align-items: center; gap: 8px;
   padding: 3px 12px; border-radius: 999px;
-  background: var(--bg-void);
-  border: 1px solid var(--bd-mid);
+  background: rgba(12, 12, 16, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   font-size: var(--fs-sm); font-weight: 600; color: var(--ink-1);
 }
 .wf-group-count {
-  color: var(--ink-3); font-weight: 600;
+  color: rgba(255, 255, 255, 0.74); font-weight: 600;
 }
 
 /* ============================================================================
@@ -1664,7 +1671,13 @@ button {
   flex: 1; overflow-y: auto; padding: 12px 14px;
   display: flex; flex-direction: column; gap: 10px;
   overscroll-behavior: contain;
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
 }
+.transcript-list::-webkit-scrollbar { width: 5px; }
+.transcript-list::-webkit-scrollbar-track { background: transparent; }
+.transcript-list::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 99px; }
 .tr-row { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-sm); line-height: 1.55; }
 .tr-row.is-user { align-items: flex-end; }
 .tr-row.is-agent { align-items: flex-start; }
@@ -1990,11 +2003,17 @@ button {
   position: relative; width: 264px; height: 148.5px;
   border-radius: 16px; overflow: hidden;
   background: var(--bg-surface);
+  background-size: cover; background-position: center;
   border: 1px solid var(--bd-hair);
   box-shadow: var(--sh-node);
 }
 .p2-legacy-cell video {
   width: 100%; height: 100%; object-fit: cover; display: block;
+  opacity: 0;
+  transition: opacity 320ms var(--ease-expo);
+}
+.p2-legacy-cell video.is-ready {
+  opacity: 1;
 }
 
 /* 组框动作按钮（允许在 3×3 终态同步重播全部 18 段视频） */
@@ -2375,14 +2394,16 @@ button {
   .voice-dock { bottom: 68px; width: calc(100vw - 24px); }
   .user-speech-ribbon { font-size: var(--fs-md); max-width: 94%; }
   .user-speech-ribbon.is-on { padding: 10px 16px; }
-  .agent-capsule { height: auto; min-height: 52px; padding: 6px; }
-  .agent-capsule.has-text { padding: 8px 18px 8px 8px; }
+  .agent-capsule { height: auto; min-height: 50px; padding: 6px; max-width: calc(100vw - 24px); }
+  .agent-capsule.has-text { padding: 8px 16px 8px 8px; border-radius: 26px 26px 26px 10px; }
+  .agent-capsule.has-text .agent-text-track { margin-left: 10px; }
   .mascot-ring { width: 40px; height: 40px; }
   .mascot-svg { width: 36px; height: 36px; }
-  .agent-reply-inner { white-space: normal; max-width: calc(100vw - 126px); flex-shrink: 1; min-width: 0; }
-  .agent-reply-text { font-size: var(--fs-md); white-space: normal; line-height: 1.42; text-align: left; }
-  .presenter-hud { right: 50%; transform: translateX(50%); bottom: 12px; max-width: calc(100vw - 20px); }
-  .presenter-hud.is-hidden { transform: translate(50%, 14px) scale(0.94); }
+  .agent-text-track { min-width: 0; max-width: calc(100vw - 94px); }
+  .agent-reply-inner { display: inline-flex; align-items: center; gap: 8px; width: 100%; max-width: 100%; white-space: normal; flex-shrink: 0; }
+  .agent-reply-text { font-size: 14px; white-space: normal; word-break: break-word; line-height: 1.42; text-align: left; }
+  .presenter-hud { left: 0; right: 0; margin: 0 auto; width: fit-content; transform: none; bottom: 12px; max-width: calc(100vw - 20px); }
+  .presenter-hud.is-hidden { transform: translateY(14px) scale(0.94); }
   .hud-dots { gap: 5px; padding: 0 4px; }
   .hud-next-btn { padding: 0 12px; }
   .hero-toggle-btn { top: 20px; right: 16px; }
@@ -2415,7 +2436,7 @@ button {
 </style>
 </head>
 <body>
-<div class="app-root" id="appRoot">
+<main class="app-root" id="appRoot">
   <!-- 平时完全隐形；仅在第二篇章 Step 1 由 Agent 自动从右上角滑出对应素材容器 -->
   <div class="vault-float-anchor" aria-hidden="true">
     <div class="vault-drawer" id="vaultDrawer">
@@ -2436,7 +2457,7 @@ button {
 
   <!-- ==================== 第一篇章：灵感自由共创（向下滑动进入第二篇章） ==================== -->
   <section class="chapter-deck" id="deckP1" data-chapter="1">
-    <main class="stage-viewport" id="stageViewport">
+    <div class="stage-viewport" id="stageViewport">
       <!-- Step 0 巨幅落地页开场舞台（flow 品牌主标题 + 底部无字呼吸小条） -->
       <section class="landing-curtain" id="landingCurtain" aria-label="flow 全双工语音创作开场">
         <div class="hero-aperture" aria-hidden="true">
@@ -2483,12 +2504,12 @@ button {
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         <span id="heroToggleLabel">查看画布工作流</span>
       </button>
-    </main>
+    </div>
   </section>
 
   <!-- ==================== 第二篇章：全局项目编辑与语义资产管理（《金色密码箱》） ==================== -->
   <section class="chapter-deck" id="deckP2" data-chapter="2">
-    <main class="stage-viewport" id="stageViewportP2">
+    <div class="stage-viewport" id="stageViewportP2">
       <!-- 第二篇章落地开场幕布（背景实景透视 14 镜完整项目时间线，看完标题短暂停留后自动开播） -->
       <section class="p2-landing-curtain" id="p2LandingCurtain" aria-label="第二篇章开场">
         <h1 class="landing-h1" style="margin-bottom:0;">全局理解</h1>
@@ -2529,12 +2550,12 @@ button {
           <span class="p2-metal-glint" aria-hidden="true">一语千层浪</span>
         </div>
       </div>
-    </main>
+    </div>
   </section>
 
   <!-- ==================== 第三篇章：语音打点 × 摄像头录制直连原分镜（《海滨斑点狗》） ==================== -->
   <section class="chapter-deck" id="deckP3" data-chapter="3">
-    <main class="stage-viewport" id="stageViewportP3">
+    <div class="stage-viewport" id="stageViewportP3">
       <!-- 第三章独立深黑背景幕布（下滑进入第四章时较快向上移出，露出纯白背景） -->
       <div class="p3-bg-curtain" id="p3BgCurtain" aria-hidden="true"></div>
       <!-- 第三篇章落地开场幕布（背景实景透视海滨斑点狗开场静帧，看完标题短暂停留后自动开播） -->
@@ -2545,7 +2566,7 @@ button {
       <!-- 第三篇章开场与终稿影院微留白舞台（纯视频本身；标记出现前才浮现无框底部进度条） -->
       <div class="p3-full-stage" id="p3FullStage">
         <div class="p3-full-screen" id="p3FullScreen">
-          <video class="p3-full-video" id="p3FullVideo" src="assets/voice-paradigm-p3/P3_V1_DOG_ORIG.mp4" poster="assets/voice-paradigm-p3/P3_REF_DOG_START.png" muted playsinline preload="metadata"></video>
+          <video class="p3-full-video" id="p3FullVideo" src="assets/voice-paradigm-p3/P3_V1_DOG_ORIG.mp4" poster="assets/voice-paradigm-p3/P3_REF_DOG_START.png" muted playsinline preload="none"></video>
           <div class="chapter-end-card is-p3" id="p3EndCard" aria-hidden="true">
             <div class="p3-deepmind-wrap" id="p3DeepmindWrap">
               <div class="p3-deepmind-aura" id="p3DeepmindAura" aria-hidden="true"></div>
@@ -2603,10 +2624,10 @@ button {
       <!-- Step 2：纯净卧室摄像头录制视口（仅视频画面本身，完成后直接接入原分镜） -->
       <div class="p3-webcam-stage" id="p3WebcamStage" aria-hidden="true">
         <div class="p3-webcam-shell">
-          <video class="p3-webcam-video" id="p3WebcamVideo" src="assets/voice-paradigm-p3/P3_V2_WEBCAM_DEMO.mp4" muted playsinline preload="metadata"></video>
+          <video class="p3-webcam-video" id="p3WebcamVideo" src="assets/voice-paradigm-p3/P3_V2_WEBCAM_DEMO.mp4" poster="assets/voice-paradigm-p3/P3_REF_WEBCAM_USER.png" muted playsinline preload="none"></video>
         </div>
       </div>
-    </main>
+    </div>
   </section>
 
   <!-- ==================== 第四篇章：核心范式纯白舞台（景深转场落位后自动开场） ==================== -->
@@ -2638,7 +2659,7 @@ button {
         </div>
       </div>
       <div class="dialogue-row is-agent-row">
-        <button type="button" class="agent-capsule" id="agentCapsule" data-state="idle" title="点击展开或收起语音交互记录">
+        <button type="button" class="agent-capsule" id="agentCapsule" data-state="idle" aria-expanded="false" aria-controls="transcriptDrawer" title="点击展开或收起语音交互记录">
           <div class="mascot-ring">
             <svg class="mascot-svg" viewBox="0 0 32 32" aria-hidden="true">
               <circle cx="16" cy="16" r="14.5" fill="#060606" />
@@ -2659,18 +2680,18 @@ button {
 
   <!-- 右下角极简三键播控（Hero 页自动隐藏；开播后保留：回退 / 播放·暂停 / 重播） -->
   <nav class="presenter-hud is-hidden" aria-label="演示播控">
-    <button type="button" class="hud-icon-btn" id="btnPrev" title="回退 (←)">
+    <button type="button" class="hud-icon-btn" id="btnPrev" aria-label="回退一步" title="回退 (←)">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
     </button>
-    <button type="button" class="hud-play-btn" id="btnPlay" title="播放 / 暂停自动演进 (Space)">
+    <button type="button" class="hud-play-btn" id="btnPlay" aria-label="播放或暂停自动演示" aria-pressed="false" title="播放 / 暂停自动演进 (Space)">
       <svg class="icon-play" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="margin-left:1.5px;"><path d="M6 4.5 20 12 6 19.5V4.5z"/></svg>
       <svg class="icon-pause" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4.5" width="4.2" height="15" rx="1.2"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.2"/></svg>
     </button>
-    <button type="button" class="hud-icon-btn" id="btnReset" title="重播当前篇章 (R)">
+    <button type="button" class="hud-icon-btn" id="btnReset" aria-label="重播当前篇章" title="重播当前篇章 (R)">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
     </button>
   </nav>
-</div>
+</main>
 
 <script>
 /* ============================================================================
@@ -2693,6 +2714,25 @@ const ASSETS = {
   CAR: 'assets/voice-paradigm/C_cutout_car.png',
   MAN: 'assets/voice-paradigm/M_man_mint_3view.png',
   FINAL: 'assets/voice-paradigm/F_final_draft_shot01.png',
+};
+
+const ASSET_ALTS = {
+  [ASSETS.A1]: '极简建筑立面',
+  [ASSETS.A5]: '猩红斜影大厅',
+  [ASSETS.A6]: '老街奶油白复古车',
+  [ASSETS.D1_1]: '爱德华·霍珀夜色',
+  [ASSETS.D1_2]: '90年代手绘赛璐璐',
+  [ASSETS.D1_3]: '何藩光影黑白',
+  [ASSETS.D2_1]: '大卫·霍克尼泳池光影',
+  [ASSETS.D2_2]: '基里科形而上拱廊',
+  [ASSETS.D2_3]: '索尔·莱特雨夜色彩',
+  [ASSETS.S1]: '墨绿粗花呢面料',
+  [ASSETS.S2]: '薄荷绿精纺羊毛面料',
+  [ASSETS.S3]: '橄榄绿灯芯绒面料',
+  [ASSETS.S4]: '祖母绿丝绒面料',
+  [ASSETS.CAR]: '抠出的奶油白复古轿车',
+  [ASSETS.MAN]: '薄荷绿西装男三视图',
+  [ASSETS.FINAL]: '镜 01 最终草稿成片',
 };
 
 /* 空闲队列预解码 2K PNG，避免首次上屏时在主线程同步解码造成瞬时小卡 */
@@ -2801,6 +2841,8 @@ function setAutoPlay(on) {
   if (btnPlay) {
     btnPlay.classList.toggle('is-playing', autoPlayActive);
     btnPlay.title = autoPlayActive ? '暂停自动播放 (Space)' : '播放 / 自动往后演进 (Space)';
+    btnPlay.setAttribute('aria-label', autoPlayActive ? '暂停自动演示' : '播放自动演示');
+    btnPlay.setAttribute('aria-pressed', String(autoPlayActive));
   }
 }
 function queueAutoAdvance(expectedCh, delayMs, nextFn) {
@@ -3011,6 +3053,7 @@ function setNodeImg(el, src, opts = {}) {
   img.classList.remove('is-exposing');
   if (src) {
     img.src = src;
+    img.alt = opts.alt || ASSET_ALTS[src] || img.alt;
     img.style.opacity = '1';
     img.classList.toggle('is-cutout', Boolean(opts.cutout));
     if (ph) ph.classList.add('is-hidden');
@@ -3524,8 +3567,24 @@ function scheduleAgent(ms, fn) {
 }
 
 function syncAgentPillWidth() {
-  const maxW = Math.max(120, stageViewport.clientWidth - 126);
-  const w = Math.min(Math.ceil(agentReplyInner.scrollWidth), maxW);
+  const isMob = window.innerWidth <= 768;
+  const chromeAllowance = isMob ? 94 : 126;
+  const vw = Math.min(stageViewport.clientWidth || window.innerWidth, window.innerWidth);
+  const maxW = Math.max(150, vw - chromeAllowance);
+  const prevInnerWs = agentReplyInner.style.whiteSpace;
+  const prevTextWs = agentReplyText.style.whiteSpace;
+  const prevInnerW = agentReplyInner.style.width;
+  const prevInnerMaxW = agentReplyInner.style.maxWidth;
+  agentReplyInner.style.whiteSpace = 'nowrap';
+  agentReplyText.style.whiteSpace = 'nowrap';
+  agentReplyInner.style.width = 'max-content';
+  agentReplyInner.style.maxWidth = 'none';
+  const naturalW = Math.ceil(agentReplyInner.scrollWidth);
+  agentReplyInner.style.whiteSpace = prevInnerWs;
+  agentReplyText.style.whiteSpace = prevTextWs;
+  agentReplyInner.style.width = prevInnerW;
+  agentReplyInner.style.maxWidth = prevInnerMaxW;
+  const w = Math.min(naturalW, maxW);
   agentTextTrack.style.width = `${w}px`;
 }
 
@@ -3859,6 +3918,8 @@ function goToStep(targetStep, instant = false) {
 
   landingCurtain.classList.toggle('is-dismissed', currentStep > 0);
   voiceDock.classList.toggle('is-step0', currentStep === 0);
+  if (typeof syncP1TouchLock === 'function') syncP1TouchLock();
+  if (currentStep >= 1 && typeof warmP2OpeningVideos === 'function') warmP2OpeningVideos();
 
   if (currentStep < 5) {
     chapterCompleted[1] = false;
@@ -4473,7 +4534,7 @@ function makeP2ShotNode(shot) {
     ` : ''}
     <div class="krea-viewport" data-role="viewport">
       <img class="vp-base" src="${shot.poster}" alt="镜 ${shot.code} ${shot.name}" data-role="img" />
-      ${shot.isHero ? `<video class="vp-video" muted loop playsinline preload="metadata" data-role="video"></video>` : ''}
+      ${shot.isHero ? `<video class="vp-video" muted loop playsinline preload="none" data-role="video"></video>` : ''}
       <div class="vp-laser-curtain" data-role="curtain"></div>
       <div class="extract-scan-line" data-role="scan"></div>
       <div class="vp-playhead"><div class="vp-playhead-bar" data-role="playhead"></div></div>
@@ -4588,6 +4649,72 @@ const P2_CHAR_NODE = makeP2CharGenNode();
 
 /* 构建无损旧版分支 3×3 微型真视频墙（9 段原版视频同步待命） */
 const p2LegacyVideos = [];
+const warmedVideoUrls = new Set();
+const videoBlobCache = new Map();
+let videoWarmChain = Promise.resolve();
+function resolveVideoSrc(rawUrl) {
+  if (!rawUrl) return '';
+  return videoBlobCache.get(rawUrl) || rawUrl;
+}
+function getRawVideoSrc(vid) {
+  if (!vid) return '';
+  return vid.dataset.rawSrc || vid.getAttribute('src') || '';
+}
+function applyVideoSrc(vid, rawUrl) {
+  if (!vid || !rawUrl) return;
+  vid.dataset.rawSrc = rawUrl;
+  vid.setAttribute('src', resolveVideoSrc(rawUrl));
+}
+function isUsingBlobSrc(vid) {
+  return Boolean(vid && (vid.getAttribute('src') || '').startsWith('blob:'));
+}
+function warmVideoQueue(urls, onEachDone) {
+  (urls || []).forEach((url) => {
+    if (!url || warmedVideoUrls.has(url)) return;
+    warmedVideoUrls.add(url);
+    videoWarmChain = videoWarmChain.then(() =>
+      fetch(url, { credentials: 'same-origin' })
+        .then((r) => (r.ok ? r.blob() : null))
+        .then((blob) => {
+          if (blob && blob.size > 0 && !videoBlobCache.has(url)) {
+            videoBlobCache.set(url, URL.createObjectURL(blob));
+          }
+          if (typeof onEachDone === 'function') onEachDone(url);
+        })
+        .catch(() => null)
+    );
+  });
+}
+function warmP2OpeningVideos() {
+  const firstShot = P2_SHOTS.find((s) => s.no === 3);
+  if (firstShot) {
+    warmVideoQueue([firstShot.oldVid, firstShot.newVid]);
+  }
+}
+function warmP3KeyVideos() {
+  warmVideoQueue([P3_ASSETS.V_ORIG, P3_ASSETS.V_WEBCAM, P3_ASSETS.V_EDITED]);
+}
+function warmP3AndRestVideos() {
+  const rest = [];
+  P2_HERO_SHOTS.forEach((s) => {
+    if (s.no !== 3) rest.push(s.oldVid, s.newVid);
+  });
+  warmVideoQueue([P3_ASSETS.V_ORIG, P3_ASSETS.V_WEBCAM, P3_ASSETS.V_EDITED, ...rest]);
+}
+
+function attachLegacyVideoSrc(vid) {
+  if (!vid) return;
+  const ds = vid.dataset.src;
+  if (!ds) return;
+  const hasBlob = videoBlobCache.has(ds);
+  if (vid.getAttribute('src') && (!hasBlob || isUsingBlobSrc(vid))) return;
+  const markReady = () => vid.classList.add('is-ready');
+  vid.addEventListener('loadeddata', markReady, { once: true });
+  vid.addEventListener('canplay', markReady, { once: true });
+  vid.preload = 'auto';
+  applyVideoSrc(vid, ds);
+}
+
 function buildP2LegacyGrid() {
   p2LegacyGrid.innerHTML = '';
   p2LegacyVideos.length = 0;
@@ -4595,13 +4722,14 @@ function buildP2LegacyGrid() {
     const cell = document.createElement('div');
     cell.className = 'p2-legacy-cell';
     cell.title = `镜 ${shot.code} · ${shot.name}`;
+    cell.style.backgroundImage = `url("${shot.poster}")`;
     const vid = document.createElement('video');
     vid.muted = true;
     vid.loop = true;
     vid.playsInline = true;
-    vid.preload = 'metadata';
+    vid.preload = 'none';
     vid.poster = shot.poster;
-    vid.src = shot.oldVid;
+    vid.dataset.src = shot.oldVid;
     vid.dataset.shotNo = String(shot.no);
     cell.appendChild(vid);
     p2LegacyGrid.appendChild(cell);
@@ -4711,6 +4839,8 @@ function setP2VideoPlay(shotNo, version /* 'old' | 'new' | null */, withLaserWip
   if (!vid) return;
 
   if (!version) {
+    vid.dataset.wantLive = '0';
+    vid._playTok = (vid._playTok || 0) + 1;
     vid.pause();
     vid.classList.remove('is-live');
     el.classList.remove('is-playing');
@@ -4718,13 +4848,33 @@ function setP2VideoPlay(shotNo, version /* 'old' | 'new' | null */, withLaserWip
   }
 
   const targetSrc = version === 'new' ? shot.newVid : shot.oldVid;
-  const needSwap = vid.getAttribute('src') !== targetSrc;
-  if (needSwap) {
-    vid.src = targetSrc;
-    vid.currentTime = 0;
-  }
-  vid.classList.add('is-live');
+  const needUpgradeToBlob = videoBlobCache.has(targetSrc) && !isUsingBlobSrc(vid);
+  const needSwap = getRawVideoSrc(vid) !== targetSrc || needUpgradeToBlob;
+  const tok = (vid._playTok = (vid._playTok || 0) + 1);
+  vid.dataset.wantLive = '1';
   el.classList.add('is-playing');
+
+  const revealLive = () => {
+    if (vid._playTok !== tok || vid.dataset.wantLive !== '1') return;
+    vid.classList.add('is-live');
+  };
+
+  if (needSwap) {
+    vid.classList.remove('is-live');
+    vid.preload = 'auto';
+    applyVideoSrc(vid, targetSrc);
+    vid.currentTime = 0;
+    vid.addEventListener('loadeddata', revealLive, { once: true });
+    vid.addEventListener('playing', revealLive, { once: true });
+    vid.addEventListener('canplay', revealLive, { once: true });
+  } else if (vid.readyState >= 2) {
+    vid.classList.add('is-live');
+  } else {
+    vid.classList.remove('is-live');
+    vid.addEventListener('loadeddata', revealLive, { once: true });
+    vid.addEventListener('playing', revealLive, { once: true });
+    vid.addEventListener('canplay', revealLive, { once: true });
+  }
 
   if (activeChapter === 2) {
     const p = vid.play();
@@ -4759,6 +4909,7 @@ function playP2LegacyStaggered(resetTime = false) {
     const end = Math.min(i + 2, p2LegacyVideos.length);
     for (; i < end; i++) {
       const { vid } = p2LegacyVideos[i];
+      attachLegacyVideoSrc(vid);
       if (resetTime && vid.currentTime > 0.12) {
         try { vid.currentTime = 0; } catch {}
       }
@@ -4776,7 +4927,7 @@ function resumeVisibleP2Videos() {
   P2_HERO_SHOTS.forEach((s) => {
     const el = P2_NODES[s.no];
     const v = el?.querySelector('[data-role="video"]');
-    if (v && v.classList.contains('is-live') && !el.classList.contains('is-hidden') && !el.classList.contains('is-discarded')) {
+    if (v && (v.classList.contains('is-live') || v.dataset.wantLive === '1') && !el.classList.contains('is-hidden') && !el.classList.contains('is-discarded')) {
       liveVids.push(v);
     }
   });
@@ -5112,7 +5263,7 @@ function snapP2ToEndOf(stepNum) {
         setNodeState(P2_NODES[s.no], 'visible');
         if (s.no !== 3) P2_NODES[s.no].classList.add('is-receded');
       });
-      setP2GroupBox(true, LT.x0 - 34, LT.y0 - 44, totalW + 68, totalH + 104, '第 1 集 · 《金色密码箱》', '14 镜', false);
+      setP2GroupBox(true, LT.x0 - 34, LT.y0 - 44, totalW + 68, totalH + 104, '第 1 集 · 《金色密码箱》', '14 镜', false, true);
       renderP2Edges(buildP2TimelineEdges(), { animate: false });
       P2_NODES[3].classList.add('is-selected');
       setP2VideoPlay(3, 'old', false);
@@ -5223,7 +5374,8 @@ function goToP2Step(targetStep, instant = false) {
           });
           P2_NODES[3].classList.add('is-selected', 'is-lock-blast');
 
-          // 同步电影推轨缩放居中适配镜 03 并自动播放原版视频！
+          // 同步电影推轨缩放居中适配镜 03 并自动播放原版视频！（收起宽表头避免移动端左侧裁切）
+          p2GroupFrame.classList.add('is-compare-clean');
           schedule(150, () => {
             focusCameraP2(p3.x - 24, p3.y - 24, p3.w + 48, LT.h + 62, 2.25, 0);
             setP2VideoPlay(3, 'old', false);
@@ -5581,7 +5733,7 @@ p2SwapBranchBtn.addEventListener('click', (e) => {
     schedule(i * 45, () => setP2VideoPlay(shot.no, mainVer, true));
   });
   p2LegacyVideos.forEach(({ shot, vid }) => {
-    vid.src = sideVer === 'new' ? shot.newVid : shot.oldVid;
+    applyVideoSrc(vid, sideVer === 'new' ? shot.newVid : shot.oldVid);
     vid.currentTime = 0;
     const p = vid.play();
     if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -5690,7 +5842,7 @@ function makeP3ShotNode() {
     </div>
     <div class="krea-viewport" data-role="viewport">
       <img class="vp-base" src="${P3_ASSETS.IMG_DOG}" alt="" data-role="img" />
-      <video class="vp-video is-live" src="${P3_ASSETS.V_ORIG}" muted playsinline preload="metadata" data-role="video"></video>
+      <video class="vp-video" src="${P3_ASSETS.V_ORIG}" poster="${P3_ASSETS.IMG_DOG}" muted playsinline preload="none" data-role="video" onloadeddata="this.classList.add('is-live')" oncanplay="this.classList.add('is-live')"></video>
       <div class="vp-laser-curtain" data-role="curtain"></div>
       <div class="extract-scan-line" data-role="scan"></div>
       <div class="krea-running" data-role="overlay">
@@ -5761,7 +5913,7 @@ function makeP3MotionNode() {
     <span class="port-out"></span>
     <div class="krea-viewport" data-role="viewport">
       <img class="vp-base" src="${P3_ASSETS.IMG_WEBCAM}" alt="" data-role="img" />
-      <video class="vp-video is-live" src="${P3_ASSETS.V_WEBCAM}" muted loop playsinline preload="metadata" data-role="video"></video>
+      <video class="vp-video" src="${P3_ASSETS.V_WEBCAM}" poster="${P3_ASSETS.IMG_WEBCAM}" muted loop playsinline preload="none" data-role="video" onloadeddata="this.classList.add('is-live')" oncanplay="this.classList.add('is-live')"></video>
     </div>
   `;
   wfNodesLayerP3.appendChild(el);
@@ -5942,7 +6094,8 @@ function clearP3ShotListeners() {
 function setP3ShotSource(src, seekTo = 0, play = true) {
   const tok = ++p3ShotSrcToken;
   clearP3ShotListeners();
-  const curSrc = p3ShotVid.getAttribute('src') || '';
+  const curSrc = getRawVideoSrc(p3ShotVid);
+  const needUpgrade = videoBlobCache.has(src) && !isUsingBlobSrc(p3ShotVid);
 
   const finishPlay = () => {
     if (tok !== p3ShotSrcToken) return;
@@ -5973,9 +6126,9 @@ function setP3ShotSource(src, seekTo = 0, play = true) {
     }
   };
 
-  if (curSrc !== src) {
+  if (curSrc !== src || needUpgrade) {
     p3ShotVid.pause();
-    p3ShotVid.setAttribute('src', src);
+    applyVideoSrc(p3ShotVid, src);
     p3ShotVid.preload = 'auto';
     p3ShotMetaFn = () => { clearP3ShotListeners(); applySeekThenPlay(); };
     p3ShotVid.addEventListener('loadedmetadata', p3ShotMetaFn, { once: true });
@@ -6037,6 +6190,10 @@ function openP3Webcam(open, startPlay = true, collapseLeft = false) {
   if (open) {
     p3WebcamStage.classList.add('is-open');
     p3WebcamStage.setAttribute('aria-hidden', 'false');
+    if (videoBlobCache.has(P3_ASSETS.V_WEBCAM) && !isUsingBlobSrc(p3WebcamVideo)) {
+      applyVideoSrc(p3WebcamVideo, P3_ASSETS.V_WEBCAM);
+      p3WebcamVideo.load();
+    }
     p3WebcamVideo.preload = 'auto';
     const beginPlay = () => {
       if (tok !== p3WebcamToken) return;
@@ -6091,7 +6248,8 @@ function clearP3FullListeners() {
 function setP3FullVideoSource(src, seekTo = 0, play = true, onReady = null) {
   const tok = ++p3FullSrcToken;
   clearP3FullListeners();
-  const curSrc = p3FullVideo.getAttribute('src') || '';
+  const curSrc = getRawVideoSrc(p3FullVideo);
+  const needUpgrade = videoBlobCache.has(src) && !isUsingBlobSrc(p3FullVideo);
   p3FullSeekPending = true;
   p3FullSeekTarget = seekTo;
 
@@ -6126,9 +6284,9 @@ function setP3FullVideoSource(src, seekTo = 0, play = true, onReady = null) {
     }
   };
 
-  if (curSrc !== src) {
+  if (curSrc !== src || needUpgrade) {
     p3FullVideo.pause();
-    p3FullVideo.setAttribute('src', src);
+    applyVideoSrc(p3FullVideo, src);
     p3FullVideo.preload = 'auto';
     p3FullMetaFn = () => { clearP3FullListeners(); applySeekThenFinish(); };
     p3FullVideo.addEventListener('loadedmetadata', p3FullMetaFn, { once: true });
@@ -6219,19 +6377,19 @@ function showP3FinalFullscreen(open, available = open, startFromMark = true, ins
       const targetT = startFromMark
         ? P3_EDITED_START
         : (Number.isFinite(p3ShotVid.currentTime) ? p3ShotVid.currentTime : P3_EDITED_START);
-      const editedDur = (p3FullVideo.duration && isFinite(p3FullVideo.duration) && p3FullVideo.getAttribute('src') === P3_ASSETS.V_EDITED)
+      const editedDur = (p3FullVideo.duration && isFinite(p3FullVideo.duration) && getRawVideoSrc(p3FullVideo) === P3_ASSETS.V_EDITED)
         ? p3FullVideo.duration
         : 11.07;
       const shouldPlay = startFromMark || (!p3ShotVid.ended && targetT < editedDur - 0.12);
 
       p3ShotVid.pause();
       p3MotionVid.pause();
-      if (p3ShotVid.getAttribute('src') !== P3_ASSETS.V_EDITED || Math.abs((p3ShotVid.currentTime || 0) - targetT) > 0.08) {
+      if (getRawVideoSrc(p3ShotVid) !== P3_ASSETS.V_EDITED || Math.abs((p3ShotVid.currentTime || 0) - targetT) > 0.08) {
         setP3ShotSource(P3_ASSETS.V_EDITED, targetT, false);
       }
 
-      // 趁 1160ms 推镜过程提前将全屏播放器精准寻址并静帧就位（充裕预热，零二次 seek 跳变）
-      p3FullVideo.removeAttribute('poster');
+      // 趁 1160ms 推镜过程提前将全屏播放器精准寻址并静帧就位（保留封面避免加载期间闪黑）
+      if (!p3FullVideo.getAttribute('poster')) p3FullVideo.setAttribute('poster', P3_ASSETS.IMG_DOG);
       setP3FullVideoSource(P3_ASSETS.V_EDITED, targetT, false);
 
       // 1) 整个画布镜头向右侧视频节点平移「凑近」并放大（1160ms）
@@ -6264,7 +6422,7 @@ function showP3FinalFullscreen(open, available = open, startFromMark = true, ins
       p3MotionVid.pause();
       p3FullStage.classList.remove('is-hidden', 'is-dimmed');
       syncP3VoiceTheme();
-      p3FullVideo.removeAttribute('poster');
+      if (!p3FullVideo.getAttribute('poster')) p3FullVideo.setAttribute('poster', P3_ASSETS.IMG_DOG);
       if (instantCard) {
         // 瞬切终态：直接落到空镜段并呈现「只有想不到 · flow」
         setP3FullVideoSource(P3_ASSETS.V_EDITED, 8.6, false);
@@ -6447,7 +6605,7 @@ function startP3Raf() {
       }
 
       // 严格拦截寻址中 / 尚未就绪 / 非原版片源的脏 currentTime，杜绝回跳与提前误触「标记」字幕！
-      const curSrc = p3FullVideo.getAttribute('src') || '';
+      const curSrc = getRawVideoSrc(p3FullVideo);
       if (
         p3PlaybackMode === 'full-play' &&
         p3Step === 1 &&
@@ -6738,7 +6896,7 @@ function goToP3Step(stepNum, instant = false) {
   }
 
   if (stepNum === 0 || instant) {
-    snapP3ToEndOf(stepNum);
+    snapP3ToEndOf(stepNum, { skipVideoReset: stepNum === 0 && activeChapter !== 3 });
     if (activeChapter === 3) {
       if (stepNum === 0) {
         showInstantUserBubble('');
@@ -6809,7 +6967,7 @@ function goToP3Step(stepNum, instant = false) {
 
     // 1) 全屏底幕退场，录制摄像头视口向左侧塌缩直接化为左侧动作参考视频节点；同时后台静默预热 V3 编辑成品首帧
     setP3FullStageMode('hidden');
-    p3FullVideo.removeAttribute('poster');
+    if (!p3FullVideo.getAttribute('poster')) p3FullVideo.setAttribute('poster', P3_ASSETS.IMG_DOG);
     setP3FullVideoSource(P3_ASSETS.V_EDITED, P3_EDITED_START, false);
     openP3Webcam(false, false, true);
 
@@ -6818,6 +6976,10 @@ function goToP3Step(stepNum, instant = false) {
       setNodeState(P3_MOTION_NODE, 'visible');
       P3_MOTION_NODE.classList.add('show-port-out');
       pulseNode(P3_MOTION_NODE);
+      if (videoBlobCache.has(P3_ASSETS.V_WEBCAM) && !isUsingBlobSrc(p3MotionVid)) {
+        applyVideoSrc(p3MotionVid, P3_ASSETS.V_WEBCAM);
+        p3MotionVid.load();
+      }
       p3MotionVid.currentTime = 0;
       const pm = p3MotionVid.play();
       if (pm && typeof pm.catch === 'function') pm.catch(() => {});
@@ -6878,7 +7040,7 @@ function goToP3Step(stepNum, instant = false) {
           p3PlaybackMode = 's3-once';
           // 节点与全屏播放器双双静帧对齐在编辑后成片 0.04s（原 5.05s 路口精准首帧），推镜到位后再连续起播、零跳变！
           setP3ShotSource(P3_ASSETS.V_EDITED, P3_EDITED_START, false);
-          p3FullVideo.removeAttribute('poster');
+          if (!p3FullVideo.getAttribute('poster')) p3FullVideo.setAttribute('poster', P3_ASSETS.IMG_DOG);
           setP3FullVideoSource(P3_ASSETS.V_EDITED, P3_EDITED_START, false);
           triggerP3PlayheadJumpFlash();
           focusCameraP3(L3.motionX - 16, L3.shotY - 38, 1068, 524, 1.06);
@@ -7045,7 +7207,7 @@ function resetChapterSilent(ch) {
     p3FullEndedFired = false;
     p3S2CamDone = false;
     pauseAllP3Videos();
-    snapP3ToEndOf(0);
+    snapP3ToEndOf(0, { skipVideoReset: true });
     p3LandingCurtain.classList.remove('is-dismissed');
     setChapterEndCard(3, false);
   } else if (ch === 4) {
@@ -7085,6 +7247,7 @@ function scheduleOffscreenCompletedReset() {
 
 function syncHeaderAndDockForChapter() {
   voiceDock.classList.remove('is-above-p3-tl', 'is-on-bright-video');
+  if (typeof syncP1TouchLock === 'function') syncP1TouchLock();
 
   if (activeChapter === 1) {
     vaultDrawer.classList.remove('is-p2');
@@ -7145,10 +7308,10 @@ function syncHeaderAndDockForChapter() {
     if (typeof syncP2WaterEngine === 'function') {
       syncP2WaterEngine(p2EndCard.classList.contains('is-visible'));
     }
-    // 进入第二章后空闲预热第三章开场视频，避免滑入第三章首帧解码卡顿
-    if (p3FullVideo.preload !== 'auto') {
-      setTimeout(() => { if (p3FullVideo.preload !== 'auto') p3FullVideo.preload = 'auto'; }, 1200);
-    }
+    // 进入第二章后单路串行 Blob 预热第三章与其余 P2 视频，避免 HTTP 206 竞速
+    setTimeout(() => {
+      if (typeof warmP3AndRestVideos === 'function') warmP3AndRestVideos();
+    }, 300);
   } else if (activeChapter === 3) {
     setVaultOpen(false);
     p3HeroToggleBtn.classList.remove('is-visible');
@@ -7162,7 +7325,9 @@ function syncHeaderAndDockForChapter() {
       p3LandingCurtain.classList.remove('is-dismissed');
       voiceDock.classList.add('is-step0');
       snapP3ToEndOf(0);
-      p3FullVideo.preload = 'auto';
+      if (!videoBlobCache.has(P3_ASSETS.V_ORIG)) {
+        p3FullVideo.preload = 'auto';
+      }
       showInstantUserBubble('');
       setAgentOrb('idle');
       scheduleChapterAutoStart(3, 450);
@@ -7273,6 +7438,8 @@ window.addEventListener('message', (e) => {
     if (activeChapter === 4 || appRoot.scrollTop > deckP3.offsetTop + 12) {
       scrollToChapter(3);
     }
+  } else if (data.type === 'paradigm-scroll-home') {
+    scrollToChapter(1);
   }
 });
 
@@ -7498,33 +7665,59 @@ window.addEventListener('resize', () => {
     focusCameraP3(b3.x, b3.y, b3.w, b3.h, b3.maxScale);
   }
   updateP3ToP4Parallax();
+  if (activeChapter === 4 && !p34Animating && deckP4) {
+    appRoot.scrollTop = deckP4.offsetTop;
+  }
 });
 
-/* 第一章开场与返回：向下滑动触发自动播放，播放期间向上滑动平滑回到 flow Hero 页（均带惯性保护） */
+/* 第一章开场与返回：向下滑动触发自动播放，播放期间向上滑动平滑回到 flow Hero 页（均带惯性保护与移动端触摸锁） */
 let p1WheelLockUntil = 0;
 let p1WheelLockMaxUntil = 0;
 let p1ReturnLockUntil = 0;
+let p1TouchLockUntil = 0;
+let p1TouchLockTimer = null;
 let p1LastLockedWheelTs = 0;
 let p1TouchStartY = null;
+let p1TouchConsumed = false;
+
+function syncP1TouchLock() {
+  const now = performance.now();
+  const shouldLock = activeChapter === 1 && (currentStep === 0 || now < p1TouchLockUntil);
+  appRoot.classList.toggle('is-p1-touch-locked', shouldLock);
+  if (p1TouchLockTimer) {
+    clearTimeout(p1TouchLockTimer);
+    p1TouchLockTimer = null;
+  }
+  if (shouldLock && currentStep > 0 && p1TouchLockUntil > now) {
+    p1TouchLockTimer = setTimeout(() => {
+      p1TouchLockTimer = null;
+      syncP1TouchLock();
+    }, Math.max(16, Math.ceil(p1TouchLockUntil - now) + 20));
+  }
+}
 
 function startChapter1FromScroll() {
   if (activeChapter !== 1 || currentStep !== 0) return;
   const now = performance.now();
   p1WheelLockUntil = now + 680;
   p1WheelLockMaxUntil = now + 1450;
+  p1TouchLockUntil = now + 850;
   p1LastLockedWheelTs = now;
   setAutoPlay(true);
   goToStep(1, false);
+  syncP1TouchLock();
 }
 
 function returnChapter1ToHero() {
   if (activeChapter !== 1 || currentStep === 0) return;
   const now = performance.now();
   p1ReturnLockUntil = now + 560;
+  p1TouchLockUntil = now + 560;
   p1LastLockedWheelTs = now;
   setAutoPlay(false);
   goToStep(0, false);
   replayCurtainTitleAnim(landingCurtain);
+  syncP1TouchLock();
 }
 
 appRoot.addEventListener('wheel', (e) => {
@@ -7572,7 +7765,10 @@ appRoot.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 let p3TouchStartY = null;
+let p3TouchConsumed = false;
 appRoot.addEventListener('touchstart', (e) => {
+  p1TouchConsumed = false;
+  p3TouchConsumed = false;
   if (e.touches.length === 1 && !(e.target && e.target.closest('.transcript-list, .vault-tree'))) {
     if (activeChapter === 1) {
       p1TouchStartY = e.touches[0].clientY;
@@ -7593,33 +7789,54 @@ appRoot.addEventListener('touchstart', (e) => {
 appRoot.addEventListener('touchmove', (e) => {
   if (activeChapter === 3 && p3TouchStartY !== null) {
     const dy3 = p3TouchStartY - e.touches[0].clientY;
-    if (dy3 > 28) {
-      e.preventDefault();
-      p3TouchStartY = null;
+    if (dy3 > 4) e.preventDefault();
+    if (!p3TouchConsumed && dy3 > 28) {
+      p3TouchConsumed = true;
       scrollToChapter(4);
     }
     return;
   }
   if (p1TouchStartY === null || activeChapter !== 1) return;
   const dy = p1TouchStartY - e.touches[0].clientY;
-  if (currentStep === 0 && dy > 24) {
+  const now = performance.now();
+  if (currentStep === 0) {
+    if (dy > 2) e.preventDefault();
+    if (!p1TouchConsumed && now >= p1ReturnLockUntil && dy > 20) {
+      p1TouchConsumed = true;
+      startChapter1FromScroll();
+    }
+    return;
+  }
+  // currentStep > 0：同一根手指或锁定期内禁止直接穿透滑进第二章
+  if (dy > 0 && (p1TouchConsumed || now < p1TouchLockUntil)) {
     e.preventDefault();
-    p1TouchStartY = null;
-    startChapter1FromScroll();
-  } else if (currentStep > 0 && dy < -32) {
+    return;
+  }
+  if (dy < -4 && appRoot.scrollTop <= 2) {
     e.preventDefault();
-    p1TouchStartY = null;
-    returnChapter1ToHero();
+    if (!p1TouchConsumed && now >= p1TouchLockUntil && dy < -32) {
+      p1TouchConsumed = true;
+      returnChapter1ToHero();
+    }
   }
 }, { passive: false });
 
-appRoot.addEventListener('touchend', () => {
+function clearTouchState() {
   p1TouchStartY = null;
   p3TouchStartY = null;
-}, { passive: true });
+  p1TouchConsumed = false;
+  p3TouchConsumed = false;
+}
+appRoot.addEventListener('touchend', clearTouchState, { passive: true });
+appRoot.addEventListener('touchcancel', clearTouchState, { passive: true });
+syncP1TouchLock();
 
 if (btnStartHero) {
   btnStartHero.addEventListener('click', () => {
+    if (activeChapter !== 1) {
+      activeChapter = 1;
+      appRoot.scrollTop = 0;
+    }
     startChapter1FromScroll();
   });
 }
@@ -7703,6 +7920,7 @@ agentCapsule.addEventListener('click', (e) => {
   e.stopPropagation();
   const open = transcriptDrawer.classList.toggle('is-open');
   agentCapsule.classList.toggle('is-drawer-open', open);
+  agentCapsule.setAttribute('aria-expanded', String(open));
   setVaultOpen(false);
 });
 
@@ -7713,10 +7931,28 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('.voice-dock')) {
     transcriptDrawer.classList.remove('is-open');
     agentCapsule.classList.remove('is-drawer-open');
+    agentCapsule.setAttribute('aria-expanded', 'false');
   }
 });
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const drawerOpen = transcriptDrawer.classList.contains('is-open');
+    const vaultOpen = vaultDrawer && vaultDrawer.classList.contains('is-open');
+    if (drawerOpen || vaultOpen) {
+      e.preventDefault();
+      transcriptDrawer.classList.remove('is-open');
+      agentCapsule.classList.remove('is-drawer-open');
+      agentCapsule.setAttribute('aria-expanded', 'false');
+      setVaultOpen(false);
+      return;
+    }
+  }
+  if (e.key === 'Home') {
+    e.preventDefault();
+    scrollToChapter(1);
+    return;
+  }
   if (activeChapter === 4) {
     if (e.key === 'ArrowUp' || e.key === 'PageUp') {
       e.preventDefault();
@@ -8487,6 +8723,13 @@ function syncP2WaterEngine(on) {
 goToStep(0, true);
 goToP2Step(0, true);
 goToP3Step(0, true);
+// 首屏空闲后立刻按章节顺序 Blob 预热核心 S 档视频（V03 → P3 三段），彻底跳过 HTTP 206 握手实现 0ms 秒播
+window.addEventListener('load', () => {
+  setTimeout(() => {
+    if (typeof warmP2OpeningVideos === 'function') warmP2OpeningVideos();
+    if (typeof warmP3KeyVideos === 'function') warmP3KeyVideos();
+  }, 500);
+}, { once: true });
 </script>
 </body>
 </html>

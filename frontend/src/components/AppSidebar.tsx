@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import { LogIn, LogOut, Menu, Settings, User, X } from 'lucide-react'
 import { useAuth } from '../stores/auth'
+import { preloadRoute } from '../routeLoaders'
 import './AppSidebar.css'
 
 interface AppSidebarProps {
@@ -280,18 +281,19 @@ export default function AppSidebar({
   ]
 
   const activeIndex = navItems.findIndex((item) => item.active)
-  const ActiveNavIcon =
-    activeIndex >= 0 ? navItems[activeIndex].icon : GalleryIcon
 
   const bladeRevealed = hoveredNavIndex !== null || bladeFocused
   const needleIndex = hoveredNavIndex !== null ? hoveredNavIndex : activeIndex
+  const lastNeedleIndexRef = useRef<number>(0)
+  if (needleIndex >= 0) {
+    lastNeedleIndexRef.current = needleIndex
+  }
+  const needleY = (needleIndex >= 0 ? needleIndex : lastNeedleIndexRef.current) * 48 + 20
 
-  // 路由切换时自动关闭菜单与焦点态
+  // 路由切换时仅收起弹出菜单，保留悬停/聚焦状态以避免右侧标签闪烁
   useEffect(() => {
     setUserMenuOpen(false)
     setMobileMenuOpen(false)
-    setHoveredNavIndex(null)
-    setBladeFocused(false)
   }, [pathname])
 
   // 点击外部或按 Escape 关闭弹出菜单
@@ -323,6 +325,11 @@ export default function AppSidebar({
   const goTo = (targetPath: string) => {
     setUserMenuOpen(false)
     setMobileMenuOpen(false)
+    preloadRoute(targetPath)
+    const current = location.pathname + location.search
+    if (current === targetPath || (targetPath === '/home' && location.pathname === '/')) {
+      return
+    }
     navigate(targetPath)
   }
 
@@ -347,7 +354,7 @@ export default function AppSidebar({
         }`}
         aria-label="主导航"
       >
-        {/* 顶部浮岛：静态 flow 形象 */}
+        {/* 顶部浮岛：静态 flow 形象（悬停气泡「介绍」，点击跳转落地页） */}
         <div
           className="as-top-island"
           aria-hidden={isAuthOverlay || undefined}
@@ -355,14 +362,16 @@ export default function AppSidebar({
           <button
             type="button"
             className="as-brand-btn"
-            aria-label="返回 flow 画廊"
+            aria-label="flow 介绍"
             tabIndex={isAuthOverlay ? -1 : undefined}
-            onClick={() => goTo('/home')}
+            onClick={() => {
+              window.location.assign('/landing/')
+            }}
           >
             <FlowEmblem size={32} />
           </button>
-          <span className="as-float-brand-wordmark" aria-hidden="true">
-            flow
+          <span className="as-brand-bubble" aria-hidden="true">
+            介绍
           </span>
         </div>
 
@@ -383,20 +392,86 @@ export default function AppSidebar({
             aria-hidden="true"
             initial={false}
             animate={{
-              y: needleIndex >= 0 ? needleIndex * 48 + 20 : 20,
+              y: needleY,
               opacity:
                 needleIndex < 0 ? 0 : hoveredNavIndex !== null ? 0.96 : 0.42,
               scaleY: hoveredNavIndex !== null ? 1.2 : 0.85,
             }}
             transition={{
               type: 'spring',
-              stiffness: 460,
-              damping: 34,
-              mass: 0.65,
+              stiffness: 420,
+              damping: 32,
+              mass: 0.68,
             }}
           />
 
           <div className="as-blade-slots">
+            {/* 悬停幽灵滑块（确定性 CSS px 位移，规避 body zoom 对 layoutId FLIP 的缩放失真） */}
+            <AnimatePresence>
+              {hoveredNavIndex !== null && (
+                <motion.span
+                  key="as-hover-pill"
+                  className="as-hover-pill"
+                  aria-hidden="true"
+                  initial={{
+                    y: hoveredNavIndex * 48 + 1,
+                    opacity: 0,
+                    scale: 0.92,
+                  }}
+                  animate={{
+                    y: hoveredNavIndex * 48 + 1,
+                    opacity: hoveredNavIndex === activeIndex ? 0 : 1,
+                    scale: 1,
+                  }}
+                  exit={{ opacity: 0, scale: 0.92 }}
+                  transition={{
+                    y: {
+                      type: 'spring',
+                      stiffness: 460,
+                      damping: 34,
+                      mass: 0.65,
+                    },
+                    opacity: { duration: 0.14 },
+                    scale: { duration: 0.16 },
+                  }}
+                />
+              )}
+            </AnimatePresence>
+
+            {/* 激活态建筑微斜切纯白滑块（纯确定性 y 弹簧，零 FLIP 失真） */}
+            <AnimatePresence>
+              {activeIndex >= 0 && (
+                <motion.span
+                  key="as-active-pill"
+                  className="as-active-pill"
+                  aria-hidden="true"
+                  initial={{
+                    y: activeIndex * 48 + 1,
+                    opacity: 0,
+                    scale: 0.78,
+                  }}
+                  animate={{
+                    y: activeIndex * 48 + 1,
+                    opacity: 1,
+                    scale: 1,
+                  }}
+                  exit={{ opacity: 0, scale: 0.78 }}
+                  transition={{
+                    y: {
+                      type: 'spring',
+                      stiffness: 380,
+                      damping: 32,
+                      mass: 0.78,
+                    },
+                    opacity: { duration: 0.18, ease: [0.22, 1, 0.36, 1] },
+                    scale: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
+                  }}
+                >
+                  <span className="as-active-slab" />
+                </motion.span>
+              )}
+            </AnimatePresence>
+
             {navItems.map((item, idx) => {
               const Icon = item.icon
               return (
@@ -408,23 +483,14 @@ export default function AppSidebar({
                   }`}
                   aria-current={item.active ? 'page' : undefined}
                   aria-label={item.label}
-                  onMouseEnter={() => setHoveredNavIndex(idx)}
+                  onMouseEnter={() => {
+                    setHoveredNavIndex(idx)
+                    preloadRoute(item.path)
+                  }}
+                  onFocus={() => preloadRoute(item.path)}
+                  onPointerDown={() => preloadRoute(item.path)}
                   onClick={() => goTo(item.path)}
                 >
-                  {item.active && (
-                    <motion.span
-                      layoutId="as-blade-active-pill"
-                      className="as-active-pill"
-                      transition={{
-                        type: 'spring',
-                        stiffness: 440,
-                        damping: 32,
-                        mass: 0.72,
-                      }}
-                    >
-                      <span className="as-active-slab" />
-                    </motion.span>
-                  )}
                   <span className="as-nav-icon">
                     <Icon active={item.active} size={20} />
                   </span>
@@ -460,9 +526,12 @@ export default function AppSidebar({
                       }}
                       exit={{ opacity: 0, x: -6 }}
                       transition={{
-                        duration: 0.2,
-                        delay: idx * 0.03,
-                        ease: [0.22, 1, 0.36, 1],
+                        x: { type: 'spring', stiffness: 480, damping: 34 },
+                        opacity: {
+                          duration: 0.16,
+                          delay: idx * 0.02,
+                          ease: [0.22, 1, 0.36, 1],
+                        },
                       }}
                     >
                       <span className="as-blade-label-dash" />
@@ -539,6 +608,8 @@ export default function AppSidebar({
                 type="button"
                 role="menuitem"
                 className={`as-um-item ${isSettingsActive ? 'is-active' : ''}`}
+                onMouseEnter={() => preloadRoute('/settings')}
+                onFocus={() => preloadRoute('/settings')}
                 onClick={() => goTo('/settings')}
               >
                 <Settings size={15} strokeWidth={1.85} aria-hidden="true" />
@@ -566,13 +637,12 @@ export default function AppSidebar({
       <div className={`as-mobile-bar ${isCinema ? 'is-cinema' : 'is-standard'}`}>
         <button
           type="button"
-          className="as-mob-pill-btn"
+          className="as-mob-pill-btn is-icon-only"
           aria-label="打开导航菜单"
           aria-expanded={mobileMenuOpen}
           onClick={() => setMobileMenuOpen(true)}
         >
-          <ActiveNavIcon active size={16} />
-          <Menu size={15} strokeWidth={1.9} aria-hidden="true" />
+          <Menu size={17} strokeWidth={2} aria-hidden="true" />
         </button>
 
         {!isCinema && (
@@ -649,6 +719,8 @@ export default function AppSidebar({
                     <button
                       type="button"
                       className={`as-ms-link ${isSettingsActive ? 'is-active' : ''}`}
+                      onMouseEnter={() => preloadRoute('/settings')}
+                      onFocus={() => preloadRoute('/settings')}
                       onClick={() => goTo('/settings')}
                     >
                       <Settings size={17} strokeWidth={1.85} aria-hidden="true" />

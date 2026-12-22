@@ -39,6 +39,10 @@ public class GenerationJob {
     @Column(name = "target_id")
     private Long targetId;
 
+    /** 画布工作流节点 ID（targetType="WF_NODE" 时用于同项目多节点并行去重与实时状态投影） */
+    @Column(name = "wf_node_id", length = 64)
+    private String wfNodeId;
+
     /** 归属剧集 ID（用于按集统计积分消耗，null = 项目级/主体级生成） */
     @Column(name = "episode_id")
     private Long episodeId;

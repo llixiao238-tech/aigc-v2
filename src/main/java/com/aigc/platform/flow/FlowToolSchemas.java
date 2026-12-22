@@ -274,15 +274,16 @@ public final class FlowToolSchemas {
                             "node_ids", strArray("节点短号数组")
                     ), List.of("node_ids"))
             ),
-            // 16. 字幕反问澄清
+            // 16. 字幕反问澄清（支持画布视觉色卡/选项小卡）
             new ToolSpec(
                     "flow_clarify",
                     "flow.clarify",
                     "low",
-                    "仅强歧义且上下文无法判断时简短反问并高亮候选。",
+                    "仅强歧义且上下文无法判断时简短反问并高亮候选；涉及颜色/风格/材质等可选视觉方向时传 visual_swatches 在画布铺出视觉选项卡片。",
                     obj(ordered(
                             "question", prop("string", "极简反问<=24字"),
-                            "candidate_node_ids", strArray("候选短号数组")
+                            "candidate_node_ids", strArray("候选短号数组"),
+                            "visual_swatches", swatchArray("可选：2-4个画布视觉选项卡片[{label,color_hex}]，如墨绿/薄荷绿/橄榄绿/祖母绿")
                     ), List.of("question"))
             ),
             // 17. 工具箱按需识图
@@ -295,6 +296,43 @@ public final class FlowToolSchemas {
                             "target", prop("string", "图片节点短号"),
                             "question", prop("string", "风格或画面问题")
                     ), List.of("target", "question"))
+            ),
+            // 18. 全局语义检索定位（画布节点 + 项目正式素材 Vault）
+            new ToolSpec(
+                    "canvas_search_nodes",
+                    "canvas.search_nodes",
+                    "low",
+                    "跨画布与项目正式素材库按关键词/角色名/镜头号/模态检索并雷达高亮聚焦；first_only=true 定位首次出现分镜。",
+                    obj(ordered(
+                            "query", prop("string", "检索关键词或角色/镜头描述"),
+                            "modality", propEnum("可选模态过滤", List.of("ALL", "IMAGE", "VIDEO", "AUDIO", "DOC")),
+                            "first_only", prop("boolean", "是否仅聚焦首次出现项"),
+                            "pull_from_vault", prop("boolean", "画布未命中但正式素材命中时自动拉上画布，默认true")
+                    ), List.of("query"))
+            ),
+            // 19. 新旧版本分支对比容器（批量修改前保留旧版并排对照/同步播控/一键切换）
+            new ToolSpec(
+                    "canvas_branch_compare",
+                    "canvas.branch_compare",
+                    "low",
+                    "管理新旧版本对比分支框：snapshot_old 将目标旧版分镜克隆整理到左侧对照分支框；swap_branch 一键切换主/旧分支；sync_play 同步重播对比视频；clear 清理对比分支。",
+                    obj(ordered(
+                            "action", propEnum("动作", List.of("snapshot_old", "swap_branch", "sync_play", "clear")),
+                            "node_ids", strArray("目标节点短号数组"),
+                            "branch_label", prop("string", "可选：旧版分支名称，默认「旧版」")
+                    ), List.of("action"))
+            ),
+            // 20. 视频播控、时间轴语音打点与摄像头动作参考录制
+            new ToolSpec(
+                    "canvas_media_control",
+                    "canvas.media_control",
+                    "low",
+                    "控制焦点视频节点的播放/暂停、时间轴入出点标记(mark_in/mark_out/clear_marks)、成品全屏影院预览(hero_preview)或打开摄像头录制动作参考并自动接入原分镜(open_webcam)。",
+                    obj(ordered(
+                            "action", propEnum("动作", List.of("play", "pause", "mark_in", "mark_out", "clear_marks", "open_webcam", "hero_preview", "exit_hero_preview")),
+                            "target", prop("string", "可选：视频或图片节点短号，默认$FOCUS"),
+                            "time_sec", prop("number", "可选：显式指定秒数；省略则取当前播放头位置")
+                    ), List.of("action"))
             )
     );
 
@@ -366,6 +404,18 @@ public final class FlowToolSchemas {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("type", "array");
         m.put("items", obj(itemProps, List.of("source")));
+        m.put("description", desc);
+        return m;
+    }
+
+    private static Map<String, Object> swatchArray(String desc) {
+        Map<String, Object> itemProps = ordered(
+                "label", prop("string", "选项短名称如「薄荷绿」"),
+                "color_hex", prop("string", "十六进制色值如#98e2c6")
+        );
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", "array");
+        m.put("items", obj(itemProps, List.of("label")));
         m.put("description", desc);
         return m;
     }

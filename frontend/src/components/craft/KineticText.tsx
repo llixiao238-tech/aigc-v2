@@ -30,17 +30,19 @@ export function KineticText({
   if (mode === 'slot') {
     return (
       <span className={`craft-slot-trigger craft-slot-link ${className || ''}`} style={{ position: 'relative', ...style }} aria-label={text}>
-        <span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' }}>
-          {text}
-        </span>
-        <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-          {text.split('').map((c, i) => (
-            <span key={i} className="craft-slot-col" style={{ '--char-i': i } as React.CSSProperties}>
-              <span>{c === ' ' ? '\u00A0' : c}</span>
-              <span style={{ color: accentColor }}>{c === ' ' ? '\u00A0' : c}</span>
+        {text.split('').map((c, i) => {
+          const displayChar = c === ' ' ? '\u00A0' : c;
+          return (
+            <span
+              key={i}
+              className="craft-slot-col"
+              data-char={displayChar}
+              style={{ '--char-i': i, '--slot-accent': accentColor } as React.CSSProperties}
+            >
+              <span>{displayChar}</span>
             </span>
-          ))}
-        </span>
+          );
+        })}
       </span>
     );
   }

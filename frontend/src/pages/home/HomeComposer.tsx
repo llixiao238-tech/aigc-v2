@@ -14,7 +14,6 @@ import {
   type ModelCatalogItem,
 } from '../workspace/modelCatalog'
 import {
-  AGENT_REF_MAP,
   type AgentRefGroupKey,
   type HomeUserRef,
 } from './homeData'
@@ -56,7 +55,7 @@ interface BrowserSpeechRecognition {
   continuous: boolean
   interimResults: boolean
   onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> }) => void) | null
-  onerror: (() => void) | null
+  onerror: ((ev: { error?: string }) => void) | null
   onend: (() => void) | null
   start: () => void
   stop: () => void
@@ -77,7 +76,6 @@ export default function HomeComposer({
   onRemoveUserRef,
   agentRefIds,
   onToggleAgentRef,
-  onRemoveAgentRef,
   onToggleDemoAsUserRef,
   fileInputRef,
   textareaRef,
@@ -103,11 +101,6 @@ export default function HomeComposer({
   )
   const mediaKind: 'image' | 'video' = currentModel.outputKind === 'VIDEO' ? 'video' : 'image'
 
-  const selectedAgentRefs = useMemo(
-    () => agentRefIds.map((id) => AGENT_REF_MAP.get(id)).filter((v): v is NonNullable<typeof v> => Boolean(v)),
-    [agentRefIds],
-  )
-
   const userRefUrls = useMemo(() => new Set(userRefs.map((r) => r.url)), [userRefs])
 
   const hasAnyContent = prompt.trim().length > 0 || userRefs.length > 0 || agentRefIds.length > 0
@@ -120,31 +113,35 @@ export default function HomeComposer({
     return () => window.clearTimeout(t)
   }, [pulseSeq])
 
-  // 自动适配水平输入框高度（保持修长横条比例，不撑成笨重方块）
+  // 自动适配水平输入框高度 + 同步测量内部高度（避免 body { zoom: 1.2 } 或展开瞬间高度卡在 64px 裁切顶部参考轨）
   useLayoutEffect(() => {
-    if (!expanded) return
     const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    const next = Math.max(44, Math.min(116, el.scrollHeight))
-    el.style.height = `${next}px`
-  }, [prompt, expanded, textareaRef])
+    if (expanded && el) {
+      el.style.height = 'auto'
+      const next = Math.max(44, Math.min(168, el.scrollHeight))
+      el.style.height = `${next}px`
+    }
 
-  // 使用未缩放的 offsetHeight 同步测量内部高度，避免 body { zoom: 1.2 } 下过渡失真
-  useLayoutEffect(() => {
     const inner = innerRef.current
     if (!inner) return
     const measure = () => {
-      const nextH = inner.offsetHeight
+      const nextH = Math.ceil(inner.scrollHeight)
       if (nextH > 0) {
         setDockHeight((prev) => (prev === nextH ? prev : nextH))
       }
     }
     measure()
+    const rafId = window.requestAnimationFrame(measure)
     const ro = new ResizeObserver(measure)
     ro.observe(inner)
-    return () => ro.disconnect()
-  }, [expanded, prompt, userRefs.length, agentRefIds.length])
+    if (expanded && el) ro.observe(el)
+    window.addEventListener('resize', measure)
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      ro.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [expanded, prompt, userRefs.length, agentRefIds.length, textareaRef])
 
   // 首帧后再开启形变过渡，防止页面刚加载时出现多余弹性跳动
   useEffect(() => {
@@ -194,6 +191,13 @@ export default function HomeComposer({
       return
     }
 
+    if (!window.isSecureContext) {
+      onExpandedChange(true)
+      onToast('当前为 HTTP 连接，浏览器限制麦克风语音识别，已切换为文字输入')
+      window.setTimeout(() => textareaRef.current?.focus(), 60)
+      return
+    }
+
     const w = window as unknown as {
       SpeechRecognition?: new () => BrowserSpeechRecognition
       webkitSpeechRecognition?: new () => BrowserSpeechRecognition
@@ -220,9 +224,21 @@ export default function HomeComposer({
       onPromptChange(merged)
       if (!expanded && merged) onExpandedChange(true)
     }
-    rec.onerror = () => {
+    rec.onerror = (ev) => {
       setListening(false)
       speechRef.current = null
+      onExpandedChange(true)
+      const errCode = ev?.error || ''
+      if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+        onToast('未获得麦克风权限，已为你展开文字输入')
+      } else if (errCode === 'network') {
+        onToast('当前网络暂不支持浏览器语音服务，请直接输入文字')
+      } else if (errCode === 'no-speech') {
+        onToast('未检测到语音输入，请重试')
+      } else {
+        onToast('语音输入暂不可用，已为你展开文字输入')
+      }
+      window.setTimeout(() => textareaRef.current?.focus(), 60)
     }
     rec.onend = () => {
       setListening(false)
@@ -250,7 +266,7 @@ export default function HomeComposer({
         type="file"
         accept="image/*,video/*"
         multiple
-        style={{ display: 'none' }}
+        className="fh-sr-only"
         onChange={(e) => {
           onAttachFiles(e.target.files)
           e.target.value = ''
@@ -384,46 +400,9 @@ export default function HomeComposer({
                 )}
               </div>
 
-              {/* 右侧起排：风格与专业影像词库预设（单张代表图预览；点击按钮打开大画幅二级界面） */}
+              {/* 右侧起排：专业影像词库入口（不展示术语缩略图，仅点击打开二级界面） */}
               <div className="fh-ref-side is-right" aria-label="风格与影像词库">
                 <div className="fh-ref-list is-right">
-                  {selectedAgentRefs.map((preset) => (
-                    <div
-                      key={preset.id}
-                      role="button"
-                      tabIndex={0}
-                      className="fh-agent-sq-tile"
-                      title={`${preset.groupLabel} · ${preset.label}（点击查看详情）`}
-                      aria-label={`${preset.groupLabel} · ${preset.label}`}
-                      onClick={() => {
-                        setAgentGroup(preset.group)
-                        setAgentDetailPresetId(preset.id)
-                        setOpenPop('agentRef')
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          setAgentGroup(preset.group)
-                          setAgentDetailPresetId(preset.id)
-                          setOpenPop('agentRef')
-                        }
-                      }}
-                    >
-                      <img src={preset.demos[0].url} alt="" loading="lazy" draggable={false} />
-                      <button
-                        type="button"
-                        className="fh-user-ref-rm"
-                        aria-label={`移除 ${preset.label}`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onRemoveAgentRef(preset.id)
-                        }}
-                      >
-                        <X size={9} strokeWidth={2.6} />
-                      </button>
-                    </div>
-                  ))}
-
                   <button
                     type="button"
                     className={`fh-agent-menu-btn ${openPop === 'agentRef' ? 'is-open' : ''}`}

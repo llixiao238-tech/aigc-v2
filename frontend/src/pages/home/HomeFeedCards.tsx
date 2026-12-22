@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronDown, Volume2, VolumeX } from 'lucide-react'
+import ProgressiveImage from '../../components/ProgressiveImage'
+import { resolveMediaUrl } from '../../lib/mediaUrl'
+import { HOME_LQIP_MAP } from './lqipMap.generated'
 import type { HomeComposerSeed, HomeHeroItem, HomeWaterfallItem } from './homeData'
 
 /* ============================================================================
@@ -21,31 +24,49 @@ export function HomeHeroRow({
   const videoRef = useRef<HTMLVideoElement>(null)
   const [promptExpanded, setPromptExpanded] = useState(false)
   const [muted, setMuted] = useState(true)
+  const [stageInView, setStageInView] = useState(Boolean(item.eager))
+  const [videoReady, setVideoReady] = useState(false)
   /** 当前在大图区展示的参考素材 ID；null 表示大卡展示成品本身 */
   const [activeRefId, setActiveRefId] = useState<string | null>(null)
 
   const activeRef = activeRefId ? item.references.find((r) => r.id === activeRefId) ?? null : null
   const showingFinal = !activeRef
 
-  // 仅当 Hero 大卡当前展示视频成品且进入视口时静音流畅播放，离屏或切看参考图即暂停
+  // 仅当 Hero 大卡当前展示视频成品且进入预缓冲范围时挂载视频源（首个 Hero 立即以最高优先级缓冲）
   useEffect(() => {
-    if (!showingFinal || item.mediaKind !== 'video' || !item.videoSrc) return
+    if (!showingFinal || item.mediaKind !== 'video' || !item.videoSrc) {
+      setVideoReady(false)
+      return
+    }
     const el = stageRef.current
-    const vid = videoRef.current
-    if (!el || !vid) return
+    if (!el) return
 
-    const io = new IntersectionObserver(
+    const preloadIo = new IntersectionObserver(
       ([entry]) => {
-        if (entry.isIntersecting) {
+        if (entry.isIntersecting) setStageInView(true)
+      },
+      { rootMargin: '950px 0px', threshold: 0.01 },
+    )
+    const playIo = new IntersectionObserver(
+      ([entry]) => {
+        const visible = entry.isIntersecting
+        if (visible) setStageInView(true)
+        const vid = videoRef.current
+        if (!vid) return
+        if (visible) {
           vid.play().catch(() => {})
         } else {
           vid.pause()
         }
       },
-      { threshold: 0.25 },
+      { rootMargin: '120px 0px', threshold: 0.08 },
     )
-    io.observe(el)
-    return () => io.disconnect()
+    preloadIo.observe(el)
+    playIo.observe(el)
+    return () => {
+      preloadIo.disconnect()
+      playIo.disconnect()
+    }
   }, [showingFinal, item.mediaKind, item.videoSrc])
 
   // 右栏展示列表：若正在查看某参考素材，则将「成品」固定置于右栏顶部，其余参考依次顺排
@@ -108,51 +129,58 @@ export function HomeHeroRow({
       {/* 左侧 16:9 主画幅 */}
       <div
         ref={stageRef}
-        role="button"
-        tabIndex={0}
         className={`fh-hero-stage ${promptExpanded ? 'is-prompt-expanded' : ''}`}
-        onClick={emitPick}
         onMouseLeave={() => setPromptExpanded(false)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            emitPick()
-          }
-        }}
       >
+        <button
+          type="button"
+          className="fh-hero-hitarea"
+          aria-label={`载入作品配方 · ${item.modelDisplay}`}
+          onClick={emitPick}
+        />
         {showingFinal ? (
           item.mediaKind === 'video' && item.videoSrc ? (
-            <video
-              key={`${item.id}-stage-video`}
-              ref={videoRef}
-              className="fh-hero-media fh-hero-stage-swap"
-              src={item.videoSrc}
-              poster={item.image}
-              muted={muted}
-              loop
-              playsInline
-              preload="metadata"
-            />
+            <>
+              <ProgressiveImage
+                key={`${item.id}-stage-poster`}
+                className="fh-hero-media fh-hero-stage-swap"
+                src={item.image}
+                lqip={HOME_LQIP_MAP[item.image]}
+                priority={Boolean(item.eager)}
+                alt=""
+              />
+              <video
+                key={`${item.id}-stage-video`}
+                ref={videoRef}
+                className={`fh-hero-media fh-video-overlay ${videoReady ? 'is-ready' : ''}`}
+                src={stageInView ? resolveMediaUrl(item.videoSrc) : undefined}
+                poster={resolveMediaUrl(item.image)}
+                muted={muted}
+                loop
+                playsInline
+                preload={stageInView ? 'auto' : 'none'}
+                onCanPlay={() => setVideoReady(true)}
+                onLoadedData={() => setVideoReady(true)}
+              />
+            </>
           ) : (
-            <img
+            <ProgressiveImage
               key={`${item.id}-stage-final`}
               className="fh-hero-media fh-hero-stage-swap"
               src={item.image}
+              lqip={HOME_LQIP_MAP[item.image]}
+              priority={Boolean(item.eager)}
               alt=""
-              loading="eager"
-              decoding="async"
-              draggable={false}
             />
           )
         ) : (
-          <img
+          <ProgressiveImage
             key={`ref-stage-${activeRef.id}`}
             className="fh-hero-media fh-hero-stage-swap"
             src={activeRef.url}
+            lqip={HOME_LQIP_MAP[activeRef.url]}
+            priority
             alt={activeRef.name}
-            loading="eager"
-            decoding="async"
-            draggable={false}
           />
         )}
 
@@ -181,29 +209,21 @@ export function HomeHeroRow({
 
         {/* 左下角：无框透明阴影提示词（展开/收起按钮置其右侧）+ 淡淡 credit 小字 */}
         <div className="fh-hero-overlay">
-          <div
+          <button
+            type="button"
             className={`fh-hero-prompt-box ${promptExpanded ? 'is-expanded' : ''}`}
             onClick={(e) => {
               e.stopPropagation()
               setPromptExpanded((v) => !v)
             }}
-            role="button"
-            tabIndex={0}
             aria-expanded={promptExpanded}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                e.stopPropagation()
-                setPromptExpanded((v) => !v)
-              }
-            }}
           >
-            <p className="fh-hero-prompt-text">{item.prompt}</p>
+            <span className="fh-hero-prompt-text">{item.prompt}</span>
             <span className="fh-hero-prompt-toggle">
               <span>{promptExpanded ? '收起' : '展开'}</span>
               <ChevronDown size={12} strokeWidth={2} className="fh-hero-prompt-caret" />
             </span>
-          </div>
+          </button>
 
           <span className="fh-card-credit">created by flow · {item.modelDisplay}</span>
         </div>
@@ -224,27 +244,13 @@ export function HomeHeroRow({
               title={slot.isFinalSlot ? '点击切回 16:9 成品' : `点击大图查看参考：${slot.name}`}
               aria-label={slot.isFinalSlot ? '切回成品预览' : `大图查看参考：${slot.name}`}
             >
-              {slot.isFinalSlot && item.mediaKind === 'video' && item.videoSrc ? (
-                <video
-                  className="fh-hero-ref-media"
-                  src={item.videoSrc}
-                  poster={item.image}
-                  muted
-                  loop
-                  autoPlay
-                  playsInline
-                  preload="metadata"
-                />
-              ) : (
-                <img
-                  className="fh-hero-ref-media"
-                  src={slot.url}
-                  alt=""
-                  loading={item.eager ? 'eager' : 'lazy'}
-                  decoding="async"
-                  draggable={false}
-                />
-              )}
+              <ProgressiveImage
+                className="fh-hero-ref-media"
+                src={slot.isFinalSlot ? item.image : slot.url}
+                lqip={HOME_LQIP_MAP[slot.isFinalSlot ? item.image : slot.url]}
+                priority={Boolean(item.eager)}
+                alt=""
+              />
               {slot.isFinalSlot && <span className="fh-hero-slot-pill">成品</span>}
             </button>
           ))}
@@ -255,18 +261,48 @@ export function HomeHeroRow({
 }
 
 /* ============================================================================
+   比例解析工具（确保 9:16 / 3:4 / 1:1 / 4:3 / 16:9 / 21:9 全部按真实比例完整呈现）
+   ============================================================================ */
+
+function parseRatioNumber(ratio: string): number {
+  const m = String(ratio || '').trim().match(/^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/)
+  if (!m) return 16 / 9
+  const w = Number(m[1])
+  const h = Number(m[2])
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return 16 / 9
+  return w / h
+}
+
+function toCssAspectRatio(ratio: string): string {
+  const m = String(ratio || '').trim().match(/^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/)
+  if (!m) return '16 / 9'
+  return `${m[1]} / ${m[2]}`
+}
+
+function getMasonryColCount(): number {
+  if (typeof window === 'undefined') return 3
+  if (window.innerWidth <= 720) return 1
+  if (window.innerWidth <= 1024) return 2
+  return 3
+}
+
+/* ============================================================================
    2A. 瀑布流编辑类卡片：悬停实时垂直分隔线（Before / After Split）
-   - 支持双图与同步双视频分屏（原片 ↔ 编辑成品同帧对照）
+   - 支持双图与同步双视频分屏（原片 ↔ 编辑成品同帧实时同步播放）
    - rAF 阻尼插值直接驱动 CSS 变量 --split，悬停 0 重渲染、丝滑跟手
    ============================================================================ */
 
 function EditSplitCard({
   item,
+  aspectRatio,
+  flexGrow,
   colIndex,
   justPicked,
   onPick,
 }: {
   item: HomeWaterfallItem
+  aspectRatio: string
+  flexGrow: number
   colIndex: number
   justPicked: boolean
   onPick: () => void
@@ -274,14 +310,21 @@ function EditSplitCard({
   const cardRef = useRef<HTMLDivElement>(null)
   const beforeVidRef = useRef<HTMLVideoElement>(null)
   const afterVidRef = useRef<HTMLVideoElement>(null)
+  const inViewRef = useRef(false)
   const rafRef = useRef<number | null>(null)
   const currentSplitRef = useRef(0)
   const targetSplitRef = useRef(0)
   const currentSplitYRef = useRef(0.5)
   const targetSplitYRef = useRef(0.5)
   const [active, setActive] = useState(false)
+  const [nearView, setNearView] = useState(false)
+  const [loadBefore, setLoadBefore] = useState(false)
+  const [afterReady, setAfterReady] = useState(false)
+  const [beforeReady, setBeforeReady] = useState(false)
 
   const hasDualVideo = Boolean(item.beforeVideoSrc && item.afterVideoSrc)
+  // 成片先抢满带宽秒播；等成片 canplay 或用户悬停分屏时再挂载 beforeVideoSrc
+  const shouldLoadBefore = nearView && (afterReady || active || loadBefore)
 
   const runLerp = useCallback(() => {
     const el = cardRef.current
@@ -319,47 +362,137 @@ function EditSplitCard({
     [runLerp],
   )
 
-  // 视频类卡片在视口内轻静播成品；悬停分屏时同步两侧时间轴
+  const alignBeforeToAfter = useCallback((bv: HTMLVideoElement, av: HTMLVideoElement) => {
+    const maxBefore = Number.isFinite(bv.duration) && bv.duration > 0.1
+      ? Math.max(0, bv.duration - 0.04)
+      : av.currentTime
+    const target = Math.max(0, Math.min(av.currentTime, maxBefore))
+    try {
+      bv.currentTime = target
+    } catch {
+      // 忽略未就绪状态
+    }
+  }, [])
+
+  const syncVideosForSplit = useCallback(() => {
+    const bv = beforeVidRef.current
+    const av = afterVidRef.current
+    if (!bv || !av) return
+    if (bv.readyState >= 1 && av.readyState >= 1 && Math.abs(bv.currentTime - av.currentTime) > 0.12) {
+      alignBeforeToAfter(bv, av)
+    }
+    bv.playbackRate = 1
+    av.play().catch(() => {})
+    bv.play().catch(() => {})
+  }, [alignBeforeToAfter])
+
+  // 在视口内（含预缓冲边距）持续双视频同帧同步播放，离屏同时暂停
   useEffect(() => {
     if (!hasDualVideo) return
     const el = cardRef.current
     const afterV = afterVidRef.current
-    if (!el || !afterV) return
+    const beforeV = beforeVidRef.current
+    if (!el || !afterV || !beforeV) return
+
+    const startBoth = () => {
+      if (!inViewRef.current) return
+      syncVideosForSplit()
+    }
+
+    const handleEnded = () => {
+      if (!inViewRef.current) return
+      try {
+        afterV.currentTime = 0
+        beforeV.currentTime = 0
+      } catch {
+        // 忽略未就绪状态
+      }
+      beforeV.playbackRate = 1
+      afterV.play().catch(() => {})
+      beforeV.play().catch(() => {})
+    }
+
+    const handleReady = () => {
+      if (!inViewRef.current) return
+      if (beforeV.readyState >= 1 && afterV.readyState >= 1 && Math.abs(beforeV.currentTime - afterV.currentTime) > 0.12) {
+        alignBeforeToAfter(beforeV, afterV)
+      }
+      afterV.play().catch(() => {})
+      beforeV.play().catch(() => {})
+    }
+
+    afterV.addEventListener('ended', handleEnded)
+    afterV.addEventListener('loadeddata', handleReady)
+    afterV.addEventListener('canplay', handleReady)
+    beforeV.addEventListener('loadeddata', handleReady)
+    beforeV.addEventListener('canplay', handleReady)
+
+    const preloadIo = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setNearView(true)
+      },
+      { rootMargin: '800px 0px', threshold: 0.01 },
+    )
+
     const io = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) {
-          afterV.play().catch(() => {})
+          inViewRef.current = true
+          setNearView(true)
+          startBoth()
         } else {
+          inViewRef.current = false
+          beforeV.playbackRate = 1
           afterV.pause()
-          beforeVidRef.current?.pause()
+          beforeV.pause()
         }
       },
-      { threshold: 0.2 },
+      { rootMargin: '180px 0px', threshold: 0.05 },
     )
+    preloadIo.observe(el)
     io.observe(el)
-    return () => io.disconnect()
-  }, [hasDualVideo])
+
+    const syncTimer = window.setInterval(() => {
+      if (!inViewRef.current) return
+      if (afterV.paused && afterV.readyState >= 2) {
+        afterV.play().catch(() => {})
+      }
+      if (beforeV.paused && beforeV.readyState >= 2) {
+        alignBeforeToAfter(beforeV, afterV)
+        beforeV.play().catch(() => {})
+        return
+      }
+      if (!afterV.paused && !beforeV.paused && !beforeV.seeking && beforeV.readyState >= 2) {
+        const drift = afterV.currentTime - beforeV.currentTime
+        if (Math.abs(drift) > 0.22) {
+          alignBeforeToAfter(beforeV, afterV)
+          beforeV.playbackRate = 1
+        } else if (Math.abs(drift) > 0.05) {
+          beforeV.playbackRate = drift > 0 ? 1.06 : 0.94
+        } else if (beforeV.playbackRate !== 1) {
+          beforeV.playbackRate = 1
+        }
+      }
+    }, 250)
+
+    return () => {
+      preloadIo.disconnect()
+      io.disconnect()
+      window.clearInterval(syncTimer)
+      afterV.removeEventListener('ended', handleEnded)
+      afterV.removeEventListener('loadeddata', handleReady)
+      afterV.removeEventListener('canplay', handleReady)
+      beforeV.removeEventListener('loadeddata', handleReady)
+      beforeV.removeEventListener('canplay', handleReady)
+      beforeV.playbackRate = 1
+    }
+  }, [hasDualVideo, alignBeforeToAfter, syncVideosForSplit])
 
   useEffect(() => {
     return () => {
       if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current)
     }
   }, [])
-
-  const syncVideosForSplit = () => {
-    const bv = beforeVidRef.current
-    const av = afterVidRef.current
-    if (!bv || !av) return
-    if (Math.abs(bv.currentTime - av.currentTime) > 0.08) {
-      try {
-        bv.currentTime = av.currentTime
-      } catch {
-        // 忽略未就绪状态
-      }
-    }
-    bv.play().catch(() => {})
-    av.play().catch(() => {})
-  }
 
   const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -370,7 +503,10 @@ function EditSplitCard({
     cardRef.current?.style.setProperty('--split', `${(currentSplitRef.current * 100).toFixed(2)}%`)
     cardRef.current?.style.setProperty('--split-y', `${(currentSplitYRef.current * 100).toFixed(2)}%`)
     setActive(true)
-    if (hasDualVideo) syncVideosForSplit()
+    if (hasDualVideo) {
+      setLoadBefore(true)
+      syncVideosForSplit()
+    }
     kickSplit(Math.max(0.06, Math.min(0.94, ratio)), Math.max(0.12, Math.min(0.88, ratioY)))
   }
 
@@ -384,9 +520,6 @@ function EditSplitCard({
   const handlePointerLeave = () => {
     setActive(false)
     kickSplit(0, 0.5)
-    if (hasDualVideo) {
-      beforeVidRef.current?.pause()
-    }
   }
 
   return (
@@ -394,10 +527,10 @@ function EditSplitCard({
       ref={cardRef}
       role="button"
       tabIndex={0}
-      className={`fh-wf-card fh-breath-item is-edit span-${item.span} ${active ? 'is-splitting' : ''} ${justPicked ? 'is-picked' : ''}`}
+      className={`fh-wf-card fh-breath-item is-edit ${active ? 'is-splitting' : ''} ${justPicked ? 'is-picked' : ''}`}
       data-breath-item="card"
       data-breath-col={String(colIndex)}
-      style={{ ['--split' as string]: '0%', ['--split-y' as string]: '50%' }}
+      style={{ aspectRatio, flexGrow, ['--split' as string]: '0%', ['--split-y' as string]: '50%' }}
       onPointerEnter={handlePointerEnter}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
@@ -412,24 +545,35 @@ function EditSplitCard({
       {/* 底层：编辑后的最终成片 */}
       <div className="fh-wf-layer">
         {hasDualVideo ? (
-          <video
-            ref={afterVidRef}
-            className="fh-wf-media"
-            src={item.afterVideoSrc}
-            poster={item.afterImage}
-            muted
-            loop
-            playsInline
-            preload="metadata"
-          />
+          <>
+            <ProgressiveImage
+              className="fh-wf-media"
+              src={item.afterImage || ''}
+              lqip={item.afterImage ? HOME_LQIP_MAP[item.afterImage] : undefined}
+              alt=""
+            />
+            <video
+              ref={afterVidRef}
+              className={`fh-wf-media fh-video-overlay ${afterReady ? 'is-ready' : ''}`}
+              src={nearView ? resolveMediaUrl(item.afterVideoSrc!) : undefined}
+              poster={item.afterImage ? resolveMediaUrl(item.afterImage) : undefined}
+              muted
+              loop={false}
+              playsInline
+              preload={nearView ? 'auto' : 'none'}
+              onCanPlay={() => {
+                setAfterReady(true)
+                setLoadBefore(true)
+              }}
+              onLoadedData={() => setAfterReady(true)}
+            />
+          </>
         ) : (
-          <img
+          <ProgressiveImage
             className="fh-wf-media"
-            src={item.afterImage}
+            src={item.afterImage || ''}
+            lqip={item.afterImage ? HOME_LQIP_MAP[item.afterImage] : undefined}
             alt=""
-            loading="lazy"
-            decoding="async"
-            draggable={false}
           />
         )}
       </div>
@@ -437,24 +581,32 @@ function EditSplitCard({
       {/* 顶层（左侧裁切显示）：编辑前原底图 / 原视频 */}
       <div className="fh-wf-before-clip" aria-hidden="true">
         {hasDualVideo ? (
-          <video
-            ref={beforeVidRef}
-            className="fh-wf-media"
-            src={item.beforeVideoSrc}
-            poster={item.beforeImage}
-            muted
-            loop
-            playsInline
-            preload="metadata"
-          />
+          <>
+            <ProgressiveImage
+              className="fh-wf-media"
+              src={item.beforeImage || ''}
+              lqip={item.beforeImage ? HOME_LQIP_MAP[item.beforeImage] : undefined}
+              alt=""
+            />
+            <video
+              ref={beforeVidRef}
+              className={`fh-wf-media fh-video-overlay ${beforeReady ? 'is-ready' : ''}`}
+              src={shouldLoadBefore ? resolveMediaUrl(item.beforeVideoSrc!) : undefined}
+              poster={item.beforeImage ? resolveMediaUrl(item.beforeImage) : undefined}
+              muted
+              loop={false}
+              playsInline
+              preload={shouldLoadBefore ? 'auto' : 'none'}
+              onCanPlay={() => setBeforeReady(true)}
+              onLoadedData={() => setBeforeReady(true)}
+            />
+          </>
         ) : (
-          <img
+          <ProgressiveImage
             className="fh-wf-media"
-            src={item.beforeImage}
+            src={item.beforeImage || ''}
+            lqip={item.beforeImage ? HOME_LQIP_MAP[item.beforeImage] : undefined}
             alt=""
-            loading="lazy"
-            decoding="async"
-            draggable={false}
           />
         )}
       </div>
@@ -485,11 +637,15 @@ function EditSplitCard({
 
 function GenerateScrubCard({
   item,
+  aspectRatio,
+  flexGrow,
   colIndex,
   justPicked,
   onPick,
 }: {
   item: HomeWaterfallItem
+  aspectRatio: string
+  flexGrow: number
   colIndex: number
   justPicked: boolean
   onPick: () => void
@@ -499,22 +655,54 @@ function GenerateScrubCard({
     : [{ url: item.image || '', tag: '成片', isFinal: true }]
   const finalIdx = frames.length - 1
 
+  const cardRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const [nearView, setNearView] = useState(false)
+  const [inView, setInView] = useState(false)
   const [hovering, setHovering] = useState(false)
+  const [hasHovered, setHasHovered] = useState(false)
+  const [videoReady, setVideoReady] = useState(false)
   const [activeIdx, setActiveIdx] = useState(finalIdx)
 
   const showingFinal = !hovering || activeIdx === finalIdx
 
-  // 视频成品在展示成片帧且悬停/入屏时顺滑播放
+  // 双层观察器：提前 750px 静默缓冲视频源，进视口才解码起播，兼顾秒播与解码器开销
+  useEffect(() => {
+    if (!item.videoSrc) return
+    const el = cardRef.current
+    if (!el) return
+    const preloadIo = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setNearView(true)
+      },
+      { rootMargin: '750px 0px', threshold: 0.01 },
+    )
+    const playIo = new IntersectionObserver(
+      ([entry]) => {
+        const visible = entry.isIntersecting
+        if (visible) setNearView(true)
+        setInView(visible)
+      },
+      { rootMargin: '120px 0px', threshold: 0.08 },
+    )
+    preloadIo.observe(el)
+    playIo.observe(el)
+    return () => {
+      preloadIo.disconnect()
+      playIo.disconnect()
+    }
+  }, [item.videoSrc])
+
+  // 视频成品仅在视口内且展示成片帧时顺滑播放
   useEffect(() => {
     const vid = videoRef.current
     if (!vid || !item.videoSrc) return
-    if (showingFinal) {
+    if (inView && showingFinal) {
       vid.play().catch(() => {})
     } else {
       vid.pause()
     }
-  }, [showingFinal, item.videoSrc])
+  }, [inView, showingFinal, item.videoSrc])
 
   const updateIndexFromPointer = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -525,15 +713,19 @@ function GenerateScrubCard({
 
   return (
     <div
+      ref={cardRef}
       role="button"
       tabIndex={0}
-      className={`fh-wf-card fh-breath-item is-generate span-${item.span} ${hovering ? 'is-scrubbing' : ''} ${justPicked ? 'is-picked' : ''}`}
+      className={`fh-wf-card fh-breath-item is-generate ${hovering ? 'is-scrubbing' : ''} ${justPicked ? 'is-picked' : ''}`}
       data-breath-item="card"
       data-breath-col={String(colIndex)}
+      style={{ aspectRatio, flexGrow }}
       onPointerEnter={(e) => {
+        setHasHovered(true)
         setHovering(true)
         updateIndexFromPointer(e)
       }}
+      onFocus={() => setHasHovered(true)}
       onPointerMove={updateIndexFromPointer}
       onPointerLeave={() => {
         setHovering(false)
@@ -547,10 +739,12 @@ function GenerateScrubCard({
         }
       }}
     >
-      {/* 预挂载全部扫览帧层，纯 GPU opacity 丝滑切帧、零闪烁 */}
+      {/* 首次仅挂载成品帧减少 5 倍并发请求；悬停/聚焦后懒挂载全部扫览帧，仍保持 GPU 瞬时切帧 */}
       <div className="fh-wf-layer">
         {frames.map((frame, idx) => {
-          const isCurrent = hovering ? idx === activeIdx : idx === finalIdx
+          const isFinal = idx === finalIdx
+          if (!hasHovered && !isFinal) return null
+          const isCurrent = hovering ? idx === activeIdx : isFinal
           const isVideoFinal = Boolean(frame.isFinal && item.videoSrc)
           return (
             <div
@@ -558,24 +752,33 @@ function GenerateScrubCard({
               className={`fh-scrub-frame ${isCurrent ? 'is-visible' : ''}`}
             >
               {isVideoFinal ? (
-                <video
-                  ref={videoRef}
-                  className="fh-wf-media"
-                  src={item.videoSrc}
-                  poster={frame.url}
-                  muted
-                  loop
-                  playsInline
-                  preload="metadata"
-                />
+                <>
+                  <ProgressiveImage
+                    className="fh-wf-media"
+                    src={frame.url}
+                    lqip={HOME_LQIP_MAP[frame.url]}
+                    alt=""
+                  />
+                  <video
+                    ref={videoRef}
+                    className={`fh-wf-media fh-video-overlay ${videoReady ? 'is-ready' : ''}`}
+                    src={nearView ? resolveMediaUrl(item.videoSrc!) : undefined}
+                    poster={resolveMediaUrl(frame.url)}
+                    muted
+                    loop
+                    playsInline
+                    preload={nearView ? 'auto' : 'none'}
+                    onCanPlay={() => setVideoReady(true)}
+                    onLoadedData={() => setVideoReady(true)}
+                  />
+                </>
               ) : (
-                <img
+                <ProgressiveImage
                   className="fh-wf-media"
                   src={frame.url}
+                  lqip={HOME_LQIP_MAP[frame.url]}
+                  priority={hasHovered && !isFinal}
                   alt=""
-                  loading="lazy"
-                  decoding="async"
-                  draggable={false}
                 />
               )}
             </div>
@@ -602,8 +805,116 @@ function GenerateScrubCard({
 }
 
 /* ============================================================================
-   3. 瀑布流区块容器（紧缝 10px · 12 列精编视觉节律）
+   3. 瀑布流区块容器（紧缝 10px · 多比例齐底均衡 Masonry）
    ============================================================================ */
+
+interface BalancedMasonryCard {
+  item: HomeWaterfallItem
+  aspectRatio: string
+  flexGrow: number
+}
+
+function distributeBalancedColumns(items: HomeWaterfallItem[], colCount: number): BalancedMasonryCard[][] {
+  if (colCount <= 1) {
+    return [
+      items.map((item) => {
+        const nat = parseRatioNumber(item.ratio)
+        return {
+          item,
+          aspectRatio: toCssAspectRatio(item.ratio),
+          flexGrow: Math.max(100, Math.round((1 / nat) * 1000)),
+        }
+      }),
+    ]
+  }
+
+  const GAP_UNIT = 0.024
+  const colHeight = (col: HomeWaterfallItem[]) =>
+    col.reduce((sum, it) => sum + 1 / parseRatioNumber(it.ratio), 0) + Math.max(0, col.length - 1) * GAP_UNIT
+
+  const cols: HomeWaterfallItem[][] = Array.from({ length: colCount }, () => [])
+  for (const item of items) {
+    let minIdx = 0
+    let minH = colHeight(cols[0])
+    for (let c = 1; c < colCount; c += 1) {
+      const h = colHeight(cols[c])
+      if (h < minH) {
+        minH = h
+        minIdx = c
+      }
+    }
+    cols[minIdx].push(item)
+  }
+
+  // 局部最优均衡：单卡移动 + 跨列交换，最大限度压平列高差
+  for (let pass = 0; pass < 40; pass += 1) {
+    let improved = false
+    const hs = cols.map(colHeight)
+    let curDiff = Math.max(...hs) - Math.min(...hs)
+
+    for (let c1 = 0; c1 < colCount && !improved; c1 += 1) {
+      if (cols[c1].length <= 1) continue
+      for (let i1 = 0; i1 < cols[c1].length && !improved; i1 += 1) {
+        for (let c2 = 0; c2 < colCount && !improved; c2 += 1) {
+          if (c1 === c2) continue
+          const [moved] = cols[c1].splice(i1, 1)
+          cols[c2].push(moved)
+          const nh = cols.map(colHeight)
+          const nextDiff = Math.max(...nh) - Math.min(...nh)
+          if (nextDiff < curDiff - 1e-6) {
+            curDiff = nextDiff
+            improved = true
+          } else {
+            cols[c2].pop()
+            cols[c1].splice(i1, 0, moved)
+          }
+        }
+      }
+    }
+
+    if (improved) continue
+
+    for (let c1 = 0; c1 < colCount && !improved; c1 += 1) {
+      for (let c2 = c1 + 1; c2 < colCount && !improved; c2 += 1) {
+        for (let i1 = 0; i1 < cols[c1].length && !improved; i1 += 1) {
+          for (let i2 = 0; i2 < cols[c2].length && !improved; i2 += 1) {
+            const tmp = cols[c1][i1]
+            cols[c1][i1] = cols[c2][i2]
+            cols[c2][i2] = tmp
+            const nh = cols.map(colHeight)
+            const nextDiff = Math.max(...nh) - Math.min(...nh)
+            if (nextDiff < curDiff - 1e-6) {
+              curDiff = nextDiff
+              improved = true
+            } else {
+              cols[c2][i2] = cols[c1][i1]
+              cols[c1][i1] = tmp
+            }
+          }
+        }
+      }
+    }
+
+    if (!improved) break
+  }
+
+  const finalHeights = cols.map(colHeight)
+  const maxH = Math.max(...finalHeights)
+
+  return cols.map((col) => {
+    const cardNat = col.reduce((sum, it) => sum + 1 / parseRatioNumber(it.ratio), 0)
+    const cardTarget = Math.max(0.2, maxH - Math.max(0, col.length - 1) * GAP_UNIT)
+    const scale = Math.max(0.86, Math.min(1.0, cardNat / cardTarget))
+    return col.map((item) => {
+      const nat = parseRatioNumber(item.ratio)
+      return {
+        item,
+        aspectRatio: (nat * scale).toFixed(4),
+        flexGrow: Math.max(100, Math.round((1 / nat) * 1000)),
+      }
+    })
+  })
+}
 
 export function HomeWaterfallBlock({
   items,
@@ -614,31 +925,63 @@ export function HomeWaterfallBlock({
   pickedCardId: string | null
   onPick: (seed: HomeComposerSeed, cardId: string) => void
 }) {
+  const [colCount, setColCount] = useState<number>(() => getMasonryColCount())
+
+  useEffect(() => {
+    const onResize = () => {
+      const next = getMasonryColCount()
+      setColCount((prev) => (prev === next ? prev : next))
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const columns = distributeBalancedColumns(items, colCount)
+
   return (
-    <section className="fh-wf-grid" aria-label="灵感作品瀑布流">
-      {items.map((item, idx) => {
-        const handlePick = () =>
-          onPick(
-            {
-              prompt: item.prompt,
-              modelId: item.modelId,
-              ratio: item.ratio,
-              resolution: item.resolution,
-              durationSec: item.durationSec ?? 5,
-              audioOn: item.audioOn ?? true,
-              userRefs: item.userRefs,
-              agentRefIds: item.agentRefIds,
-            },
-            item.id,
-          )
-        const isPicked = pickedCardId === item.id
-        const colIndex = idx % 3
-        return item.mode === 'edit' ? (
-          <EditSplitCard key={item.id} item={item} colIndex={colIndex} justPicked={isPicked} onPick={handlePick} />
-        ) : (
-          <GenerateScrubCard key={item.id} item={item} colIndex={colIndex} justPicked={isPicked} onPick={handlePick} />
-        )
-      })}
+    <section className="fh-wf-masonry" aria-label="灵感作品瀑布流">
+      {columns.map((colCards, colIdx) => (
+        <div key={colIdx} className="fh-wf-col">
+          {colCards.map(({ item, aspectRatio, flexGrow }) => {
+            const handlePick = () =>
+              onPick(
+                {
+                  prompt: item.prompt,
+                  modelId: item.modelId,
+                  ratio: item.ratio,
+                  resolution: item.resolution,
+                  durationSec: item.durationSec ?? 5,
+                  audioOn: item.audioOn ?? true,
+                  userRefs: item.userRefs,
+                  agentRefIds: item.agentRefIds,
+                },
+                item.id,
+              )
+            const isPicked = pickedCardId === item.id
+            return item.mode === 'edit' ? (
+              <EditSplitCard
+                key={item.id}
+                item={item}
+                aspectRatio={aspectRatio}
+                flexGrow={flexGrow}
+                colIndex={colIdx}
+                justPicked={isPicked}
+                onPick={handlePick}
+              />
+            ) : (
+              <GenerateScrubCard
+                key={item.id}
+                item={item}
+                aspectRatio={aspectRatio}
+                flexGrow={flexGrow}
+                colIndex={colIdx}
+                justPicked={isPicked}
+                onPick={handlePick}
+              />
+            )
+          })}
+        </div>
+      ))}
     </section>
   )
 }

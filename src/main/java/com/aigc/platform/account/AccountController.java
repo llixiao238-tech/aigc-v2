@@ -4,10 +4,13 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import com.aigc.platform.shared.token.TokenRecord;
@@ -41,6 +44,9 @@ public class AccountController {
     private final CourseRepository courseRepository;
     private final LessonRepository lessonRepository;
 
+    @Value("${app.account.self-register-enabled:false}")
+    private boolean selfRegisterEnabled;
+
     /**
      * 登录
      */
@@ -61,21 +67,27 @@ public class AccountController {
     }
 
     /**
-     * 自助注册（默认角色 STUDENT，初始赠送 1000 积分，注册后直接登录）
+     * 自助注册（默认关闭，内测期间仅由管理员开通账号）
      */
     @PostMapping("/register")
-    public Map<String, Object> register(@RequestBody LoginRequest request, HttpServletResponse response) {
+    public ResponseEntity<Map<String, Object>> register(@RequestBody LoginRequest request, HttpServletResponse response) {
+        if (!selfRegisterEnabled) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
+                    "code", "REGISTER_CLOSED",
+                    "message", "内测期间暂不开放自助注册，请提供联系方式获取内测账号，问题可联系 llixiao238@gmail.com"
+            ));
+        }
         UserAccount account = accountService.register(request.getUsername(), request.getPassword());
         String token = authInterceptor.createToken(account.getId());
         response.addCookie(AuthInterceptor.buildCookie(token, AuthInterceptor.TOKEN_TTL_SECONDS));
-        return Map.of(
+        return ResponseEntity.ok(Map.of(
                 "token", token,
                 "userId", account.getId(),
                 "username", account.getUsername(),
                 "role", account.getRole().name(),
                 "tokenBalance", account.getTokenBalance(),
                 "passwordResetRequired", Boolean.TRUE.equals(account.getPasswordResetRequired())
-        );
+        ));
     }
 
     /**

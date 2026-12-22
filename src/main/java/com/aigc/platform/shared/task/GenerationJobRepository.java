@@ -126,6 +126,20 @@ public interface GenerationJobRepository extends JpaRepository<GenerationJob, Lo
                                                   @Param("targetId") Long targetId);
 
     /**
+     * 画布节点级活跃任务查重（允许同一项目下不同 wfNodeId 真并行，仅拦截同一节点重复点击）
+     */
+    @Query("SELECT j FROM GenerationJob j WHERE j.type = :type AND j.targetType = :targetType AND j.targetId = :targetId AND j.wfNodeId = :wfNodeId AND j.status IN ('PENDING', 'RUNNING')")
+    List<GenerationJob> findActiveByTypeAndWfNode(@Param("type") JobType type,
+                                                  @Param("targetType") String targetType,
+                                                  @Param("targetId") Long targetId,
+                                                  @Param("wfNodeId") String wfNodeId);
+
+    /**
+     * 项目画布节点近期任务列表（用于无竞争投影每个节点的实时运行态）
+     */
+    List<GenerationJob> findTop120ByTargetTypeAndTargetIdOrderByCreatedAtDescIdDesc(String targetType, Long targetId);
+
+    /**
      * 失败任务列表（失败任务中心）
      */
     List<GenerationJob> findTop200ByStatusOrderByFinishedAtDesc(JobStatus status);

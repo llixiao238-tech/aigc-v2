@@ -1,7 +1,11 @@
 package com.aigc.platform.flow;
 
+import com.aigc.platform.account.RoleGuard;
+import com.aigc.platform.shared.common.BusinessException;
+import com.aigc.platform.shared.common.FileController;
 import com.aigc.platform.shared.context.UserContext;
 import com.aigc.platform.workshop.ProjectAccessGuard;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -22,9 +26,12 @@ import java.util.Map;
 public class FlowVoiceController {
 
     private final FlowFastRouterService routerService;
+    private final FlowRouterEngine routerEngine;
     private final FlowAsrProxyHandler asrProxyHandler;
     private final FlowTraceLogger traceLogger;
     private final ProjectAccessGuard accessGuard;
+    private final FileController fileController;
+    private final RoleGuard roleGuard;
 
     @GetMapping("/config")
     public Map<String, Object> getConfig() {
@@ -34,6 +41,8 @@ public class FlowVoiceController {
             asrProxyHandler.prewarmStandbyAsync();
         }
         Map<String, Object> out = new LinkedHashMap<>();
+        out.put("engineId", routerEngine.getEngineId());
+        out.put("supportsNativeAudio", routerEngine.supportsNativeAudio());
         out.put("asrConfigured", ds);
         out.put("dashscopeConfigured", ds);
         out.put("tokengineConfigured", tk);
@@ -54,8 +63,27 @@ public class FlowVoiceController {
     }
 
     @GetMapping("/trace/recent")
-    public Map<String, Object> recentTrace(@RequestParam(defaultValue = "100") int limit) {
-        List<Map<String, Object>> events = traceLogger.readRecent(limit);
+    public Map<String, Object> recentTrace(@RequestParam(defaultValue = "100") int limit,
+                                           HttpServletRequest request) {
+        boolean isStaff = false;
+        try {
+            roleGuard.requireStaff(request);
+            isStaff = true;
+        } catch (BusinessException ignored) {
+            // 普通用户仅允许查看自己的轨迹事件，禁止读取其他用户的语音转写
+        }
+        Long currentUid = UserContext.get();
+        List<Map<String, Object>> raw = traceLogger.readRecent(isStaff ? limit : Math.min(limit * 3, 300));
+        List<Map<String, Object>> events;
+        if (isStaff) {
+            events = raw;
+        } else {
+            String uidStr = currentUid == null ? "" : String.valueOf(currentUid);
+            events = raw.stream()
+                    .filter(ev -> uidStr.equals(String.valueOf(ev.get("uid"))))
+                    .limit(Math.max(1, Math.min(limit, 300)))
+                    .toList();
+        }
         return Map.of(
                 "file", FlowTraceLogger.TRACE_FILE_DISPLAY,
                 "count", events.size(),
@@ -71,7 +99,7 @@ public class FlowVoiceController {
     @PostMapping("/warmup")
     public Map<String, Object> warmup() {
         asrProxyHandler.prewarmStandbyAsync();
-        return routerService.warmup();
+        return routerEngine.warmup();
     }
 
     @PostMapping("/projects/{projectId}/route")
@@ -80,7 +108,7 @@ public class FlowVoiceController {
             @RequestBody FlowFastRouterService.FlowRouteRequest req
     ) {
         accessGuard.checkProject(projectId);
-        return routerService.route(projectId, req);
+        return routerEngine.route(projectId, req);
     }
 
     /**
@@ -97,7 +125,7 @@ public class FlowVoiceController {
         response.setHeader("X-Accel-Buffering", "no");
         response.setHeader("Cache-Control", "no-cache");
         SseEmitter emitter = new SseEmitter(30_000L);
-        routerService.routeStream(projectId, req, emitter);
+        routerEngine.routeStream(projectId, req, emitter);
         return emitter;
     }
 
@@ -107,7 +135,14 @@ public class FlowVoiceController {
             @RequestBody AnalyzeImageRequest req
     ) {
         accessGuard.checkProject(projectId);
-        String answer = routerService.analyzeStandaloneImage(req.getFileRef(), req.getQuestion());
+        String fileRef = req != null ? req.getFileRef() : null;
+        if (fileRef == null || fileRef.isBlank()) {
+            throw new BusinessException("INVALID", "缺少图片引用 fileRef");
+        }
+        if (!fileController.canAccess(fileRef, UserContext.get())) {
+            throw new BusinessException("FORBIDDEN", "无权访问该图片文件");
+        }
+        String answer = routerService.analyzeStandaloneImage(fileRef, req.getQuestion());
         return Map.of("answer", answer);
     }
 
