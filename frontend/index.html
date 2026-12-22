@@ -3,21 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <script>
-      // 防主题闪烁：首屏渲染前应用持久化主题
+      // 锁定纯黑白暗房主题
       (function () {
+        document.documentElement.dataset.theme = 'dark'
+        document.documentElement.style.colorScheme = 'dark'
         try {
-          var t = localStorage.getItem('aigc-theme') === 'light' ? 'light' : 'dark'
-          document.documentElement.dataset.theme = t
-          document.documentElement.style.colorScheme = t
+          localStorage.setItem('aigc-theme', 'dark')
         } catch (e) {
-          document.documentElement.dataset.theme = 'dark'
-          document.documentElement.style.colorScheme = 'dark'
+          /* ignore */
         }
       })()
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="flow — 全双工语音共场画布与确定性创作流引擎" />
-    <meta name="theme-color" content="#0a0a0a" />
+    <meta name="theme-color" content="#060606" />
     <title>flow · 语音共场创作画布</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />

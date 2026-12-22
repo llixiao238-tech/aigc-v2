@@ -77,54 +77,89 @@ function CoursesPage() {
   )
 }
 
-function AnimatedRoutes() {
+function AnimatedRoutes({ isAuthed }: { isAuthed: boolean }) {
   const location = useLocation()
-  // 个人域内部切换 tab 及资产/技能切换不触发整页闪烁，保持页面流畅挂载
-  const motionKey = location.pathname.startsWith('/settings')
-    ? '/settings'
-    : location.pathname.startsWith('/library') || location.pathname.startsWith('/skills')
-      ? '/library'
-      : location.pathname
+  const pathname = location.pathname
+
+  const isAuthGatedView =
+    !isAuthed &&
+    (pathname.startsWith('/workshop') ||
+      pathname.startsWith('/library') ||
+      pathname.startsWith('/skills') ||
+      pathname.startsWith('/settings') ||
+      pathname === '/account' ||
+      pathname === '/login' ||
+      pathname === '/register')
+
+  // 同一逻辑域内切换不触发整页闪烁；未登录态在画布/个性化/头像间切换复用同一登录舞台
+  const motionKey = isAuthGatedView
+    ? 'auth-gate'
+    : pathname === '/' || pathname === '/home'
+      ? '/home'
+      : pathname.startsWith('/settings')
+        ? '/settings'
+        : pathname.startsWith('/library') || pathname.startsWith('/skills')
+          ? '/library'
+          : pathname
+
+  const isFullViewportStage =
+    isAuthGatedView ||
+    pathname === '/' ||
+    pathname === '/home' ||
+    pathname === '/workshop' ||
+    pathname === '/workshop/'
 
   return (
     <AnimatePresence mode="wait">
       <motion.div
         key={motionKey}
-        initial={{ opacity: 0, y: 6 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -4 }}
-        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+        initial={{ opacity: 0, y: 6, scale: 0.992 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: -4, scale: 0.996 }}
+        transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
         style={{
           height: '100%',
-          overflow:
-            location.pathname === '/home' ||
-            location.pathname === '/workshop' ||
-            location.pathname === '/workshop/'
-              ? 'hidden'
-              : 'auto',
+          overflow: isFullViewportStage ? 'hidden' : 'auto',
         }}
       >
         <Suspense fallback={<PageLoading />}>
-          <Routes location={location}>
-            <Route path="/home" element={<HomePage />} />
-            <Route path="/workshop" element={<WorkshopPage />} />
-            <Route path="/workshop/:projectId" element={<ProjectWorkspacePage />} />
-            <Route path="/workshop/:projectId/workspace" element={<LegacyWorkspaceRedirect />} />
-            <Route path="/workshop/:projectId/episodes/:eid/director" element={<DirectorConsole />} />
-            <Route path="/workshop/:projectId/episode/:eid/director" element={<LegacyDirectorRedirect />} />
-            <Route path="/workshop/:projectId/episodes/:eid" element={<LegacyWorkspaceRedirect />} />
-            <Route path="/workshop/:projectId/episode/:eid" element={<LegacyWorkspaceRedirect />} />
-            <Route path="/library" element={<LibraryPage />} />
-            <Route path="/skills" element={<LibraryPage initialTab="skills" />} />
-            <Route path="/courses" element={<CoursesPage />} />
-            <Route path="/settings/courses" element={<Navigate to="/courses" replace />} />
-            <Route path="/settings/*" element={<AccountPage />} />
-            <Route path="/account" element={<Navigate to="/settings" replace />} />
-            <Route path="/teach" element={<RequireStaff><AdminPage plane="teach" /></RequireStaff>} />
-            <Route path="/console" element={<RequireAdmin><AdminPage plane="console" /></RequireAdmin>} />
-            <Route path="/admin" element={<LegacyAdminRedirect />} />
-            <Route path="*" element={<Navigate to="/home" replace />} />
-          </Routes>
+          {isAuthed ? (
+            <Routes location={location}>
+              <Route path="/" element={<Navigate to="/home" replace />} />
+              <Route path="/home" element={<HomePage />} />
+              <Route path="/workshop" element={<WorkshopPage />} />
+              <Route path="/workshop/:projectId" element={<ProjectWorkspacePage />} />
+              <Route path="/workshop/:projectId/workspace" element={<LegacyWorkspaceRedirect />} />
+              <Route path="/workshop/:projectId/episodes/:eid/director" element={<DirectorConsole />} />
+              <Route path="/workshop/:projectId/episode/:eid/director" element={<LegacyDirectorRedirect />} />
+              <Route path="/workshop/:projectId/episodes/:eid" element={<LegacyWorkspaceRedirect />} />
+              <Route path="/workshop/:projectId/episode/:eid" element={<LegacyWorkspaceRedirect />} />
+              <Route path="/library" element={<LibraryPage />} />
+              <Route path="/skills" element={<LibraryPage initialTab="skills" />} />
+              <Route path="/courses" element={<CoursesPage />} />
+              <Route path="/settings/courses" element={<Navigate to="/courses" replace />} />
+              <Route path="/settings/*" element={<AccountPage />} />
+              <Route path="/account" element={<Navigate to="/settings" replace />} />
+              <Route path="/teach" element={<RequireStaff><AdminPage plane="teach" /></RequireStaff>} />
+              <Route path="/console" element={<RequireAdmin><AdminPage plane="console" /></RequireAdmin>} />
+              <Route path="/admin" element={<LegacyAdminRedirect />} />
+              <Route path="*" element={<Navigate to="/home" replace />} />
+            </Routes>
+          ) : (
+            <Routes location={location}>
+              <Route path="/" element={<Navigate to="/home" replace />} />
+              <Route path="/home" element={<HomePage />} />
+              <Route path="/workshop" element={<LoginPage redirectTo="/workshop" />} />
+              <Route path="/workshop/*" element={<LoginPage redirectTo={pathname} />} />
+              <Route path="/library" element={<LoginPage redirectTo="/library" />} />
+              <Route path="/skills" element={<LoginPage redirectTo="/skills" />} />
+              <Route path="/settings/*" element={<LoginPage redirectTo="/settings" />} />
+              <Route path="/account" element={<LoginPage redirectTo="/settings" />} />
+              <Route path="/login" element={<LoginPage initialMode="login" />} />
+              <Route path="/register" element={<LoginPage initialMode="register" />} />
+              <Route path="*" element={<Navigate to="/home" replace />} />
+            </Routes>
+          )}
         </Suspense>
       </motion.div>
     </AnimatePresence>
@@ -144,37 +179,18 @@ export default function App() {
     )
   }
 
-  // 未登录态允许在 /home 预览首页与统一侧边导航栏，其余受保护路由导向登录页
-  if (!isAuthed) {
-    return (
-      <Routes>
-        <Route
-          path="/home"
-          element={
-            <Layout>
-              <Suspense fallback={<PageLoading />}>
-                <HomePage />
-              </Suspense>
-            </Layout>
-          }
-        />
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/register" element={<LoginPage initialMode="register" />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
-    )
-  }
-
   const isHome = location.pathname === '/home' || location.pathname === '/'
 
   return (
     <ToastProvider>
       <Layout>
-        <OnboardingProvider>
-          <AnimatedRoutes />
-          {!isHome && <TaskWidget />}
-          {!isHome && <TourOverlay />}
-        </OnboardingProvider>
+        <AnimatedRoutes isAuthed={isAuthed} />
+        {isAuthed && !isHome && (
+          <OnboardingProvider>
+            <TaskWidget />
+            <TourOverlay />
+          </OnboardingProvider>
+        )}
       </Layout>
     </ToastProvider>
   )

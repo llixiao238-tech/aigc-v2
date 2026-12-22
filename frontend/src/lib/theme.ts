@@ -1,32 +1,28 @@
-/* 主题模式（白天 / 夜间）工具 */
+/* 主题工具：全平台锁定纯黑白暗房模式 */
 
 export type ThemeMode = 'dark' | 'light'
 
 const STORAGE_KEY = 'aigc-theme'
 
-/** 读取持久化的主题，默认夜间模式 */
+/** 读取主题，全平台统一返回暗房模式 */
 export function getStoredTheme(): ThemeMode {
-  if (typeof window === 'undefined') return 'dark'
-  try {
-    return window.localStorage.getItem(STORAGE_KEY) === 'light' ? 'light' : 'dark'
-  } catch {
-    return 'dark'
-  }
+  return 'dark'
 }
 
-/** 将主题应用到 <html data-theme> 与 color-scheme */
-export function applyTheme(mode: ThemeMode) {
+/** 将暗房主题应用到 <html data-theme> 与 color-scheme */
+export function applyTheme(_mode?: ThemeMode) {
+  if (typeof document === 'undefined') return
   const root = document.documentElement
-  root.dataset.theme = mode
-  root.style.colorScheme = mode
+  root.dataset.theme = 'dark'
+  root.style.colorScheme = 'dark'
 }
 
-/** 持久化并应用主题 */
-export function setTheme(mode: ThemeMode) {
+/** 持久化并应用暗房主题 */
+export function setTheme(_mode?: ThemeMode) {
   try {
-    window.localStorage.setItem(STORAGE_KEY, mode)
+    window.localStorage.setItem(STORAGE_KEY, 'dark')
   } catch {
     /* 忽略隐私模式等存储失败 */
   }
-  applyTheme(mode)
+  applyTheme('dark')
 }

@@ -13,7 +13,6 @@ import {
   findModelCatalogItem,
   type ModelCatalogItem,
 } from '../workspace/modelCatalog'
-import { mediaSettingsSummary } from '../workspace/mediaRatios'
 import {
   AGENT_REF_MAP,
   type AgentRefGroupKey,
@@ -243,12 +242,6 @@ export default function HomeComposer({
     window.setTimeout(() => textareaRef.current?.focus(), 40)
   }
 
-  const compactSpec = mediaSettingsSummary(mediaKind, {
-    ratio: mediaParams.ratio,
-    resolution: mediaParams.resolution,
-    durationSec: mediaParams.durationSec,
-  })
-
   return (
     <div className="fh-dock-shell" aria-label="创作输入框">
       {/* 隐藏原生文件上传器 */}
@@ -301,25 +294,11 @@ export default function HomeComposer({
             <div className="fh-bar-input-slot">
               {!prompt.trim() && <span className="fh-breath-dot" aria-hidden="true" />}
               <span className={prompt.trim() ? 'fh-bar-val' : 'fh-bar-placeholder'}>
-                {prompt.trim() || '描述你的画面，或点击任意作品直接载入…'}
+                {prompt.trim() || '写下/说出灵感，点击画廊的作品了解其他创作者的创作方式'}
               </span>
             </div>
 
             <div className="fh-bar-right" onClick={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                className="fh-bar-spec-chip fh-tabular"
-                title="展开参数设置"
-                onClick={() => {
-                  onExpandedChange(true)
-                  setOpenPop('model')
-                }}
-              >
-                <span>{currentModel.shortName || currentModel.name}</span>
-                <span className="fh-bar-spec-sep">·</span>
-                <span>{compactSpec}</span>
-              </button>
-
               <button
                 type="button"
                 className={`fh-voice-btn ${listening ? 'is-live' : ''}`}

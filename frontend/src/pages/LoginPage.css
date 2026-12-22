@@ -708,13 +708,15 @@
 /* ============================================================================
    5. Responsive & Reduced Motion
    ============================================================================ */
-@media (max-width: 640px) {
+@media (max-width: 767px) {
   .fd-root {
     padding: 0;
   }
 
   .fd-canvas {
     border-radius: 0;
+    border: none;
+    box-shadow: none;
   }
 
   .fd-ui-layer {

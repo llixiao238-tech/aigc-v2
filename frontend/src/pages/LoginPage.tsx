@@ -9,6 +9,7 @@ type AuthStep = 'username' | 'password' | 'confirm'
 
 interface LoginPageProps {
   initialMode?: AuthMode
+  redirectTo?: string
 }
 
 interface AuthResponsePayload {
@@ -21,7 +22,7 @@ interface AuthResponsePayload {
   error?: string
 }
 
-export default function LoginPage({ initialMode = 'login' }: LoginPageProps) {
+export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPageProps) {
   const navigate = useNavigate()
   const location = useLocation()
   const { login } = useAuth()
@@ -210,9 +211,11 @@ export default function LoginPage({ initialMode = 'login' }: LoginPageProps) {
 
     const redirectParam = new URLSearchParams(location.search).get('redirect')
     const safeTarget =
-      redirectParam && redirectParam.startsWith('/') && !redirectParam.startsWith('//')
-        ? redirectParam
-        : '/home'
+      redirectTo && redirectTo.startsWith('/') && !redirectTo.startsWith('//')
+        ? redirectTo
+        : redirectParam && redirectParam.startsWith('/') && !redirectParam.startsWith('//')
+          ? redirectParam
+          : '/home'
 
     const finish = () => {
       login({
