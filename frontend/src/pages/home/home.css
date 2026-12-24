@@ -2233,11 +2233,140 @@
   border-radius: 999px;
 }
 
-/* 二级：3 列单张代表图画廊 + 居中纯名称 + 悬停中央动效加号 & 右下角打开图标 */
+/* 二级：全幅 4 列单张代表图画廊 + 8 维度单层交集筛选 */
+.fh-arm-panel.is-flat {
+  flex-direction: column;
+}
+
+.fh-arm-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.fh-arm-filter-btn:hover,
+.fh-arm-filter-btn.is-active {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+
+.fh-arm-filter-btn.has-selection {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: #ffffff;
+  color: #08080a;
+  font-weight: 650;
+}
+
+.fh-arm-filter-badge {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  background: #08080a;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.fh-arm-dim-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 0 24px 12px;
+  flex-shrink: 0;
+}
+
+.fh-arm-dim-chip {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.fh-arm-dim-chip:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+}
+
+.fh-arm-dim-chip.is-active {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #08080a;
+  font-weight: 650;
+}
+
+.fh-arm-dim-clear {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 12px;
+  transition: color 140ms ease;
+}
+
+.fh-arm-dim-clear:hover {
+  color: #ffffff;
+}
+
+.fh-arm-hero-dims {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.fh-arm-dim-pill {
+  height: 24px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(10, 10, 14, 0.42);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 11.5px;
+  font-weight: 550;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.fh-arm-dim-pill:hover {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #08080a;
+}
+
+/* 二级：3/4 列单张代表图画廊 + 居中纯名称 + 悬停中央动效加号 & 右下角打开图标 */
 .fh-arm-l2-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px 16px;
+}
+
+.fh-arm-l2-grid.is-flat {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px 14px;
 }
 
 .fh-arm-l2-card {
@@ -2251,14 +2380,15 @@
 .fh-arm-cover {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 10;
-  border-radius: 16px;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
   overflow: hidden;
-  background: #141418;
+  background: #0d0d11;
   transition: transform 260ms var(--fh-ease-expo), box-shadow 260ms var(--fh-ease-expo);
 }
 
-.fh-arm-cover img {
+.fh-arm-cover img,
+.fh-arm-cover video {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -2271,7 +2401,8 @@
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.68);
 }
 
-.fh-arm-l2-card:hover .fh-arm-cover img {
+.fh-arm-l2-card:hover .fh-arm-cover img,
+.fh-arm-l2-card:hover .fh-arm-cover video {
   transform: scale(1.05);
 }
 
@@ -2708,19 +2839,25 @@
   gap: 16px;
 }
 
+.fh-arm-ed-grid.is-flat {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
 .fh-arm-asset-media {
   position: relative;
   width: 100%;
-  aspect-ratio: 4 / 3;
-  border-radius: 14px;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
   overflow: hidden;
-  background: #141418;
+  background: #0d0d11;
   cursor: pointer;
   outline: none;
   transition: transform 240ms var(--fh-ease-expo), box-shadow 240ms var(--fh-ease-expo);
 }
 
-.fh-arm-asset-media img {
+.fh-arm-asset-media img,
+.fh-arm-asset-media video {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -2733,7 +2870,8 @@
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.7);
 }
 
-.fh-arm-asset-media:hover img {
+.fh-arm-asset-media:hover img,
+.fh-arm-asset-media:hover video {
   transform: scale(1.045);
 }
 
@@ -2776,7 +2914,8 @@
   justify-content: center;
 }
 
-.fh-arm-spotlight-frame img {
+.fh-arm-spotlight-frame img,
+.fh-arm-spotlight-frame video {
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -3106,7 +3245,8 @@
     padding: 4px 14px 16px;
   }
 
-  .fh-arm-l2-grid {
+  .fh-arm-l2-grid,
+  .fh-arm-l2-grid.is-flat {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
   }
@@ -3115,7 +3255,8 @@
     font-size: 12.5px;
   }
 
-  .fh-arm-ed-grid {
+  .fh-arm-ed-grid,
+  .fh-arm-ed-grid.is-flat {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

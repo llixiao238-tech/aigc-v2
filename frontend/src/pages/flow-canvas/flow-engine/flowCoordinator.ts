@@ -68,13 +68,17 @@ export class FlowCanvasCoordinator {
     }
   }
 
-  private scheduleIdleClear(ms = 6500) {
+  private scheduleIdleClear(ms = 3200) {
     this.clearIdleTimer()
     this.idleClearTimer = window.setTimeout(() => {
       const f = useCanvasFlowStore.getState()
-      if (f.status === 'idle' && !f.pendingConfirm && !f.clarifySwatches) {
+      if (!this.activeTurn && !f.pendingConfirm) {
         f.setUserLiveText('')
+        f.setAgentReply('')
         f.clearStreamingSteps()
+        f.setErrorText(null)
+        f.setShowIndexBadges(false)
+        if (f.status !== 'idle') f.setStatus('idle')
       }
     }, ms)
   }
@@ -102,6 +106,7 @@ export class FlowCanvasCoordinator {
   }
 
   handleInterim(fullText: string, _onsetPerfMs: number, stableText?: string, stashText?: string) {
+    this.clearIdleTimer()
     const f = useCanvasFlowStore.getState()
     f.setUserSplitText(stableText ?? fullText, stashText ?? '')
     const l0 = tryHandleCanvasFlowL0(fullText, true)
@@ -119,11 +124,13 @@ export class FlowCanvasCoordinator {
     if (isAbortCommand(text)) {
       this.abortAll()
       f.setAgentReply('已停止')
+      this.scheduleIdleClear(2600)
       return
     }
 
     if (source === 'voice' && isFillerOnly(text)) {
       if (!this.activeTurn) f.setStatus('idle')
+      this.scheduleIdleClear(1200)
       return
     }
 
@@ -178,7 +185,6 @@ export class FlowCanvasCoordinator {
     f.clearStreamingSteps()
     f.setStatus('thinking')
     f.setShowIndexBadges(true)
-    if (f.clarifySwatches) f.setClarifySwatches(null)
 
     const tTurnStart = performance.now()
     const execCtx = createFlowExecContext(pid, this.getHoveredNodeId())
@@ -356,6 +362,7 @@ export class FlowCanvasCoordinator {
         const msg = e?.message || '指令执行异常'
         useCanvasFlowStore.getState().setErrorText(msg)
         useCanvasFlowStore.getState().setStatus('error')
+        this.scheduleIdleClear(3600)
       }
     } finally {
       if (this.activeTurn?.epoch === epoch) {

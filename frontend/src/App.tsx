@@ -282,21 +282,22 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [location.pathname])
 
-  // 空闲预加载主导航路由分包，消除首次切换闪烁
+  // 仅在已登录态下空闲预加载主导航路由分包，避免访客在 /home 首页时额外抢占视频带宽
   useEffect(() => {
+    if (!isAuthed) return
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
       cancelIdleCallback?: (handle: number) => void
     }
     if (typeof win.requestIdleCallback === 'function') {
-      const id = win.requestIdleCallback(() => preloadPrimaryNavRoutes(), { timeout: 2000 })
+      const id = win.requestIdleCallback(() => preloadPrimaryNavRoutes(), { timeout: 2500 })
       return () => {
         if (typeof win.cancelIdleCallback === 'function') win.cancelIdleCallback(id)
       }
     }
-    const timer = window.setTimeout(() => preloadPrimaryNavRoutes(), 1200)
+    const timer = window.setTimeout(() => preloadPrimaryNavRoutes(), 1800)
     return () => window.clearTimeout(timer)
-  }, [])
+  }, [isAuthed])
 
   // 独立全幅标杆路由（零入侵业务鉴权，随时直接打开 /craft-showcase 验收）
   if (location.pathname === '/craft-showcase') {

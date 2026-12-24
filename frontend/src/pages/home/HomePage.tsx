@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { X } from 'lucide-react'
 import { useAuth } from '../../stores/auth'
-import { resolveMediaUrl } from '../../lib/mediaUrl'
 import {
   alignMediaParamsForModel,
   findModelCatalogItem,
@@ -106,64 +105,7 @@ export default function HomePage() {
     }
   }, [])
 
-  // 首屏就绪后闲时低并发（2 路）静默预取后续卡片主封面，下滑时实现零加载感（图片绝对优先于视频）
-  useEffect(() => {
-    const urls: string[] = []
-    const seen = new Set<string>()
-    const add = (u?: string) => {
-      if (!u || seen.has(u) || urls.length >= 16) return
-      seen.add(u)
-      urls.push(resolveMediaUrl(u))
-    }
-    for (const block of HOME_FEED_BLOCKS) {
-      if (block.type === 'hero') {
-        add(block.item.image)
-      } else {
-        for (const it of block.items) {
-          add(it.afterImage || it.image)
-        }
-      }
-    }
-    if (urls.length === 0) return
-
-    let cancelled = false
-    let cursor = 0
-    const pump = () => {
-      if (cancelled || cursor >= urls.length) return
-      const nextUrl = urls[cursor++]
-      const img = new Image()
-      img.decoding = 'async'
-      const finish = () => {
-        if (!cancelled) window.setTimeout(pump, 120)
-      }
-      img.onload = () => {
-        if (typeof img.decode === 'function') img.decode().then(finish, finish)
-        else finish()
-      }
-      img.onerror = finish
-      img.src = nextUrl
-    }
-
-    const startTimer = window.setTimeout(() => {
-      const win = window as Window & {
-        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
-      }
-      const launch = () => {
-        pump()
-        pump()
-      }
-      if (typeof win.requestIdleCallback === 'function') {
-        win.requestIdleCallback(launch, { timeout: 2000 })
-      } else {
-        launch()
-      }
-    }, 1500)
-
-    return () => {
-      cancelled = true
-      window.clearTimeout(startTimer)
-    }
-  }, [])
+  // （已移除首屏闲时预取 16 张后续封面的逻辑，避免与首屏及当前视口视频抢占 HTTP/1.1 连接）
 
   // 上下滑动丝滑强呼吸感入场 / 退场动效（连续 rAF 丝绒阻尼 + 3D 景深仰俯 + 逐列波纹错峰）
   useEffect(() => {

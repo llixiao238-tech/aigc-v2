@@ -1,8 +1,9 @@
-import { resolveInputBindings } from '../../workspace/toolInputs'
 import type { FlowCanvasDigest } from '../../workspace/flow/flowTypes'
 import { useCanvasFlowStore } from '../stores/canvasFlowStore'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
-import { getVaultPointerId, hasGroupPairRelation, isNodeStale } from '../utils/nodeDerivation'
+import type { FlowCanvasNode } from '../types'
+import { getVisibleNodeIdsInViewport } from '../utils/cameraFraming'
+import { getVaultPointerId, isNodeStale, resolveFlowInputBindings } from '../utils/nodeDerivation'
 
 function clip(s: string | undefined | null, max: number): string {
   const clean = (s || '').replace(/\s+/g, ' ').trim()
@@ -10,7 +11,10 @@ function clip(s: string | undefined | null, max: number): string {
 }
 
 /**
- * 从域拆分 Store 构造紧凑、LLM 友好的画布拓扑摘要（供 FlowFastRouterService 路由与 ReAct）
+ * 薄上下文宪法 v2.0（零标签硬编码、零行业类目表、纯事实裸传）：
+ * - 若当前打开了统一聚焦浮层（FocusStage），置顶呈现浮层内的实时镜像与草稿项（图1/图2）
+ * - 画布拓扑改用「按分组缩进树」呈现，已折叠分组压成 1 行摘要
+ * - 为在屏可见节点标出 [可见] 物理视线锚点，配合焦点/选中/悬停/鼠标轨迹供模型精准指代消歧
  */
 export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasDigest {
   const g = useCanvasGraphStore.getState()
@@ -29,80 +33,101 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
     idToHandle.set(n.id, h)
   }
 
-  const groupLines: string[] = []
-  const groupHandleMap: Record<string, string> = {}
-  g.groups.forEach((grp, idx) => {
-    const gh = `g${idx + 1}`
-    handleMap[gh] = grp.id
-    groupHandleMap[gh] = grp.id
-    const members = grp.nodeIds.map((id) => idToHandle.get(id)).filter(Boolean).join(',')
-    const draftTag = grp.draft ? '[草稿]' : ''
-    const pairTag = hasGroupPairRelation(grp)
-      ? `↔(${grp.agentMeta!.pairedNodeIds!.map((id) => idToHandle.get(id)).filter(Boolean).join(',')})`
-      : ''
-    groupLines.push(`${gh}「${grp.label}」${draftTag}(${members})${pairTag}${g.collapsedGroups[grp.id] ? '[折]' : ''}`)
-  })
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1440
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 900
+  const visibleSet = getVisibleNodeIdsInViewport(g.nodes, g.expandedIds, g.cam, vw, vh)
 
-  const nodeLines: string[] = []
-  const digestNodes: FlowCanvasDigest['nodes'] = []
-
-  for (const n of sorted) {
-    const num = handleById[n.id] ?? 0
-    const h = `#${num}`
+  const formatNodeLine = (n: FlowCanvasNode, indent = ''): string => {
+    const h = idToHandle.get(n.id) || n.id
     const incoming = g.edges.filter((e) => e.to === n.id)
     const upstream = incoming
       .map((e) => g.nodes.find((u) => u.id === e.from))
-      .filter((u): u is typeof n => Boolean(u))
+      .filter((u): u is FlowCanvasNode => Boolean(u))
     const slotDesc =
       n.type === 'tool'
-        ? resolveInputBindings(n, upstream)
+        ? resolveFlowInputBindings(n, upstream)
             .filter((b) => b.nodes.length > 0)
             .map((b) => `${b.param.key}=[${b.nodes.map((u) => idToHandle.get(u.id) || u.id).join(',')}]`)
             .join(' ')
         : ''
 
-    const tags: string[] = []
-    if (n.draft) tags.push('草稿')
-    if (n.agentMeta?.hint) tags.push(n.agentMeta.hint)
-    if (isNodeStale(n, g.nodes, g.edges)) tags.push('上游已更新')
-    if ((n.takes?.length || 0) >= 2) tags.push(`${n.takes!.length}版Take`)
+    const flags: string[] = []
+    if (visibleSet.has(n.id)) flags.push('可见')
+    if (n.draft) flags.push('草稿')
+    if (isNodeStale(n, g.nodes, g.edges)) flags.push('上游已更新')
     if (n.markInSec != null || n.markOutSec != null) {
-      tags.push(`标记[${n.markInSec?.toFixed(1) ?? '?'}s-${n.markOutSec?.toFixed(1) ?? '?'}s]`)
+      flags.push(`标记[${n.markInSec?.toFixed(1) ?? '?'}s-${n.markOutSec?.toFixed(1) ?? '?'}s]`)
     }
-    if (n.status === 'running') tags.push('运行中')
-    if (n.status === 'error') tags.push('报错')
+    if (n.status === 'running') flags.push('运行中')
+    if (n.status === 'error') flags.push('报错')
 
-    const roleStr = n.type === 'tool' ? `${n.toolId || 'tool'}` : `source:${n.kind}`
+    const roleStr = n.type === 'tool' ? `${n.toolId || 'tool'}` : n.kind === 'DOCUMENT' ? 'TEXT' : `source:${n.kind}`
     const modelStr = n.params?.model ? ` model=${n.params.model}` : ''
     const paramStr = n.params ? ` ${n.params.ratio}/${n.params.resolution}` : ''
     const promptStr = n.params?.prompt ? ` prompt="${clip(n.params.prompt, 46)}"` : ''
+    const textStr =
+      n.kind === 'DOCUMENT' && (n.content || n.excerpt)
+        ? ` text="${clip(n.content || n.excerpt, 52)}"`
+        : ''
     const slotPart = slotDesc ? ` in(${slotDesc})` : ''
-    const tagPart = tags.length ? ` <${tags.join('|')}>` : ''
+    const flagPart = flags.length ? ` [${flags.join('|')}]` : ''
 
-    nodeLines.push(`${h} [${roleStr}] 「${clip(n.title, 20)}」${modelStr}${paramStr}${slotPart}${promptStr}${tagPart}`)
+    return `${indent}${h} [${roleStr}] 「${clip(n.title, 20)}」${modelStr}${paramStr}${slotPart}${promptStr}${textStr}${flagPart}`
+  }
 
-    const isInsp = Boolean(n.draft && n.agentMeta?.hint?.startsWith('inspiration'))
-    const isCompare = Boolean(n.draft && n.agentMeta?.hint === 'compare')
-    digestNodes.push({
+  const groupHandleMap: Record<string, string> = {}
+  const groupedNodeIds = new Set<string>()
+  const treeLines: string[] = []
+
+  g.groups.forEach((grp, idx) => {
+    const gh = `g${idx + 1}`
+    handleMap[gh] = grp.id
+    groupHandleMap[gh] = grp.id
+    const members = grp.nodeIds
+      .map((id) => g.nodes.find((n) => n.id === id))
+      .filter((n): n is FlowCanvasNode => Boolean(n))
+    for (const m of members) groupedNodeIds.add(m.id)
+    if (g.collapsedGroups[grp.id]) {
+      treeLines.push(`${gh}「${grp.label}」[折·${members.length}节点]`)
+    } else {
+      treeLines.push(`${gh}「${grp.label}」:`)
+      for (const m of members) {
+        treeLines.push(formatNodeLine(m, '  '))
+      }
+    }
+  })
+
+  const looseNodes = sorted.filter((n) => !groupedNodeIds.has(n.id))
+  if (looseNodes.length) {
+    if (g.groups.length > 0) treeLines.push('[散落节点]:')
+    for (const n of looseNodes) {
+      treeLines.push(formatNodeLine(n, g.groups.length > 0 ? '  ' : ''))
+    }
+  }
+
+  const digestNodes: FlowCanvasDigest['nodes'] = sorted.map((n) => {
+    const num = handleById[n.id] ?? 0
+    return {
       id: n.id,
       index: num,
       title: n.title,
       type: n.type,
       kind: n.kind,
-      region: 'center',
+      region: visibleSet.has(n.id) ? 'visible' : 'offscreen',
       norm_xy: [Math.round(n.x), Math.round(n.y)],
-      prompt_head: n.params?.prompt ? clip(n.params.prompt, 48) : undefined,
+      prompt_head: n.params?.prompt
+        ? clip(n.params.prompt, 48)
+        : n.content
+          ? clip(n.content, 48)
+          : undefined,
       model: n.params?.model,
       ratio: n.params?.ratio,
       materialNodeId: getVaultPointerId(n),
       fileRef: n.outputFileRef || undefined,
-      isInspiration: isInsp,
-      inspirationStyleTag: n.inspirationStyleTag,
-      isCompareOld: isCompare,
-    })
-  }
+    }
+  })
 
-  // 焦点、选中、悬停、近期鼠标轨迹与左右邻
+  // 物理注意力锚点：焦点、选中、悬停、近期鼠标轨迹与左右邻
   const focusId = f.focusNodeId || g.selectedIds[0] || null
   const focusNode = focusId ? g.nodes.find((n) => n.id === focusId) : null
   let leftNeighbor = ''
@@ -133,29 +158,19 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
     focusParts.push(`左邻:${leftNeighbor || '无'} 右邻:${rightNeighbor || '无'}`)
   }
 
-  // 草稿灵感参考映射（图1 / 图2 ...）
-  const inspNodes = sorted.filter((n) => n.draft && n.agentMeta?.hint?.startsWith('inspiration'))
-  const inspLine = inspNodes.length
-    ? inspNodes.map((n, i) => `图${i + 1}=${idToHandle.get(n.id)}「${clip(n.title, 12)}」`).join(' ')
-    : ''
-
-  // 配对对照分组摘要（从统一 groups 能力推导，无独立 branches）
-  const pairedGroups = g.groups.filter((grp) => hasGroupPairRelation(grp))
-  const branchLine = pairedGroups.length
-    ? pairedGroups
-        .map(
-          (grp, i) =>
-            `pair${i + 1}「${grp.label}」旧(${grp.nodeIds.map((id) => idToHandle.get(id)).filter(Boolean).join(',')})↔新(${(grp.agentMeta?.pairedNodeIds || []).map((id) => idToHandle.get(id)).filter(Boolean).join(',')})`,
-        )
-        .join(' ; ')
-    : ''
-
   const sections: string[] = []
-  sections.push(nodeLines.length ? `[画布拓扑(${nodeLines.length}节点)]\n${nodeLines.join('\n')}` : '[画布拓扑(空画布)]')
-  if (groupLines.length) sections.push(`[分组] ${groupLines.join(' ; ')}`)
+  sections.push(
+    treeLines.length ? `[画布拓扑(${sorted.length}节点)]\n${treeLines.join('\n')}` : '[画布拓扑(空画布)]',
+  )
   if (focusParts.length) sections.push(`[焦点状态] ${focusParts.join(' | ')}`)
-  if (inspLine) sections.push(`[灵感图板] ${inspLine}`)
-  if (branchLine) sections.push(`[对比分支] ${branchLine}`)
+
+  // 草稿灵感图映射（图1 / 图2 ...，方便口述「保留图1，其他换一批」）
+  const inspNodes = sorted.filter((n) => n.draft && n.agentMeta?.hint?.startsWith('inspiration'))
+  if (inspNodes.length) {
+    sections.push(
+      `[灵感草稿] ${inspNodes.map((n, i) => `图${i + 1}=${idToHandle.get(n.id)}「${clip(n.title, 12)}」`).join(' ')}`,
+    )
+  }
 
   return {
     topology_text: sections.join('\n'),

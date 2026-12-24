@@ -11,7 +11,6 @@ import {
   type FlowStatus,
   type FlowTranscriptEntry,
 } from '../../workspace/flow/flowTypes'
-import type { FlowClarifySwatchState } from '../types'
 
 const MAX_SESSION_TURNS = 12
 const COMPACT_KEEP_TURNS = 6
@@ -65,13 +64,12 @@ interface CanvasFlowState {
   activeInspirationNodeIds: string[]
   activeInspirationGroupId: string | null
 
-  /** 画布叠加反馈（编号、高亮候选、高风险删除、待运行、雷达检索命中、视觉澄清色卡） */
+  /** 画布叠加反馈（编号、高亮候选、高风险删除、待运行、雷达检索命中） */
   showIndexBadges: boolean
   candidateBadges: Record<string, number>
   dangerPreviewIds: string[]
   readyRunIds: string[]
   searchHighlightIds: string[]
-  clarifySwatches: FlowClarifySwatchState | null
   pendingConfirm: FlowPendingConfirm | null
   softCommitAlt: FlowSoftCommitAlt | null
 
@@ -118,7 +116,6 @@ interface CanvasFlowState {
   setDangerPreviewIds: (ids: string[]) => void
   setReadyRunIds: (ids: string[]) => void
   setSearchHighlightIds: (ids: string[]) => void
-  setClarifySwatches: (sw: FlowClarifySwatchState | null) => void
   setPendingConfirm: (c: FlowPendingConfirm | null) => void
   setSoftCommitAlt: (a: FlowSoftCommitAlt | null) => void
   clearOverlays: () => void
@@ -172,7 +169,6 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
   dangerPreviewIds: [],
   readyRunIds: [],
   searchHighlightIds: [],
-  clarifySwatches: null,
   pendingConfirm: null,
   softCommitAlt: null,
 
@@ -314,7 +310,6 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
   setDangerPreviewIds: (ids) => set({ dangerPreviewIds: ids }),
   setReadyRunIds: (ids) => set({ readyRunIds: ids }),
   setSearchHighlightIds: (ids) => set({ searchHighlightIds: ids }),
-  setClarifySwatches: (sw) => set({ clarifySwatches: sw }),
   setPendingConfirm: (c) => set({ pendingConfirm: c }),
   setSoftCommitAlt: (a) => set({ softCommitAlt: a }),
 
@@ -324,7 +319,6 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
       dangerPreviewIds: [],
       readyRunIds: [],
       searchHighlightIds: [],
-      clarifySwatches: null,
       pendingConfirm: null,
     }),
 
@@ -351,7 +345,6 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
       dangerPreviewIds: [],
       readyRunIds: [],
       searchHighlightIds: [],
-      clarifySwatches: null,
       pendingConfirm: null,
       softCommitAlt: null,
     }),

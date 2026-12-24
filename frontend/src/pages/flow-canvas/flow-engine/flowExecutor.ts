@@ -1,19 +1,23 @@
 import { api } from '../../../api/client'
 import { findToolById, isProcessTool, resolveProcessSubTool } from '../../workspace/atomicTools'
-import { LOCAL_INSPIRATION_CATALOG, pickInspirationCards } from '../../workspace/flow/flowInspirationCatalog'
 import { resolveFlowModel } from '../../workspace/flow/flowModelResolver'
 import { normalizeSlotKey } from '../../workspace/flow/flowSlotUtils'
 import type { FlowToolCall } from '../../workspace/flow/flowTypes'
-import { getToolInputParams, nodeMatchesModality, resolveInputBindings } from '../../workspace/toolInputs'
+import { nodeMatchesModality } from '../../workspace/toolInputs'
 import { getNodeVideoEl } from '../components/VideoInlineScrubber'
 import { useCanvasFlowStore } from '../stores/canvasFlowStore'
-import {
-  findFreeFlowBatchPositions,
-  useCanvasGraphStore,
-} from '../stores/canvasGraphStore'
+import { findFreeFlowBatchPositions, useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { useCanvasVaultStore } from '../stores/canvasVaultStore'
-import type { FlowCanvasNode, FlowVisualSwatch } from '../types'
+import type { FlowCanvasNode, FocusStageScaffoldItem } from '../types'
+import { galleryHitToDraftNode, searchPlatformGallery } from '../utils/gallerySearch'
+import {
+  getFlowToolInputParams,
+  hasAnyConnectedEdges,
+  preservePromptAnchors,
+  resolveFlowInputBindings,
+} from '../utils/nodeDerivation'
+import { buildFlowCanvasDigest } from './flowDigest'
 
 export interface FlowExecContext {
   projectId: number
@@ -24,6 +28,33 @@ export interface FlowExecContext {
   inspectPayload: string | null
   cameraFocusIds: string[]
   requestFitAll: boolean
+  /** 显式镜头移动请求时关闭克制跟焦 */
+  forceCameraMove?: boolean
+}
+
+/** 将色卡选项渲染为可接入任意工作流的纯色 PNG 数据 URL（作为普通图像素材节点上画布） */
+function renderSwatchImageDataUrl(label: string, colorHex: string): string {
+  if (typeof document === 'undefined') return ''
+  const cvs = document.createElement('canvas')
+  cvs.width = 640
+  cvs.height = 360
+  const ctx = cvs.getContext('2d')
+  if (!ctx) return ''
+  const hex = /^#[0-9a-f]{3,8}$/i.test(colorHex) ? colorHex : '#27272a'
+  ctx.fillStyle = hex
+  ctx.fillRect(0, 0, cvs.width, cvs.height)
+  // 底部极简浅白纸带标出名称与色值
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)'
+  ctx.fillRect(0, cvs.height - 64, cvs.width, 64)
+  ctx.fillStyle = '#0b0b0d'
+  ctx.font = '700 22px "Noto Sans SC", "PingFang SC", sans-serif'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(label, 28, cvs.height - 32)
+  ctx.fillStyle = 'rgba(11, 11, 13, 0.55)'
+  ctx.font = '600 16px "JetBrains Mono", monospace'
+  ctx.textAlign = 'right'
+  ctx.fillText(hex.toUpperCase(), cvs.width - 28, cvs.height - 32)
+  return cvs.toDataURL('image/png')
 }
 
 export interface FlowSingleExecResult {
@@ -105,12 +136,12 @@ function resolveNodeRef(
     }
   }
 
-  // 灵感图短号 图N
+  // 灵感图短号 图N（直接命中画布上的灵感草稿节点）
   const inspMatch = s.match(/^图(\d+)$/)
   if (inspMatch) {
     const idx = Number(inspMatch[1]) - 1
     const inspList = g.nodes
-      .filter((n) => n.isInspiration)
+      .filter((n) => Boolean(n.draft && n.agentMeta?.hint?.startsWith('inspiration')))
       .sort((a, b) => (f.stickyHandleByNodeId[a.id] ?? 999) - (f.stickyHandleByNodeId[b.id] ?? 999))
     if (inspList[idx]) return inspList[idx]
   }
@@ -169,9 +200,9 @@ function formatNodeDetailsForReAct(nodes: FlowCanvasNode[]): string {
         .filter((u): u is FlowCanvasNode => Boolean(u))
       const slotInfo =
         n.type === 'tool'
-          ? getToolInputParams(n)
+          ? getFlowToolInputParams(n)
               .map((p) => {
-                const bound = resolveInputBindings(n, up).find((b) => b.param.key === p.key)
+                const bound = resolveFlowInputBindings(n, up).find((b) => b.param.key === p.key)
                 const vals = bound?.nodes.map((u) => handleOf(u.id)).join(',') || '空'
                 return `${p.key}(${p.modality}${p.multiple ? '*' : ''})=${vals}`
               })
@@ -197,18 +228,67 @@ export async function executeFlowCanvasToolCall(
   const args = call.arguments || {}
 
   switch (call.name) {
-    /* 1. 批量/单次新建工具节点 */
+    /* 1. 批量/单次新建工具节点或 TEXT 文本节点（支持 items[] 单事务成组） */
     case 'canvas_create_tool_node': {
       const toolId = String(args.tool_id || 'image.generate')
       if (toolId === 'edit.timeline') {
         ui.setTimelineOpen(true)
         return { ok: true, toolResultText: 'OK: opened timeline drawer', uiSummary: '打开时间轴剪辑台' }
       }
+
+      // 批量结构化创建（单事务 + 软上限 12 + 自动成组）
+      if (Array.isArray(args.items) && args.items.length > 0) {
+        ensureUndoOnce(ctx)
+        const scaffoldItems: FocusStageScaffoldItem[] = args.items.slice(0, 12).map((it: any, idx: number) => ({
+          label: typeof it?.label === 'string' && it.label.trim() ? it.label.trim() : `节点 ${idx + 1}`,
+          toolId: typeof it?.tool_id === 'string' ? it.tool_id : toolId,
+          prompt: typeof it?.prompt === 'string' ? it.prompt : undefined,
+          content: typeof it?.content === 'string' ? it.content : undefined,
+          ratio: typeof it?.ratio === 'string' ? it.ratio : typeof args.ratio === 'string' ? args.ratio : undefined,
+          sources: Array.isArray(it?.sources) ? it.sources.map(String) : undefined,
+        }))
+        const { nodeIds } = g.createBatchToolNodes({
+          defaultToolId: toolId,
+          items: scaffoldItems,
+          groupLabel: typeof args.group_label === 'string' ? args.group_label : undefined,
+          resolveSourceId: (raw) => resolveNodeRef(raw, ctx, { allowCreateFromMaterial: true })?.id || null,
+        })
+        ctx.createdNodeIds.push(...nodeIds)
+        ctx.affectedNodeIds.push(...nodeIds)
+        useCanvasFlowStore.getState().ensureStickyHandles(useCanvasGraphStore.getState().nodes.map((n) => n.id))
+        if (nodeIds.length) f.setFocusNodeId(nodeIds[nodeIds.length - 1])
+        ctx.cameraFocusIds.push(...nodeIds)
+        return {
+          ok: true,
+          toolResultText: `OK: batch created ${nodeIds.length} node(s) [${nodeIds.map(handleOf).join(',')}]`,
+          uiSummary: `批量创建 ${nodeIds.length} 个节点并成组`,
+        }
+      }
+
+      // 一等公民 TEXT 可编辑文本节点
+      if (toolId === 'text.note') {
+        ensureUndoOnce(ctx)
+        const id = g.addTextNode({
+          title: typeof args.label === 'string' && args.label.trim() ? args.label.trim() : undefined,
+          content: String(args.content ?? args.prompt ?? ''),
+        })
+        ctx.createdNodeIds.push(id)
+        ctx.affectedNodeIds.push(id)
+        useCanvasFlowStore.getState().ensureStickyHandles(useCanvasGraphStore.getState().nodes.map((n) => n.id))
+        f.setFocusNodeId(id)
+        ctx.cameraFocusIds.push(id)
+        return {
+          ok: true,
+          toolResultText: `OK: created TEXT node ${handleOf(id)}`,
+          uiSummary: `新建文本节点 ${handleOf(id)}`,
+        }
+      }
+
       const toolDef = findToolById(toolId)
       if (!toolDef) {
         return { ok: false, toolResultText: `ERROR: 未知工具 ${toolId}`, uiSummary: `未知工具 ${toolId}` }
       }
-      const count = Math.max(1, Math.min(8, Number(args.count) || 1))
+      const count = Math.max(1, Math.min(12, Number(args.count) || 1))
       const labels: string[] = Array.isArray(args.labels) ? args.labels.map(String) : []
       const singleLabel = typeof args.label === 'string' && args.label.trim() ? args.label.trim() : undefined
       const resolvedModel = args.model ? resolveFlowModel(String(args.model), toolDef.id, toolDef.kind)?.id : undefined
@@ -314,6 +394,14 @@ export async function executeFlowCanvasToolCall(
             if (typeof args.label === 'string' && args.label.trim()) {
               useCanvasGraphStore.getState().updateNode(t.id, { title: args.label.trim() }, { skipUndo: true })
             }
+            // 一等公民 TEXT 节点正文更新（自动刷新 outputUpdatedAt，驱动下游 Stale 提醒）
+            if (t.kind === 'DOCUMENT' && typeof args.content === 'string') {
+              useCanvasGraphStore.getState().updateNode(
+                t.id,
+                { content: args.content, excerpt: args.content.slice(0, 220) },
+                { skipUndo: true },
+              )
+            }
             if (t.type === 'tool' && t.params) {
               if (typeof args.sub_tool === 'string' && isProcessTool(t.toolId)) {
                 const sub = resolveProcessSubTool(t.toolId, args.sub_tool)
@@ -322,7 +410,8 @@ export async function executeFlowCanvasToolCall(
               const patch: Record<string, any> = {}
               const curPrompt = t.params.prompt || ''
               if (typeof args.prompt === 'string') {
-                patch.prompt = args.prompt
+                // 自动保护既有 @引用 与 [区域N]/[框N]/[点N] 空间锚点，防止整体改写时误丢
+                patch.prompt = preservePromptAnchors(curPrompt, args.prompt)
               } else if (typeof args.prompt_append === 'string' && args.prompt_append.trim()) {
                 patch.prompt = curPrompt ? `${curPrompt}，${args.prompt_append.trim()}` : args.prompt_append.trim()
               } else if (typeof args.prompt_replace_from === 'string' && args.prompt_replace_from) {
@@ -406,7 +495,7 @@ export async function executeFlowCanvasToolCall(
       }
 
       if (!bindingsToApply.length) {
-        const validSlots = getToolInputParams(target).map((p) => `${p.key}(${p.modality})`).join(',')
+        const validSlots = getFlowToolInputParams(target).map((p) => `${p.key}(${p.modality})`).join(',')
         return {
           ok: false,
           toolResultText: `ERROR: 缺少有效上游节点；${handleOf(target.id)} 可用槽位=[${validSlots}]`,
@@ -426,7 +515,7 @@ export async function executeFlowCanvasToolCall(
 
       const failedMsgs: string[] = []
       for (const item of bindingsToApply) {
-        const validParams = getToolInputParams(target)
+        const validParams = getFlowToolInputParams(target)
         if (item.slot) {
           const p = validParams.find((x) => x.key === item.slot)
           if (!p || !nodeMatchesModality(item.source, p.modality)) {
@@ -532,7 +621,7 @@ export async function executeFlowCanvasToolCall(
       return { ok: true, toolResultText: `OK: updated group ${grp.label}`, uiSummary: `更新分组「${grp.label}」` }
     }
 
-    /* 7. 打开工具面板或剪辑台 */
+    /* 7. 打开工具面板、空间涂抹精修或剪辑台 */
     case 'canvas_open_tool': {
       const toolId = String(args.tool_id || 'image.process')
       if (toolId === 'edit.timeline') {
@@ -540,11 +629,34 @@ export async function executeFlowCanvasToolCall(
         return { ok: true, toolResultText: 'OK: opened timeline drawer', uiSummary: '展开暗房剪辑台' }
       }
       const existing = args.target ? resolveNodeRef(args.target, ctx) : null
-      if (existing && existing.type === 'tool') {
-        g.setExpandedIds([...g.expandedIds, existing.id])
-        f.setFocusNodeId(existing.id)
-        ctx.cameraFocusIds.push(existing.id)
-        return { ok: true, toolResultText: `OK: opened panel for ${handleOf(existing.id)}`, uiSummary: `展开 ${handleOf(existing.id)}` }
+      const requestedSub = typeof args.sub_tool === 'string' && args.sub_tool.trim() ? args.sub_tool.trim() : undefined
+      if (existing) {
+        if (existing.type === 'tool') {
+          if (requestedSub && (existing.toolId === 'image.process' || existing.toolId === 'video.process')) {
+            const subDef = resolveProcessSubTool(existing.toolId, requestedSub)
+            if (subDef) g.selectProcessSubTool(existing.id, subDef)
+          }
+          g.setExpandedIds([...g.expandedIds, existing.id])
+          f.setFocusNodeId(existing.id)
+          ctx.cameraFocusIds.push(existing.id)
+          return { ok: true, toolResultText: `OK: opened panel for ${handleOf(existing.id)}`, uiSummary: `展开 ${handleOf(existing.id)}` }
+        }
+        // 非工具源节点请求精修/处理：自动挂载对应模态的专用处理节点并连线展开
+        const procToolId = existing.kind === 'VIDEO' ? 'video.process' : 'image.process'
+        return executeFlowCanvasToolCall(
+          {
+            id: call.id,
+            name: 'canvas_create_tool_node',
+            arguments: {
+              tool_id: procToolId,
+              sub_tool: requestedSub || 'edit',
+              source: existing.id,
+              label: args.label,
+              open_panel: true,
+            },
+          },
+          ctx,
+        )
       }
       return executeFlowCanvasToolCall(
         {
@@ -562,28 +674,30 @@ export async function executeFlowCanvasToolCall(
       )
     }
 
-    /* 8. 篇章 1：本地零积分灵感图墙（可实跑，运行时自动物化 fileRef） */
+    /* 8. 平台画廊零成本灵感检索（直接落单画布就近空位草稿分组 + 舒缓航拍运镜） */
     case 'canvas_inspiration_board': {
       const action = String(args.action || 'show')
       ensureUndoOnce(ctx)
       if (action === 'clear') {
-        const removed = g.clearInspirationNodes([])
+        g.clearInspirationNodes([])
         f.setActiveInspiration([], null)
-        return { ok: true, toolResultText: `OK: cleared ${removed.length} inspiration cards`, uiSummary: `清空 ${removed.length} 张灵感图` }
+        return { ok: true, toolResultText: 'OK: cleared inspiration drafts', uiSummary: '已清理灵感参考' }
       }
 
       const keepNodes = resolveNodeList(args.keep_refs, ctx)
       const keepIds = keepNodes.map((n) => n.id)
-      const keepUrls = new Set(keepNodes.map((n) => n.outputUrl || ''))
       const baseCount = Math.max(2, Math.min(8, Number(args.count) || 4))
       const addCount = Math.max(0, Math.min(4, Number(args.add_count) || 0))
       const theme = typeof args.theme === 'string' ? args.theme : ''
 
       if (action === 'refresh') {
+        if (keepIds.length) g.promoteNodes(keepIds, { skipUndo: true })
         g.clearInspirationNodes(keepIds)
       }
 
-      const existingUrls = new Set(useCanvasGraphStore.getState().nodes.map((n) => n.outputUrl || ''))
+      const excludeUrls = new Set<string>(
+        useCanvasGraphStore.getState().nodes.map((n) => n.outputUrl || ''),
+      )
       const needCount =
         action === 'add_more'
           ? Math.max(1, addCount || Number(args.count) || 2)
@@ -591,54 +705,23 @@ export async function executeFlowCanvasToolCall(
             ? Math.max(1, baseCount - keepIds.length + addCount)
             : baseCount
 
-      const excludeUrlSet = new Set([...keepUrls, ...existingUrls])
-      const excludeIds = LOCAL_INSPIRATION_CATALOG.filter((c) => excludeUrlSet.has(c.url)).map((c) => c.id)
-      const picks = pickInspirationCards({ theme, count: needCount, excludeIds })
-      const finalPicks = picks.length
-        ? picks
-        : LOCAL_INSPIRATION_CATALOG.slice(0, needCount)
+      const hits = searchPlatformGallery({ query: theme, count: needCount, excludeUrls })
+      const draftItems = hits.map((h, i) => galleryHitToDraftNode(h, i))
+      const { nodeIds } = g.createDraftBoardOnCanvas({
+        groupLabel: theme ? `灵感 · ${theme}` : '画廊灵感',
+        hint: 'inspiration',
+        draftItems,
+      })
+      ctx.createdNodeIds.push(...nodeIds)
+      f.setActiveInspiration([...keepIds, ...nodeIds], null)
 
-      const batchId = `insp_${Date.now()}`
-      const positions = findFreeFlowBatchPositions(
-        useCanvasGraphStore.getState().nodes,
-        finalPicks.length,
-        { w: 340, h: 192 },
-        { cols: Math.min(3, finalPicks.length) },
-      )
-      const newIds: string[] = []
-      g.runTransaction(
-        () => {
-          finalPicks.forEach((c, idx) => {
-            const id = useCanvasGraphStore.getState().addInspirationNode(
-              {
-                title: c.title,
-                url: c.url,
-                styleTag: c.styleTag,
-                promptHint: c.promptHint,
-                batchId,
-              },
-              positions[idx],
-            )
-            newIds.push(id)
-            ctx.createdNodeIds.push(id)
-          })
-          if (newIds.length >= 2) {
-            useCanvasGraphStore.getState().createGroup(newIds, theme ? `灵感 · ${theme}` : '灵感参考', {
-              skipUndo: true,
-              draft: true,
-              agentMeta: { batchId, hint: 'inspiration' },
-            })
-          }
-        },
-        { skipUndo: true },
-      )
-      const allInsp = [...keepIds, ...newIds]
-      f.setActiveInspiration(allInsp, null)
-      ctx.cameraFocusIds.push(...allInsp)
       return {
         ok: true,
-        toolResultText: `OK: inspiration board ${action} (${newIds.length} shown, keep=${keepIds.length})`,
-        uiSummary: action === 'refresh' ? `保留 ${keepIds.length} 张并换新 ${newIds.length} 张灵感图` : `铺开 ${newIds.length} 张灵感图`,
+        toolResultText: `OK: gallery search ${action} placed ${nodeIds.length} draft(s) on canvas (keep=${keepIds.length})`,
+        uiSummary:
+          action === 'refresh'
+            ? `保留 ${keepIds.length} 项并换新 ${nodeIds.length} 项灵感`
+            : `已铺开 ${nodeIds.length} 项灵感草稿`,
       }
     }
 
@@ -675,10 +758,20 @@ export async function executeFlowCanvasToolCall(
         }
       }
 
-      // batch_update_compare：留存左侧旧版对照分支 + 批量更新提示词
+      // batch_update_compare：用原子操作（复制旧节点到旁侧 + 编组留档）再批量修改原节点
       ensureUndoOnce(ctx)
+      const oldDupIds: string[] = []
       if (args.keep_old_compare !== false) {
-        g.createOldBranchSnapshot(chosen.map((n) => n.id), '旧版')
+        for (const n of chosen) {
+          const dupId = g.duplicateNode(n.id, false)
+          if (dupId) {
+            g.updateNode(dupId, { title: `${n.title} · 旧版`, draft: true }, { skipUndo: true })
+            oldDupIds.push(dupId)
+          }
+        }
+        if (oldDupIds.length >= 2) {
+          g.createGroup(oldDupIds, '旧版对照', { skipUndo: true })
+        }
       }
       for (const n of chosen) {
         if (n.type !== 'tool' || !n.params) continue
@@ -719,13 +812,23 @@ export async function executeFlowCanvasToolCall(
       return { ok: true, toolResultText: `OK: selected ${ids.map(handleOf).join(',')}`, uiSummary: `选中 ${ids.map(handleOf).join('、')}` }
     }
 
-    /* 11. 视口镜头与自动排版 */
+    /* 11. 视口镜头、自动排版与显式并排审看 */
     case 'canvas_fit_viewport': {
       const mode = String(args.mode || 'fit_all')
       if (mode === 'auto_layout') {
         ensureUndoOnce(ctx)
         const cnt = g.autoLayout({ skipUndo: true })
         return { ok: true, toolResultText: `OK: auto-layout ${cnt} nodes`, uiSummary: `整理 ${cnt} 个节点排版` }
+      }
+      if (mode === 'compare') {
+        const list = resolveNodeList(args.target_ids, ctx)
+        const targets = list.length ? list : g.nodes.filter((n) => g.selectedIds.includes(n.id))
+        const visual = targets.filter((n) => Boolean(n.outputUrl) && (n.kind === 'IMAGE' || n.kind === 'VIDEO'))
+        if (visual.length < 2) {
+          return { ok: false, toolResultText: 'ERROR: 并排对比需要至少 2 个已有画面的图片或视频节点', uiSummary: '需选至少2个画面' }
+        }
+        ui.openHeroCompare(visual.slice(0, 4).map((n) => n.id))
+        return { ok: true, toolResultText: `OK: opened cinema compare (${visual.length})`, uiSummary: `并排审看 ${visual.length} 个画面` }
       }
       if (mode === 'fit_all') {
         ctx.requestFitAll = true
@@ -738,6 +841,7 @@ export async function executeFlowCanvasToolCall(
       const list = resolveNodeList(args.target_ids, ctx)
       if (list.length) {
         ctx.cameraFocusIds.push(...list.map((n) => n.id))
+        ctx.forceCameraMove = true
         f.setFocusNodeId(list[0].id)
       } else {
         ctx.requestFitAll = true
@@ -799,20 +903,19 @@ export async function executeFlowCanvasToolCall(
       }
     }
 
-    /* 15. 删除节点（草稿态全部直删免确认 + 可 Undo；包含普通工作节点则保留安全确认闸门） */
+    /* 15. 删除节点（无上下游连线的孤立节点直删免确认 + 可 Undo；存在上下游连线则走安全确认闸门） */
     case 'canvas_delete_nodes': {
       const targets = resolveNodeList(args.node_ids, ctx)
       if (!targets.length) {
         return { ok: false, toolResultText: 'ERROR: 未找到要删除的节点', uiSummary: '未找到节点' }
       }
       const ids = targets.map((n) => n.id)
-      const allDraft = targets.every((n) => Boolean(n.draft))
-      if (allDraft) {
+      if (!hasAnyConnectedEdges(ids, g.edges)) {
         g.deleteNodes(ids)
         return {
           ok: true,
-          toolResultText: `OK: dismissed ${ids.length} draft node(s)`,
-          uiSummary: `已清场 ${ids.length} 个草稿节点`,
+          toolResultText: `OK: deleted ${ids.length} unconnected node(s)`,
+          uiSummary: `已删除 ${ids.length} 个节点`,
         }
       }
       f.setDangerPreviewIds(ids)
@@ -820,7 +923,7 @@ export async function executeFlowCanvasToolCall(
       f.setPendingConfirm({
         kind: 'delete',
         nodeIds: ids,
-        message: `确认从画布删除 ${ids.length} 个节点（${ids.map(handleOf).join('、')}）？`,
+        message: `待删节点存在上下游连线，确认从画布删除 ${ids.length} 个节点（${ids.map(handleOf).join('、')}）？`,
         confirmLabel: `确认删除 (${ids.length})`,
         onConfirm: () => {
           useCanvasGraphStore.getState().deleteNodes(ids)
@@ -834,7 +937,7 @@ export async function executeFlowCanvasToolCall(
       }
     }
 
-    /* 16. 字幕反问澄清（支持画布视觉色卡/选项小卡！） */
+    /* 16. 字幕反问澄清（若携带 visual_swatches，直接作为普通图片素材节点落在画布上供审看与连线） */
     case 'flow_clarify': {
       const question = String(args.question || '请补充说明你想调整的目标')
       const cands = resolveNodeList(args.candidate_node_ids, ctx)
@@ -847,17 +950,60 @@ export async function executeFlowCanvasToolCall(
       f.setStatus('clarifying')
 
       if (Array.isArray(args.visual_swatches) && args.visual_swatches.length > 0) {
-        const swatches: FlowVisualSwatch[] = args.visual_swatches.slice(0, 4).map((sw: any, i: number) => ({
-          index: i + 1,
-          label: String(sw?.label || `选项 ${i + 1}`),
-          colorHex: typeof sw?.color_hex === 'string' ? sw.color_hex : undefined,
-        }))
-        f.setClarifySwatches({
-          question,
-          anchorNodeId: f.focusNodeId || g.selectedIds[0] || null,
-          swatches,
-          createdAt: Date.now(),
-        })
+        const swatchNodes: FlowCanvasNode[] = []
+        for (let i = 0; i < Math.min(4, args.visual_swatches.length); i++) {
+          const sw: any = args.visual_swatches[i]
+          const label = String(sw?.label || `色卡 ${i + 1}`)
+          const colorHex = typeof sw?.color_hex === 'string' ? sw.color_hex : '#27272a'
+          const dataUrl = renderSwatchImageDataUrl(label, colorHex)
+          let uploadedUrl = dataUrl
+          let uploadedRef = ''
+          if (dataUrl) {
+            try {
+              const resp = await fetch(dataUrl)
+              const blob = await resp.blob()
+              const up = await v.uploadEphemeralBlob(blob, `swatch-${i + 1}-${Date.now()}.png`)
+              if (up) {
+                uploadedUrl = up.url
+                uploadedRef = up.fileRef
+              }
+            } catch {
+              // 降级保留本地 dataUrl 供直观预览
+            }
+          }
+          swatchNodes.push({
+            id: `swatch_${Date.now()}_${i}`,
+            type: 'source',
+            materialNodeId: null,
+            vaultNodeId: null,
+            title: label,
+            kind: 'IMAGE',
+            color: '#ffffff',
+            inColor: '#ffffff',
+            x: 0,
+            y: 0,
+            w: 280,
+            status: 'done',
+            outputUrl: uploadedUrl,
+            outputFileRef: uploadedRef,
+            excerpt: `${label} (${colorHex})`,
+            savedInLib: false,
+            draft: true,
+          })
+        }
+        if (swatchNodes.length > 0) {
+          const { nodeIds } = g.createDraftBoardOnCanvas({
+            groupLabel: '色卡参考',
+            hint: 'swatch',
+            draftItems: swatchNodes,
+          })
+          ctx.createdNodeIds.push(...nodeIds)
+          const swatchBadges: Record<string, number> = { ...badges }
+          nodeIds.forEach((id, i) => {
+            swatchBadges[id] = i + 1
+          })
+          f.setCandidateBadges(swatchBadges)
+        }
       }
       return { ok: true, toolResultText: `OK: clarifying "${question}"`, uiSummary: question }
     }
@@ -936,39 +1082,7 @@ export async function executeFlowCanvasToolCall(
       }
     }
 
-    /* 19. 篇章 2：新旧版本对比分支管理 */
-    case 'canvas_branch_compare': {
-      const action = String(args.action || 'snapshot_old')
-      if (action === 'swap_branch') {
-        const ok = g.swapCompareBranch()
-        return { ok, toolResultText: ok ? 'OK: swapped compare branch' : 'ERROR: 当前没有可切换的对比分支', uiSummary: ok ? '已切换新旧分支' : '无对比分支' }
-      }
-      if (action === 'sync_play') {
-        g.triggerGroupSyncPlay()
-        return { ok: true, toolResultText: 'OK: sync replay branch videos', uiSummary: '同步重播对比分镜' }
-      }
-      if (action === 'clear') {
-        g.clearCompareBranch()
-        return { ok: true, toolResultText: 'OK: cleared compare branch', uiSummary: '清理旧版对比分支' }
-      }
-      const list = resolveNodeList(args.node_ids, ctx)
-      const targets = list.length ? list : g.nodes.filter((n) => g.selectedIds.includes(n.id))
-      if (!targets.length) {
-        return { ok: false, toolResultText: 'ERROR: 请指定要留存旧版对照的节点', uiSummary: '未指定对照节点' }
-      }
-      ensureUndoOnce(ctx)
-      const br = g.createOldBranchSnapshot(
-        targets.map((n) => n.id),
-        typeof args.branch_label === 'string' ? args.branch_label : '旧版',
-      )
-      return {
-        ok: Boolean(br),
-        toolResultText: br ? `OK: created old branch snapshot (${targets.length} nodes)` : 'ERROR: 创建对比分支失败',
-        uiSummary: `已整理 ${targets.length} 个旧版分镜对照`,
-      }
-    }
-
-    /* 20. 篇章 3：视频播控、时间轴打点、全屏预览与摄像头录制 */
+    /* 19. 篇章 3：视频播控、时间轴打点、全屏预览与摄像头录制 */
     case 'canvas_media_control': {
       const action = String(args.action || 'play')
       if (action === 'exit_hero_preview') {
@@ -1009,6 +1123,141 @@ export async function executeFlowCanvasToolCall(
       }
     }
 
+    /* 21. 快调慢思考工具：剧本规划 / 分镜骨架拆解 / 深度电影级提示词重写 */
+    case 'flow_deep_think': {
+      const taskType = String(args.task_type || 'plan_script') as 'plan_script' | 'decompose_shots' | 'refine_prompt'
+      const goal = String(args.goal || '').trim()
+      if (!goal) {
+        return { ok: false, toolResultText: 'ERROR: 缺少深度思考目标 goal', uiSummary: '缺少思考目标' }
+      }
+
+      const sourceNodes = resolveNodeList(args.source_node_ids, ctx)
+      const targetNode = args.target_node_id
+        ? resolveNodeRef(args.target_node_id, ctx)
+        : resolveNodeRef('$FOCUS', ctx)
+
+      const sourceContents = sourceNodes
+        .map((n) => {
+          const body = n.content || n.params?.prompt || n.excerpt || ''
+          return `${handleOf(n.id)}「${n.title}」(${n.kind}): ${body}`
+        })
+        .join('\n')
+
+      const digest = buildFlowCanvasDigest(ctx.hoveredNodeId)
+      f.setAgentReply('深度思考中，正在为你规划方案…')
+
+      try {
+        const res = await api<{
+          ok?: boolean
+          summary?: string
+          groupLabel?: string
+          textCards?: Array<{ title: string; content: string }>
+          scaffoldItems?: Array<{ label: string; toolId?: string; prompt?: string; ratio?: string; sources?: string[] }>
+          items?: Array<{ label: string; toolId?: string; prompt?: string; ratio?: string; sources?: string[] }>
+          refinedPrompt?: string
+          error?: string
+        }>(`/api/flow/projects/${ctx.projectId}/deep-think`, {
+          method: 'POST',
+          body: JSON.stringify({
+            taskType,
+            goal,
+            topologyText: digest.topology_text,
+            sourceContext: sourceContents,
+            targetPrompt: targetNode?.params?.prompt || '',
+            targetMediaKind: targetNode?.kind || 'IMAGE',
+            targetModel: targetNode?.params?.model || '',
+            count: args.count != null ? Number(args.count) : undefined,
+          }),
+        })
+
+        if (res?.error) {
+          return { ok: false, toolResultText: `ERROR: ${res.error}`, uiSummary: res.error }
+        }
+
+        if (taskType === 'refine_prompt') {
+          const refined = (res?.refinedPrompt || '').trim()
+          if (!targetNode || targetNode.type !== 'tool' || !refined) {
+            return {
+              ok: false,
+              toolResultText: 'ERROR: 未找到可写回提示词的目标工具节点',
+              uiSummary: '未找到目标节点',
+            }
+          }
+          ensureUndoOnce(ctx)
+          const merged = preservePromptAnchors(targetNode.params?.prompt || '', refined)
+          g.updateNodeParams(targetNode.id, { prompt: merged }, { skipUndo: true })
+          g.setExpandedIds([...g.expandedIds, targetNode.id])
+          f.setFocusNodeId(targetNode.id)
+          ctx.affectedNodeIds.push(targetNode.id)
+          ctx.cameraFocusIds.push(targetNode.id)
+          return {
+            ok: true,
+            toolResultText: `OK: deep-refined prompt on ${handleOf(targetNode.id)}`,
+            uiSummary: res?.summary || `已深度润色 ${handleOf(targetNode.id)} 提示词`,
+          }
+        }
+
+        // plan_script / decompose_shots：直接以草稿分组落在单画布就近空地 + 舒缓航拍运镜（零扣费，× 清场可自动回原位）
+        const textDrafts: FlowCanvasNode[] = (res?.textCards || []).map((c, idx) => ({
+          id: `dt_txt_${Date.now()}_${idx}`,
+          type: 'source',
+          materialNodeId: null,
+          vaultNodeId: null,
+          title: c.title || `策划 ${idx + 1}`,
+          kind: 'DOCUMENT',
+          color: '#ffffff',
+          inColor: '#ffffff',
+          x: 0,
+          y: 0,
+          w: 356,
+          status: 'done',
+          content: c.content || '',
+          excerpt: (c.content || '').slice(0, 220),
+          savedInLib: false,
+          draft: true,
+        }))
+
+        const rawScaffold = Array.isArray(res?.scaffoldItems) && res.scaffoldItems.length
+          ? res.scaffoldItems
+          : res?.items || []
+        const scaffoldItems: FocusStageScaffoldItem[] = rawScaffold.slice(0, 12).map((it, idx) => ({
+          label: it.label || `镜 ${idx + 1}`,
+          toolId: it.toolId || 'image.generate',
+          prompt: it.prompt || '',
+          ratio: it.ratio || '16:9',
+          sources: Array.isArray(it.sources) ? it.sources : undefined,
+        }))
+
+        const { nodeIds } = g.createDraftBoardOnCanvas({
+          groupLabel: res?.groupLabel || (taskType === 'decompose_shots' ? '分镜草案' : '剧本策划'),
+          hint: taskType,
+          draftItems: textDrafts,
+          scaffoldItems,
+          resolveSourceId: (rawRef) =>
+            resolveNodeRef(rawRef, ctx, { allowCreateFromMaterial: false })?.id || null,
+        })
+        ctx.createdNodeIds.push(...nodeIds)
+
+        const reply =
+          res?.summary ||
+          (scaffoldItems.length > 0
+            ? `已铺出 ${scaffoldItems.length} 个分镜草案`
+            : `已起草 ${textDrafts.length} 份剧本方案`)
+        f.setAgentReply(reply)
+        return {
+          ok: true,
+          toolResultText: `OK: deep-think ${taskType} placed ${nodeIds.length} draft node(s) in nearby canvas draft group`,
+          uiSummary: reply,
+        }
+      } catch (e: any) {
+        return {
+          ok: false,
+          toolResultText: `ERROR: 深度思考调用失败 ${e?.message || ''}`,
+          uiSummary: '深度思考调用失败',
+        }
+      }
+    }
+
     default:
       return { ok: false, toolResultText: `ERROR: 未支持的工具 ${call.name}`, uiSummary: `未知工具 ${call.name}` }
   }
@@ -1019,6 +1268,10 @@ export function finalizeFlowExec(ctx: FlowExecContext) {
   if (ctx.requestFitAll) {
     g.requestCamera({ kind: 'fit_all' })
   } else if (ctx.cameraFocusIds.length > 0) {
-    g.requestCamera({ kind: 'focus', nodeIds: Array.from(new Set(ctx.cameraFocusIds)) })
+    g.requestCamera({
+      kind: 'focus',
+      nodeIds: Array.from(new Set(ctx.cameraFocusIds)),
+      restrained: !ctx.forceCameraMove,
+    })
   }
 }

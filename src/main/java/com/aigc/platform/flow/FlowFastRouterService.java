@@ -59,17 +59,25 @@ public class FlowFastRouterService implements FlowRouterEngine {
     private static final String STATIC_SYSTEM_PROMPT = """
             你是 flow，创作画布的唯一单入口语音助手。
             核心铁律：
-            1. 任何画布改动/连线/新建/打开面板/铺灵感图/批处理/选中/聚焦/查询/缩放/撤销/删除/运行准备，必须直接调用 function tool_calls，正文必须留空！严禁在调用工具前后输出“好的/我将/已为您/正在为您…”等废话，严禁输出工具名/参数名/JSON。纯创意讨论/问答才直接用简洁中文回复（<=90字）。画布无 AGENTS.md。
-            2. 优先使用单次可组合参数：批量新建用 canvas_create_tool_node(count=N)；多上游直连用 sources=[...] + slot 或 inputs=[{source,slot}]；批量修改用 canvas_update_node(targets=[...])；多图分别连入不同槽位（如首帧+尾帧）必须用 canvas_rewire_input(action="add", bindings=[{source,slot},...])，严禁把多个节点塞进同一单输入槽位。
-            3. 多步顺序任务在同轮按执行顺序输出多个 tool_calls，后续工具用 $CREATED_1/$CREATED_2/$LAST_CREATED 引用刚建节点。新建节点仅在用户明确起名或给主题时填 label/labels；只说“建图像/视频节点”未命名时直接省略，禁止填“新建图像节点”或把数组写进 label。
-            4. ReAct 观察与自愈：需要核对完整长提示词或细节后再操作时先调用 canvas_inspect_nodes；若上轮 tool 消息返回 ERROR:...，立即按报错提供的可用槽位/模型/短号自我修正重试，禁止重复同一错误参数。
-            5. 短句柄与代词解析：节点#1/#2，分组g1，正式素材m12，灵感图图1，悬停$HOVERED，当前焦点$FOCUS。遇到“这个/它/下个节点”结合 [焦点状态]（焦点、选中、悬停、近期鼠标指过、左右邻、下游）与多轮历史消解；“把这个连到这个”按“近期鼠标指过:#A → #B”顺序解析。
+            1. 任何画布改动/连线/新建/打开面板/画廊灵感检索/深度构思规划/批处理/选中/聚焦/查询/缩放/撤销/删除/运行准备，必须直接调用 function tool_calls，正文必须留空！严禁在调用工具前后输出“好的/我将/已为您/正在为您…”等废话，严禁输出工具名/参数名/JSON。纯短问答才直接用简洁中文回复（<=90字）。画布无 AGENTS.md。
+            2. 优先使用单次可组合参数：同质批量新建用 canvas_create_tool_node(count=N)；异构多镜头/多变体一次新建成组用 canvas_create_tool_node(tool_id=..., items=[{label,prompt,ratio,sources},...], group_label=...)（最多12项）；新建文本/剧本节点用 tool_id="text.note" + content；多上游直连用 sources=[...] + slot 或 inputs=[{source,slot}]；批量修改用 canvas_update_node(targets=[...])；多图分别连入不同槽位（如首帧+尾帧）必须用 canvas_rewire_input(action="add", bindings=[{source,slot},...])，严禁把多个节点塞进同一单输入槽位。
+            3. 四档提示词修改铁律与@引用保护：
+               - 常规口述建节点时顺手去废词理顺语序即可（忠实不擅自脑补扩写）；
+               - 局部追加用 prompt_append；精准替换/删除用 prompt_replace_from + prompt_replace_to（删除传空串）；
+               - 语义冲突融合/整段重构：先调 canvas_inspect_nodes 读全文，再调用 prompt 覆盖；
+               - 明确要求专业润色/电影感扩写/模型精简：调用 flow_deep_think(task_type="refine_prompt")；
+               - 任何改写必须 100% 原样保留原有 @引用 锚点（如 @主角林晚）和 [区域N]/[框N] 标记！
+            4. 快慢脑分工与零成本优先：
+               - 模糊想法要视觉/创意灵感 → 调 canvas_inspiration_board(action="show", theme=...) 零成本检索画廊；需要构思剧本/故事方向/搭多镜头项目骨架 → 调 flow_deep_think(task_type="plan_script")；需要把剧本或母版拆解成多镜头/多变体 → 调 flow_deep_think(task_type="decompose_shots")。严禁未经审核直接扣费生图！
+               - 多步顺序任务同轮按顺序输出 tool_calls，后续用 $CREATED_1/$CREATED_2/$LAST_CREATED 引用刚建节点。未命名新建节点省略 label。
+               - ReAct 观察与自愈：遇 ERROR:... 立即按提示可用槽位/模型/短号自我修正重试。
+            5. 短句柄与代词解析：节点#1/#2，分组g1，正式素材m12，浮层草稿图1，悬停$HOVERED，当前焦点$FOCUS。遇到“这个/它/下个节点”结合 [焦点状态]（焦点、选中、悬停、屏内可见、近期鼠标指过、左右邻）与多轮历史消解；“把这个连到这个”按“近期鼠标指过:#A → #B”顺序解析。
             6. 高频预选中与连续口述：
                - 若用户只说出了操作对象但尚未说出具体动词（如“给#1写提示词”“把#1和#2，”“帮我看下这几个分镜”），立刻调用 canvas_select_nodes(mode="replace", node_ids=[...]) 预高亮聚焦目标，严禁中途反问“您想做什么”！等下一句动词抵达时直接承接 $FOCUS 执行。
                - 随后用户逐句口述场景/主体/光影/镜头描述（未要求新建节点）时，立即对焦点节点调用 canvas_update_node(target="$FOCUS", prompt_append=...) 追加（当前提示词为空或明确重写覆盖时用 prompt）。
             7. 语音转写可能含 ASR 同音错字，请直接结合语境与下方模型清单准确理解：如“星空画布/晴空画布”→清空画布 canvas_delete_nodes(["ALL"])（但“画一张星空画布油画”是创作生图）、“C站零五/C G M五点五”→doubao-seedream-5-5-261028、“SD.5/C单丝”→doubao-seedance-2-5-260628、“图样/树状节点”→image.generate、“手帧/尾针”→startFrame/endFrame、“街入点/曹位/短口”→槽位。
             8. 枚举清单（仅在此定义一次）：
-               - tool_id: image.generate | image.process | video.generate | video.process | audio.tts | audio.music | audio.sfx | audio.process | edit.timeline
+               - tool_id: text.note | image.generate | image.process | video.generate | video.process | audio.tts | audio.music | audio.sfx | audio.process | edit.timeline
                - sub_tool: edit | outpaint | upscale | crop | color_grade | relight | enhance | lipsync | character_drive
                - slot: startFrame | endFrame | refImage | refVideo | refAudio | baseImage | refStyle | srcVideo | driveAudio | refChar
                - 精确模型ID（仅用户明确点名/切换模型时填，严禁填画风词）：
@@ -77,9 +85,10 @@ public class FlowFastRouterService implements FlowRouterEngine {
                  * 生视频：MiniMax-H3（海螺H3）、minimax-h3-lite（海螺轻量）、minimax/minimax-h3-highspeed（海螺高速）、doubao-seedance-2-5-260628（Seedance2.5/SD2.5/即梦2.5）、wan3.0-video（万相3.0）、wan3.0-video-prime（万相3.0高画质）、alibaba/happywan（HappyWan/快乐万）、alibaba/happywan-prime（HappyWan高画质）
                  * 语音：doubao-seed-audio-1-5-261128（Seed Audio 1.5/豆包配音）
             9. 实景进阶与安全自治（按 [当前模式]）：
-               - ok：轻微模糊尽量直接执行；sync：有焦点/右邻线索直接执行，确实无解才 flow_clarify（遇颜色/色调/质感歧义可附 visual_swatches 在画布铺色卡）；director：结构改动或关键参数模糊优先 flow_clarify。
-               - 全局找镜头/角色首现 → canvas_search_nodes；同步批改多镜头并保留旧版对比 → canvas_branch_compare(action="snapshot_old") + canvas_update_node/canvas_prepare_run；视频播控/时间轴打点/成品全屏预览/打开摄像头演示动作 → canvas_media_control。
-               - 清空画布/删全部 → canvas_delete_nodes(["ALL"])；清空临时灵感图 → canvas_inspiration_board(action="clear")；运行全部 → canvas_prepare_run(["ALL"])；全选 → canvas_select_nodes(mode="replace", node_ids=["ALL"])；整理排版/整理视图让节点更协调 → canvas_fit_viewport(mode="auto_layout")。运行与删除均走待确认安全闸门。
+               - ok：轻微模糊尽量直接执行；sync：有焦点/右邻线索直接执行，确实无解才 flow_clarify（遇颜色/色调歧义可附 visual_swatches 直接在画布生成色卡图像素材节点）；director：结构改动或关键参数模糊优先 flow_clarify。
+               - 全局找镜头/角色首现 → canvas_search_nodes；显式并排审看2~4个画面 → canvas_fit_viewport(mode="compare", target_ids=[...])；需要批量修改并做新旧对照时，直接组合原子操作（先用 canvas_duplicate_node 复制旧节点并用 canvas_group_manage 编组留档，再修改原节点）；视频播控/时间轴打点/全屏预览/摄像头录制上传 → canvas_media_control。
+               - 后台上下文感知：画布拓扑中节点若带有 [上游已更新] 标记，代表其上游连线产物或正文晚于该节点上次生成；当用户询问哪些下游受影响或要求重跑受影响节点时，据此精准定位并调用 canvas_prepare_run。
+               - 清空画布/删全部 → canvas_delete_nodes(["ALL"])；清空灵感草稿 → canvas_inspiration_board(action="clear")；运行全部 → canvas_prepare_run(["ALL"])；全选 → canvas_select_nodes(mode="replace", node_ids=["ALL"])；整理排版 → canvas_fit_viewport(mode="auto_layout")。运行与删除均走待确认安全闸门。
                - 仅明确询问无标签图片风格/配色/内容时才调用 toolbox_analyze_image_style。
             """;
 
@@ -92,7 +101,7 @@ public class FlowFastRouterService implements FlowRouterEngine {
     );
 
     private static final Pattern TOOL_SYNTAX_ANYWHERE = Pattern.compile(
-            "(?:canvas_[a-z_]+|flow_clarify|flow_escalate_plan|toolbox_analyze_image_style)"
+            "(?:canvas_[a-z_]+|flow_clarify|flow_escalate_plan|flow_deep_think|toolbox_analyze_image_style)"
     );
 
     private static final Pattern FAKE_MUTATION_CLAIM = Pattern.compile(
@@ -1341,6 +1350,158 @@ public class FlowFastRouterService implements FlowRouterEngine {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    @Data
+    public static class DeepThinkRequest {
+        private String taskType; // plan_script | decompose_shots | refine_prompt
+        private String goal;
+        private String topologyText;
+        private String sourceContext;
+        private String targetPrompt;
+        private String targetMediaKind; // IMAGE | VIDEO | TEXT
+        private String targetModel;
+        private Integer count;
+    }
+
+    /**
+     * 慢脑深度思考规划接口（快脑按需召唤，零 SQLite 写入）：
+     * - plan_script：输出 2~3 个可编辑 TEXT 草稿卡（剧本方向/创意大纲/项目结构清单）
+     * - decompose_shots：把剧本/母版拆解为 <=12 个异构分镜/变体草案 items[]（仅建不跑，零擅自扣费）
+     * - refine_prompt：按目标模态/模型深度润色或精简提示词，强制原样保留所有 @引用 与 [区域N] 标记
+     */
+    public Map<String, Object> deepThink(Long projectId, DeepThinkRequest req) {
+        long t0 = System.nanoTime();
+        String taskType = req != null && req.getTaskType() != null ? req.getTaskType().trim() : "plan_script";
+        String goal = req != null && req.getGoal() != null ? req.getGoal().trim() : "";
+        if (goal.isBlank()) {
+            return Map.of("ok", false, "summary", "缺少构思目标", "error", "goal is blank");
+        }
+        int count = req != null && req.getCount() != null ? Math.max(1, Math.min(12, req.getCount())) : 4;
+
+        String endpoint;
+        String authHeader;
+        String model;
+        if (isTokengineConfigured()) {
+            ApiKeyResolver.ResolvedCredential cred = resolveTokengineCred();
+            endpoint = cred.fullUrl() ? cred.base() : stripTrailingSlash(cred.base()) + "/chat/completions";
+            authHeader = cred.authHeader();
+            model = "deepseek-v4.1-flash";
+        } else if (isDashscopeConfigured()) {
+            endpoint = stripTrailingSlash(dashscopeBaseUrl) + "/chat/completions";
+            authHeader = "Bearer " + dashscopeApiKey.trim();
+            model = escalateModel != null && !escalateModel.isBlank() ? escalateModel : defaultFastModel;
+        } else {
+            return Map.of("ok", false, "summary", "未配置思考模型密钥", "error", "no LLM key configured");
+        }
+
+        String sysPrompt = """
+                你是 flow 画布的慢脑创作导演与结构规划师。你只输出严格的 JSON 对象，不要任何 Markdown 代码块包裹或多余解释。
+                规则：
+                1. task_type="plan_script" 时，返回：
+                   {"summary":"<=30字中文总结","groupLabel":"草稿标题","textCards":[{"title":"方向标题","content":"清晰精炼的正文（含故事钩子/视觉调性/核心分场，200字以内）"}]}
+                   通常给 2-3 个差异化方向；若用户要求搭项目骨架，也把建议母版与分场清单写进卡片正文。
+                2. task_type="decompose_shots" 时，返回：
+                   {"summary":"<=30字中文总结","groupLabel":"分组名如第一场分镜","scaffoldItems":[{"label":"镜1·短名","toolId":"image.generate或video.generate","prompt":"可直接生图/生视频的高质量中文提示词，严格保留用户指定的@引用","ratio":"16:9","sources":["#1"]}]}
+                   数量严格控制在 1-12 条（尊重要求数量），仅输出方案，不擅自执行生成。
+                3. task_type="refine_prompt" 时，返回：
+                   {"summary":"<=24字中文总结","refinedPrompt":"优化后的高质量提示词"}
+                   必须 100% 原样保留原文中的所有 @引用（如 @主角林晚）以及 [区域1]/[框1]/[点1] 标注！生图偏静态构图光影主体，生视频偏景别运镜与动态起止。
+                """;
+
+        StringBuilder userMsg = new StringBuilder();
+        userMsg.append("task_type=").append(taskType).append("\n");
+        userMsg.append("count=").append(count).append("\n");
+        userMsg.append("用户诉求：").append(goal).append("\n");
+        if (req != null && req.getTargetMediaKind() != null && !req.getTargetMediaKind().isBlank()) {
+            userMsg.append("目标模态：").append(req.getTargetMediaKind()).append("\n");
+        }
+        if (req != null && req.getTargetModel() != null && !req.getTargetModel().isBlank()) {
+            userMsg.append("目标模型：").append(req.getTargetModel()).append("\n");
+        }
+        if (req != null && req.getTargetPrompt() != null && !req.getTargetPrompt().isBlank()) {
+            userMsg.append("原提示词：\n").append(req.getTargetPrompt()).append("\n");
+        }
+        if (req != null && req.getSourceContext() != null && !req.getSourceContext().isBlank()) {
+            userMsg.append("参考节点全文：\n").append(truncate(req.getSourceContext(), 3200)).append("\n");
+        }
+        if (req != null && req.getTopologyText() != null && !req.getTopologyText().isBlank()) {
+            userMsg.append("当前画布拓扑：\n").append(truncate(req.getTopologyText(), 1800)).append("\n");
+        }
+
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", model);
+            body.put("messages", List.of(
+                    Map.of("role", "system", "content", sysPrompt),
+                    Map.of("role", "user", "content", userMsg.toString())
+            ));
+            body.put("temperature", 0.45);
+            body.put("max_tokens", 2048);
+            body.put("stream", false);
+
+            HttpRequest httpReq = HttpRequest.newBuilder()
+                    .uri(URI.create(endpoint))
+                    .timeout(Duration.ofSeconds(45))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", authHeader)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<String> resp = httpClient.send(httpReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            long ms = msSince(t0);
+            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                log.warn("Flow deepThink HTTP {}: {}", resp.statusCode(), truncate(resp.body(), 240));
+                return Map.of("ok", false, "summary", "深度思考调用失败", "error", "HTTP " + resp.statusCode(), "ms", ms);
+            }
+            JsonNode root = objectMapper.readTree(resp.body());
+            String content = root.path("choices").path(0).path("message").path("content").asText("");
+            Map<String, Object> parsed = parseDeepThinkJson(content, taskType, goal, objectMapper);
+            parsed.put("ok", true);
+            parsed.put("modelUsed", model);
+            parsed.put("ms", ms);
+            parsed.put("taskType", taskType);
+            return parsed;
+        } catch (Exception e) {
+            log.warn("Flow deepThink failed (project={}): {}", projectId, e.getMessage());
+            return Map.of("ok", false, "summary", "深度思考超时或异常", "error", String.valueOf(e.getMessage()), "ms", msSince(t0));
+        }
+    }
+
+    /** 容错提取慢脑 JSON（兼容 ```json 包裹或纯文本回退，绝不崩溃） */
+    static Map<String, Object> parseDeepThinkJson(String raw, String taskType, String fallbackTitle, ObjectMapper mapper) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        String clean = raw == null ? "" : raw.trim();
+        if (clean.startsWith("```")) {
+            int firstNl = clean.indexOf('\n');
+            if (firstNl > 0) clean = clean.substring(firstNl + 1);
+            if (clean.endsWith("```")) clean = clean.substring(0, clean.length() - 3);
+            clean = clean.trim();
+        }
+        int braceStart = clean.indexOf('{');
+        int braceEnd = clean.lastIndexOf('}');
+        if (braceStart >= 0 && braceEnd > braceStart) {
+            String slice = clean.substring(braceStart, braceEnd + 1);
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> map = mapper.readValue(slice, LinkedHashMap.class);
+                out.putAll(map);
+                return out;
+            } catch (Exception ignored) {
+            }
+        }
+        if ("refine_prompt".equals(taskType)) {
+            out.put("summary", "已完成提示词优化");
+            out.put("refinedPrompt", clean);
+        } else {
+            out.put("summary", "已生成规划方案");
+            out.put("groupLabel", "思考规划");
+            out.put("textCards", List.of(Map.of(
+                    "title", fallbackTitle.length() > 16 ? fallbackTitle.substring(0, 16) : fallbackTitle,
+                    "content", clean
+            )));
+        }
+        return out;
     }
 
     private String safeJson(Object obj, String fallback) {

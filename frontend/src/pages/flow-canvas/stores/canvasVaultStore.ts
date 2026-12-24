@@ -40,6 +40,9 @@ interface CanvasVaultState {
   /** 把本地静态灵感图 (/home-showcase/*.jpg) 懒物化为真实后端 fileRef，供生图/生视频节点直接引用 */
   materializeLocalAssetUrl: (localUrl: string) => Promise<{ fileRef: string; url: string } | null>
   createVaultFolder: (title: string, parentId?: number | null) => Promise<WorkspaceNode | null>
+  createVaultDoc: (title: string, parentId?: number | null, markdown?: string) => Promise<WorkspaceNode | null>
+  duplicateVaultNode: (nodeId: number) => Promise<WorkspaceNode | null>
+  importLibraryAssets: (assetIds: number[], parentId?: number | null) => Promise<number>
   createEditNode: (title: string, content?: Record<string, unknown>) => Promise<WorkspaceNode | null>
   updateVaultNode: (
     nodeId: number,
@@ -53,6 +56,7 @@ interface CanvasVaultState {
     },
   ) => Promise<WorkspaceNode | null>
   deleteVaultNode: (nodeId: number) => Promise<boolean>
+  batchDeleteVaultNodes: (nodeIds: number[]) => Promise<boolean>
   archiveCanvasOutputToVault: (opts: {
     title: string
     kind: 'IMAGE' | 'VIDEO' | 'AUDIO'
@@ -90,7 +94,7 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
       const materials = visible.filter((n) => n.nodeType !== 'EDIT')
       set({
         projectId,
-        projectName: proj?.name || `项目 #${projectId}`,
+        projectName: proj?.name || '未命名画布',
         projectMeta: proj || null,
         materials,
         editNodes,
@@ -100,7 +104,7 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
       void get().refreshCredits()
       return visible
     } catch (e: any) {
-      const msg = e?.message || '加载项目工作台失败'
+      const msg = e?.message || '加载画布失败'
       set({ loading: false, error: msg })
       return []
     }
@@ -116,7 +120,7 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
         body: JSON.stringify({ name: clean }),
       })
       set({ projectName: clean })
-      useCanvasUiStore.getState().showToast('项目名称已更新')
+      useCanvasUiStore.getState().showToast('画布名称已更新')
     } catch (e: any) {
       useCanvasUiStore.getState().showToast(e?.message || '重命名失败')
     }
@@ -124,8 +128,8 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
 
   refreshCredits: async () => {
     try {
-      const me = await api<{ tokenBalance?: number; credits?: number }>('/api/account/me')
-      const bal = typeof me?.tokenBalance === 'number' ? me.tokenBalance : me?.credits
+      const data = await api<{ balance?: number; remaining?: number }>('/api/account/token/overview')
+      const bal = typeof data?.balance === 'number' ? data.balance : data?.remaining
       if (typeof bal === 'number') set({ credits: bal })
     } catch {
       // ignore non-fatal credits refresh error
@@ -210,8 +214,76 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
       set((s) => ({ materials: [...s.materials, parsed] }))
       return parsed
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '创建文件夹失败')
+      useCanvasUiStore.getState().showToast(e?.message || '创建分组失败')
       return null
+    }
+  },
+
+  createVaultDoc: async (title, parentId = null, markdown = '') => {
+    const pid = get().projectId
+    if (!pid) return null
+    try {
+      const dto = await api<WorkspaceNodeDTO>(`/api/workshop/projects/${pid}/workspace/nodes`, {
+        method: 'POST',
+        body: JSON.stringify({
+          parentId,
+          nodeType: 'DOCUMENT',
+          scopeCategory: 'DOC',
+          mediaKind: 'NONE',
+          title: title.trim() || '未命名文档',
+          contentJson: JSON.stringify({ docKind: 'NOTE', markdown }),
+        }),
+      })
+      const parsed = parseNodeDTO(dto)
+      set((s) => ({ materials: [parsed, ...s.materials] }))
+      return parsed
+    } catch (e: any) {
+      useCanvasUiStore.getState().showToast(e?.message || '新建文档失败')
+      return null
+    }
+  },
+
+  duplicateVaultNode: async (nodeId) => {
+    const pid = get().projectId
+    if (!pid) return null
+    try {
+      const dto = await api<WorkspaceNodeDTO>(
+        `/api/workshop/projects/${pid}/workspace/nodes/${nodeId}/duplicate`,
+        { method: 'POST' },
+      )
+      const parsed = parseNodeDTO(dto)
+      set((s) => ({ materials: [parsed, ...s.materials] }))
+      useCanvasUiStore.getState().showToast(`已创建副本：${parsed.title}`)
+      return parsed
+    } catch (e: any) {
+      useCanvasUiStore.getState().showToast(e?.message || '创建副本失败')
+      return null
+    }
+  },
+
+  importLibraryAssets: async (assetIds, parentId = null) => {
+    const pid = get().projectId
+    if (!pid || !assetIds.length) return 0
+    try {
+      const dtos = await api<WorkspaceNodeDTO[]>(
+        `/api/workshop/projects/${pid}/workspace/import-library`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ parentId, assetIds }),
+        },
+      )
+      const added = (Array.isArray(dtos) ? dtos : []).map(parseNodeDTO).filter((n) => !isAgentsSpecNode(n))
+      if (added.length) {
+        const addedIds = new Set(added.map((a) => a.id))
+        set((s) => ({
+          materials: [...added, ...s.materials.filter((m) => !addedIds.has(m.id))],
+        }))
+        useCanvasUiStore.getState().showToast(`已导入 ${added.length} 项素材`)
+      }
+      return added.length
+    } catch (e: any) {
+      useCanvasUiStore.getState().showToast(e?.message || '从资产库导入失败')
+      return 0
     }
   },
 
@@ -291,10 +363,30 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
         materials: s.materials.filter((m) => m.id !== nodeId && m.parentId !== nodeId),
         editNodes: s.editNodes.filter((e) => e.id !== nodeId),
       }))
-      useCanvasUiStore.getState().showToast('已移出正式素材库（画布快照不受影响）')
+      useCanvasUiStore.getState().showToast('已移出素材')
       return true
     } catch (e: any) {
       useCanvasUiStore.getState().showToast(e?.message || '移出素材失败')
+      return false
+    }
+  },
+
+  batchDeleteVaultNodes: async (nodeIds) => {
+    const pid = get().projectId
+    if (!pid || !nodeIds.length) return false
+    try {
+      for (const id of nodeIds) {
+        await api(`/api/workshop/projects/${pid}/workspace/nodes/${id}`, { method: 'DELETE' })
+      }
+      const rm = new Set(nodeIds)
+      set((s) => ({
+        materials: s.materials.filter((m) => !rm.has(m.id) && (m.parentId == null || !rm.has(m.parentId))),
+        editNodes: s.editNodes.filter((e) => !rm.has(e.id)),
+      }))
+      useCanvasUiStore.getState().showToast(`已移出 ${nodeIds.length} 项素材`)
+      return true
+    } catch (e: any) {
+      useCanvasUiStore.getState().showToast(e?.message || '批量移出失败')
       return false
     }
   },

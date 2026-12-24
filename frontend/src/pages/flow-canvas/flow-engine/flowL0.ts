@@ -2,7 +2,6 @@ import { getAnyPlayingVideoNodeId, getNodeVideoEl } from '../components/VideoInl
 import { useCanvasFlowStore } from '../stores/canvasFlowStore'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
-import type { FlowVisualSwatch } from '../types'
 
 const MARK_RE = /^(?:标记|打标|打点|标一下|这里标记)[。，！!、\s]*$/
 const CONFIRM_RE = /^(?:确认|确定|好的确认|执行|就这个|开始吧|开始运行|确认删除|确认运行|可以|行|好)[。，！!、\s]*$/
@@ -27,32 +26,12 @@ export interface L0HandleResult {
 
 let lastMarkAtMs = 0
 
-/** 挑选视觉澄清色卡并自动注入当前焦点节点提示词 */
-export function applyVisualSwatchPick(swatch: FlowVisualSwatch): string {
-  const f = useCanvasFlowStore.getState()
-  const g = useCanvasGraphStore.getState()
-  const anchorId = f.clarifySwatches?.anchorNodeId || f.focusNodeId || g.selectedIds[0] || null
-  const target = anchorId ? g.nodes.find((n) => n.id === anchorId && n.type === 'tool') : null
-  const snippet = swatch.promptSnippet || swatch.label
-
-  if (target && target.params) {
-    const cur = (target.params.prompt || '').trim()
-    const nextPrompt = cur ? `${cur}，${snippet}` : snippet
-    g.updateNodeParams(target.id, { prompt: nextPrompt })
-    g.setSelectedIds([target.id])
-    g.setExpandedIds(Array.from(new Set([...g.expandedIds, target.id])))
-  }
-  f.setClarifySwatches(null)
-  f.setStatus('idle')
-  return `已选「${swatch.label}」${target ? `并写入 ${target.title}` : ''}`
-}
-
 /**
  * <10ms L0 确定性操作系统手势（仅保留极简零歧义手势，绝不做业务正则拦截）：
  * 1. 实时语音「标记」：支持 interim 阶段触发，读取当前播放视频的精确秒数落入 mark_in / mark_out
  * 2. 10s Soft-Commit「换另一个」
  * 3. 安全闸门「确认 / 取消」
- * 4. 视觉澄清色卡或数字候选「第一个 ~ 第五个 / 1~5」
+ * 4. 数字候选点选「第一个 ~ 第五个 / 1~5」
  * 5. 全局「撤销 / 重做」
  */
 export function tryHandleCanvasFlowL0(text: string, isInterim: boolean): L0HandleResult {
@@ -124,24 +103,7 @@ export function tryHandleCanvasFlowL0(text: string, isInterim: boolean): L0Handl
     return { handled: true, path: 'L0', reply: msg }
   }
 
-  // 4. 视觉色卡或数字候选点选（仅纯指代词或含匹配色卡名）
-  if (f.clarifySwatches && f.clarifySwatches.swatches.length > 0) {
-    const bare = clean.replace(/[。，！!、\s]/g, '')
-    const directIdx = PICK_NUM_MAP[bare]
-    if (directIdx) {
-      const hit = f.clarifySwatches.swatches.find((s) => s.index === directIdx)
-      if (hit) {
-        return { handled: true, path: 'L0-cmd', reply: applyVisualSwatchPick(hit) }
-      }
-    }
-    const labelHit = f.clarifySwatches.swatches.find(
-      (s) => bare === s.label || (bare.length <= 10 && bare.includes(s.label)),
-    )
-    if (labelHit && bare.length <= 10) {
-      return { handled: true, path: 'L0-cmd', reply: applyVisualSwatchPick(labelHit) }
-    }
-  }
-
+  // 4. 数字候选点选
   if (Object.keys(f.candidateBadges).length > 0) {
     const bare = clean.replace(/[。，！!、\s]/g, '')
     const pick = PICK_NUM_MAP[bare]

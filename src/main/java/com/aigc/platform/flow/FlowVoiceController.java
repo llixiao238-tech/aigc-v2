@@ -129,6 +129,15 @@ public class FlowVoiceController {
         return emitter;
     }
 
+    @PostMapping("/projects/{projectId}/deep-think")
+    public Map<String, Object> deepThink(
+            @PathVariable Long projectId,
+            @RequestBody FlowFastRouterService.DeepThinkRequest req
+    ) {
+        accessGuard.checkProject(projectId);
+        return routerService.deepThink(projectId, req);
+    }
+
     @PostMapping("/projects/{projectId}/analyze-image")
     public Map<String, Object> analyzeImage(
             @PathVariable Long projectId,

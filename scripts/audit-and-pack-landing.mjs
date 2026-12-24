@@ -171,14 +171,15 @@ for job in jobs:
             if max(im.width, im.height) > max_side:
                 im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
             fmt = job["fmt"]
+            q = job.get("quality", 82)
             if fmt == "WEBP":
                 if im.mode not in ("RGB", "RGBA"):
                     im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
-                im.save(job["dst"], format="WEBP", quality=82, method=4)
+                im.save(job["dst"], format="WEBP", quality=q, method=4)
             elif fmt == "JPEG":
                 if im.mode != "RGB":
                     im = im.convert("RGB")
-                im.save(job["dst"], format="JPEG", quality=82, optimize=True, progressive=True)
+                im.save(job["dst"], format="JPEG", quality=q, optimize=True, progressive=True)
         ok.append(job["rel"])
     except Exception as e:
         fail += 1
@@ -300,12 +301,12 @@ img[data-lqip-state="loading"] {
   background-repeat: no-repeat;
   background-size: cover;
   background-position: center;
-  filter: blur(10px);
-  transition: filter 260ms ease-out;
+  filter: blur(8px);
+  transition: filter 160ms ease-out;
 }
 img[data-lqip-state="ready"] {
   filter: none;
-  transition: filter 260ms ease-out;
+  transition: filter 160ms ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
   img[data-lqip-state="loading"],
@@ -358,11 +359,7 @@ function buildLqipRuntime(lqipSubset) {
     img.setAttribute('data-lqip-state', 'loading');
     var done = function () {
       if (img.getAttribute('data-lqip-src') !== src) return;
-      if (typeof img.decode === 'function') {
-        img.decode().then(function () { clearState(img); }, function () { clearState(img); });
-      } else {
-        clearState(img);
-      }
+      clearState(img);
     };
     img.addEventListener('load', done, { once: true });
     img.addEventListener('error', function () { clearState(img); }, { once: true });
@@ -470,11 +467,14 @@ function main() {
   }
 
   const MP4_PROFILE_P2_SMALL = 'h264-640-24fps-crf30-max240k-v2'
-  const MP4_PROFILE_HERO_S = 'h264-1920-srcfps-crf20-max4000k-g24-v3'
-  const MP4_PROFILE_DEFAULT = 'h264-1280-srcfps-crf22-max2500k-g24-v3'
+  const MP4_PROFILE_HERO_S = 'h264-1280-srcfps-crf23-max1600k-g24-v4'
+  const MP4_PROFILE_DEFAULT = 'h264-1280-srcfps-crf23-max1600k-g24-v4'
   const P2_HERO_BASENAMES = new Set(['V03_OLD_seedance.mp4', 'V03_NEW_seedance_v2v_v2.mp4'])
-  const IMG_PROFILE = 'img-opt-1920-q82-v3'
-  const MAX_SIDE = 1920
+  const IMG_PROFILE_MAIN = 'img-opt-1920-q82-v3'
+  const IMG_PROFILE_SWATCH = 'img-opt-480-q74-v4'
+  const MAX_SIDE_MAIN = 1920
+  const MAX_SIDE_SWATCH = 480
+  const SWATCH_RE = /S[1-4]_swatch_/i
 
   const optimizedMap = new Map() // original rel -> { newRel, cached }
   const pendingImgJobs = []
@@ -500,22 +500,26 @@ function main() {
         continue
       }
 
+      const isSwatch = SWATCH_RE.test(rel)
+      const imgProfile = isSwatch ? IMG_PROFILE_SWATCH : IMG_PROFILE_MAIN
+      const maxSide = isSwatch ? MAX_SIDE_SWATCH : MAX_SIDE_MAIN
+      const quality = isSwatch ? 74 : 82
       const extOverride = fmt === 'WEBP' ? '.opt.webp' : '.opt.jpg'
       const cached = cachePathFor(rel, extOverride)
-      if (isCacheFresh(cached, stat, IMG_PROFILE)) {
+      if (isCacheFresh(cached, stat, imgProfile)) {
         optimizedMap.set(rel, { newRel, cached })
         imgCacheHits++
       } else {
         fs.mkdirSync(path.dirname(cached), { recursive: true })
-        pendingImgJobs.push({ rel, newRel, src, dst: cached, stat, fmt, maxSide: MAX_SIDE })
+        pendingImgJobs.push({ rel, newRel, src, dst: cached, stat, fmt, maxSide, quality, imgProfile })
       }
     }
 
     if (pendingImgJobs.length > 0) {
-      console.log(`正在压缩优化图像 (1920px q=82): ${pendingImgJobs.length} 张（缓存命中 ${imgCacheHits} 张）...`)
+      console.log(`正在压缩优化图像 (主图1920px q=82 / 小色卡480px q=74): ${pendingImgJobs.length} 张（缓存命中 ${imgCacheHits} 张）...`)
       const { okMap } = optimizeImagesWithPillow(pendingImgJobs)
       for (const [rel, job] of okMap.entries()) {
-        writeCacheMeta(job.dst, job.stat, IMG_PROFILE)
+        writeCacheMeta(job.dst, job.stat, job.imgProfile)
         optimizedMap.set(rel, { newRel: job.newRel, cached: job.dst })
       }
     } else if (imgCacheHits > 0) {
@@ -560,13 +564,13 @@ function main() {
       const isSTier = isP3 || (isP2 && P2_HERO_BASENAMES.has(baseName))
       const isP2Small = isP2 && !isSTier
       const mp4Profile = isSTier ? MP4_PROFILE_HERO_S : (isP2Small ? MP4_PROFILE_P2_SMALL : MP4_PROFILE_DEFAULT)
-      const vf = isP2Small ? 'scale=min(640\\,iw):-2,fps=24' : (isSTier ? 'scale=min(1920\\,iw):-2' : 'scale=min(1280\\,iw):-2')
+      const vf = isP2Small ? 'scale=min(640\\,iw):-2,fps=24' : 'scale=min(1280\\,iw):-2'
       const preset = isSTier ? 'slow' : 'medium'
-      const crf = isSTier ? '20' : (isP2Small ? '30' : '22')
-      const maxrate = isSTier ? '4000k' : (isP2Small ? '240k' : '2500k')
-      const bufsize = isSTier ? '8000k' : (isP2Small ? '480k' : '5000k')
+      const crf = isSTier ? '23' : (isP2Small ? '30' : '23')
+      const maxrate = isSTier ? '1600k' : (isP2Small ? '240k' : '1600k')
+      const bufsize = isSTier ? '3200k' : (isP2Small ? '480k' : '3200k')
       const gop = isP2Small ? '48' : '24'
-      const tierLabel = isSTier ? 'S档高清1920cap/4M/g24' : (isP2Small ? 'P2矩阵640p/240k' : '默认1280p/2.5M')
+      const tierLabel = isSTier ? 'S档均衡高清720p/1.6M/g24' : (isP2Small ? 'P2矩阵640p/240k' : '默认720p/1.6M')
 
       const cached = cachePathFor(rel)
       if (isCacheFresh(cached, stat, mp4Profile)) {
@@ -683,7 +687,7 @@ function main() {
     if (assetBase && file === 'voice-paradigm-prototype.html') {
       html = html.replace(
         'src="paradigm-flow-prototype.html?embedded=1"',
-        `src="${assetBase}/paradigm-flow-prototype.html?embedded=1"`,
+        `data-src="${assetBase}/paradigm-flow-prototype.html?embedded=1"`,
       )
     }
 

@@ -1,17 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
-import { Camera, Circle, Square, Upload, X } from 'lucide-react'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { useCanvasVaultStore } from '../stores/canvasVaultStore'
+import {
+  SculptCameraIcon,
+  SculptCloseIcon,
+  SculptStopIcon,
+  SculptUploadIcon,
+} from './FlowSculptIcons'
 
 /**
- * 篇章 3：纯净摄像头动作参考录制弹窗
- * - 录制完成后上传至 /upload-ephemeral（不污染正式素材库），自动落位动作参考视频节点并连线接入原分镜
- * - 若设备无摄像头或权限被拒，自动降级支持本地视频文件选取直连
+ * 浏览器摄像头录制视频素材弹窗（作为上传视频素材的方式之一）：
+ * - 从素材库唤起时直接上传入正式素材库；从画布唤起时上传到画布工作区并落为视频素材节点
+ * - 若设备无摄像头或权限被拒，可直接降级选取本地视频文件上传
  */
 export default function WebcamCaptureModal() {
-  const { webcamModalOpen, webcamTargetNodeId, closeWebcamCapture, showToast } = useCanvasUiStore()
-  const { uploadEphemeralBlob } = useCanvasVaultStore()
+  const {
+    webcamModalOpen,
+    webcamTargetNodeId,
+    webcamDestination,
+    vaultFolderId,
+    closeWebcamCapture,
+    showToast,
+  } = useCanvasUiStore()
+  const { uploadEphemeralBlob, uploadToVault } = useCanvasVaultStore()
   const { addWebcamVideoNode } = useCanvasGraphStore()
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -102,14 +114,24 @@ export default function WebcamCaptureModal() {
       if (blob.size < 100) return
       setUploading(true)
       try {
-        const uploaded = await uploadEphemeralBlob(blob, `webcam-motion-${Date.now()}.webm`)
-        if (uploaded) {
-          addWebcamVideoNode(
-            { title: '录制动作视频', fileRef: uploaded.fileRef, url: uploaded.url },
-            webcamTargetNodeId,
-          )
-          showToast('动作参考视频已接入画布')
-          closeWebcamCapture()
+        const fname = `camera-${Date.now()}.webm`
+        if (webcamDestination === 'vault') {
+          const file = new File([blob], fname, { type: blob.type || 'video/webm' })
+          const saved = await uploadToVault(file, vaultFolderId)
+          if (saved) {
+            showToast('录制视频已上传至素材库')
+            closeWebcamCapture()
+          }
+        } else {
+          const uploaded = await uploadEphemeralBlob(blob, fname)
+          if (uploaded) {
+            addWebcamVideoNode(
+              { title: '录制视频', fileRef: uploaded.fileRef, url: uploaded.url },
+              webcamTargetNodeId,
+            )
+            showToast('录制视频已放到画布')
+            closeWebcamCapture()
+          }
         }
       } finally {
         setUploading(false)
@@ -133,14 +155,22 @@ export default function WebcamCaptureModal() {
     if (!file) return
     setUploading(true)
     try {
-      const uploaded = await uploadEphemeralBlob(file, file.name)
-      if (uploaded) {
-        addWebcamVideoNode(
-          { title: file.name.replace(/\.[^.]+$/, '') || '动作参考视频', fileRef: uploaded.fileRef, url: uploaded.url },
-          webcamTargetNodeId,
-        )
-        showToast('本地动作视频已接入画布')
-        closeWebcamCapture()
+      if (webcamDestination === 'vault') {
+        const saved = await uploadToVault(file, vaultFolderId)
+        if (saved) {
+          showToast('视频素材已上传至素材库')
+          closeWebcamCapture()
+        }
+      } else {
+        const uploaded = await uploadEphemeralBlob(file, file.name)
+        if (uploaded) {
+          addWebcamVideoNode(
+            { title: file.name.replace(/\.[^.]+$/, '') || '视频素材', fileRef: uploaded.fileRef, url: uploaded.url },
+            webcamTargetNodeId,
+          )
+          showToast('本地视频已放到画布')
+          closeWebcamCapture()
+        }
       }
     } finally {
       setUploading(false)
@@ -152,17 +182,17 @@ export default function WebcamCaptureModal() {
       <div className="fc-modal" onClick={(e) => e.stopPropagation()}>
         <div className="fc-modal-head">
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <Camera size={16} />
-            <strong>摄像头动作演示录制</strong>
+            <SculptCameraIcon size={16} />
+            <strong>录制视频</strong>
           </div>
           <button
             type="button"
-            className="fc-back-btn"
-            style={{ width: 28, height: 28 }}
+            className="fc-drawer-icon-btn"
             disabled={uploading}
+            aria-label="关闭"
             onClick={closeWebcamCapture}
           >
-            <X size={14} />
+            <SculptCloseIcon size={13} />
           </button>
         </div>
 
@@ -185,11 +215,11 @@ export default function WebcamCaptureModal() {
                 <p style={{ marginBottom: 14 }}>{camError}</p>
                 <button
                   type="button"
-                  className="fc-run-pill"
+                  className="fc-solid-cta"
                   onClick={() => fileRef.current?.click()}
                 >
-                  <Upload size={13} />
-                  <span>选取本地视频接入</span>
+                  <SculptUploadIcon size={13} />
+                  <span>选取本地视频</span>
                 </button>
               </div>
             ) : (
@@ -237,30 +267,30 @@ export default function WebcamCaptureModal() {
             disabled={uploading || recording}
             onClick={() => fileRef.current?.click()}
           >
-            <Upload size={13} />
-            <span>改选本地视频</span>
+            <SculptUploadIcon size={13} />
+            <span>本地视频</span>
           </button>
 
           {!camError && (
             recording ? (
               <button
                 type="button"
-                className="fc-run-pill"
+                className="fc-solid-cta"
                 style={{ background: '#f87171', color: '#060606' }}
                 onClick={stopRecording}
               >
-                <Square size={12} />
-                <span>结束并接入分镜</span>
+                <SculptStopIcon size={11} />
+                <span>{webcamDestination === 'vault' ? '结束并入库' : '结束并上画布'}</span>
               </button>
             ) : (
               <button
                 type="button"
-                className="fc-run-pill"
+                className="fc-solid-cta"
                 disabled={uploading}
                 onClick={startRecording}
               >
-                <Circle size={12} />
-                <span>{uploading ? '上传接入中…' : '开始录制动作'}</span>
+                <span className="fc-rec-dot" aria-hidden="true" />
+                <span>{uploading ? '上传中…' : '开始录制'}</span>
               </button>
             )
           )}

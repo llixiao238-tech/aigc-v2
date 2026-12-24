@@ -1,6 +1,7 @@
 @import '../../components/craft/craft-tokens.css';
 
 .cs-root {
+  min-height: 100vh;
   min-height: 100dvh;
   background: #07080B;
   color: #EFF2F7;
@@ -102,6 +103,7 @@
 
 /* ==================== 标杆 1：AIGC 导演级工作台 ==================== */
 .cs-wb-shell {
+  height: calc(100vh - 50px);
   height: calc(100dvh - 50px);
   display: grid;
   grid-template-columns: 204px minmax(0, 1fr) 272px;

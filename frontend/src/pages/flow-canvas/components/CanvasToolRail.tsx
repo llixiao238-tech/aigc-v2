@@ -1,206 +1,303 @@
-import {
-  FolderKanban,
-  GitCompare,
-  LayoutGrid,
-  Maximize2,
-  Play,
-  Plus,
-  Redo2,
-  Trash2,
-  Undo2,
-} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
+import { hasAnyConnectedEdges } from '../utils/nodeDerivation'
+import {
+  SculptCompareIcon,
+  SculptFitIcon,
+  SculptGroupIcon,
+  SculptPanMoveIcon,
+  SculptPlayIcon,
+  SculptRedoIcon,
+  SculptTimelineIcon,
+  SculptTrashIcon,
+  SculptUndoIcon,
+} from './FlowSculptIcons'
 
+const ZOOM_PRESETS = [0.5, 0.75, 1, 1.5, 2] as const
+
+/**
+ * 雕塑级左侧浮岛工具轨 & 顶部多选浮岛：
+ * - 纯图标化视觉语义（零冗余说明文字）
+ * - 平移 / 框选双槽位配备确定性弹簧滑块
+ * - 缩放百分比支持点击弹出二级视野菜单（适应画布 / 快捷倍率），双击归位 100%
+ */
 export default function CanvasToolRail() {
   const {
     cam,
     nodes,
+    edges,
     selectedIds,
     undoStack,
     redoStack,
     undo,
     redo,
-    autoLayout,
-    requestCamera,
     createGroup,
-    createOldBranchSnapshot,
+    requestCamera,
     runNodesBatch,
     deleteNodes,
-    setSelectedIds,
   } = useCanvasGraphStore()
-  const { setAddNodeMenu, openConfirm, showToast } = useCanvasUiStore()
+  const {
+    canvasPointerMode,
+    setCanvasPointerMode,
+    openConfirm,
+    openHeroCompare,
+    sendNodesToTimeline,
+  } = useCanvasUiStore()
+
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false)
+  const zoomWrapRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!zoomMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (zoomWrapRef.current && !zoomWrapRef.current.contains(e.target as Node)) {
+        setZoomMenuOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomMenuOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [zoomMenuOpen])
 
   const selectedNodes = nodes.filter((n) => selectedIds.includes(n.id))
-  const runnableSelected = selectedNodes.filter((n) => n.type === 'tool')
+  const runnableSelected = selectedNodes.filter(
+    (n) =>
+      n.type === 'tool' &&
+      (n.toolId === 'image.generate' ||
+        n.toolId === 'video.generate' ||
+        n.toolId === 'image.process' ||
+        n.toolId === 'video.process'),
+  )
+  const visualSelected = selectedNodes.filter(
+    (n) => Boolean(n.outputUrl) && (n.kind === 'IMAGE' || n.kind === 'VIDEO'),
+  )
+  const videoSelected = selectedNodes.filter((n) => n.kind === 'VIDEO' && Boolean(n.outputUrl))
+  const totalEstCredits = runnableSelected.reduce((sum, n) => sum + (n.params?.cost || 2), 0)
 
-  const openAddMenuAtRail = () => {
-    const cx = Math.round((-cam.x + window.innerWidth * 0.42) / Math.max(0.25, cam.scale))
-    const cy = Math.round((-cam.y + window.innerHeight * 0.36) / Math.max(0.25, cam.scale))
-    setAddNodeMenu({ x: 76, y: Math.round(window.innerHeight * 0.36), canvasX: cx, canvasY: cy })
+  const applyZoomLevel = (targetScale: number) => {
+    const cx = window.innerWidth * 0.5
+    const cy = window.innerHeight * 0.5
+    const curScale = Math.max(0.15, cam.scale)
+    const worldX = (cx - cam.x) / curScale
+    const worldY = (cy - cam.y) / curScale
+    requestCamera({
+      kind: 'set',
+      cam: {
+        x: Math.round(cx - worldX * targetScale),
+        y: Math.round(cy - worldY * targetScale),
+        scale: targetScale,
+      },
+    })
+    setZoomMenuOpen(false)
   }
+
+  const zoomPct = Math.round(cam.scale * 100)
 
   return (
     <>
-      {/* 左侧悬浮极简工具条（0px 遮挡底部 FlowVoiceStage） */}
-      <nav className="fc-left-rail" aria-label="画布快捷工具">
+      <nav className="fc-left-rail" aria-label="画布工具">
+        {/* 单钮画布拖拽切换：默认指针模式，点亮后进入画布拖拽平移模式 */}
         <button
           type="button"
-          className="fc-rail-btn is-primary"
-          title="添加节点 (或画布空白处右键)"
-          aria-label="添加节点"
-          onClick={openAddMenuAtRail}
+          className={`fc-rail-btn is-drag-toggle ${canvasPointerMode === 'pan' ? 'is-on' : ''}`}
+          title={canvasPointerMode === 'pan' ? '退出画布拖拽 (H)' : '拖拽画布 (H / 按住空格)'}
+          aria-label="拖拽画布"
+          aria-pressed={canvasPointerMode === 'pan'}
+          onClick={() => setCanvasPointerMode(canvasPointerMode === 'pan' ? 'select' : 'pan')}
         >
-          <Plus size={18} />
+          <SculptPanMoveIcon size={17} />
         </button>
 
         <div className="fc-rail-sep" />
 
-        <button
-          type="button"
-          className="fc-rail-btn"
-          title="一键整理画布排版"
-          aria-label="自动整理排版"
-          onClick={() => {
-            const cnt = autoLayout()
-            if (cnt > 0) showToast(`已整理 ${cnt} 个节点拓扑布局`)
-          }}
-        >
-          <LayoutGrid size={16} />
-        </button>
-
-        <button
-          type="button"
-          className="fc-rail-btn"
-          title="适配全部节点视角"
-          aria-label="适配视角"
-          onClick={() => requestCamera({ kind: 'fit_all' })}
-        >
-          <Maximize2 size={16} />
-        </button>
-
-        <div className="fc-rail-sep" />
-
+        {/* 撤销 / 重做 */}
         <button
           type="button"
           className="fc-rail-btn"
           title="撤销 (Ctrl+Z)"
           aria-label="撤销"
           disabled={undoStack.length === 0}
-          style={{ opacity: undoStack.length ? 1 : 0.35 }}
           onClick={undo}
         >
-          <Undo2 size={16} />
+          <SculptUndoIcon size={15} />
         </button>
 
         <button
           type="button"
           className="fc-rail-btn"
-          title="重做 (Ctrl+Y)"
+          title="重做 (Ctrl+Shift+Z)"
           aria-label="重做"
           disabled={redoStack.length === 0}
-          style={{ opacity: redoStack.length ? 1 : 0.35 }}
           onClick={redo}
         >
-          <Redo2 size={16} />
+          <SculptRedoIcon size={15} />
         </button>
 
         <div className="fc-rail-sep" />
 
-        <button
-          type="button"
-          className="fc-rail-zoom tabular"
-          title="点击重置 100%"
-          onClick={() => requestCamera({ kind: 'reset_zoom' })}
-        >
-          {Math.round(cam.scale * 100)}%
-        </button>
+        {/* 缩放倍率 + 弹出二级缩放菜单 */}
+        <div ref={zoomWrapRef} className="fc-rail-zoom-wrap">
+          <button
+            type="button"
+            className={`fc-rail-zoom tabular ${zoomMenuOpen ? 'is-open' : ''}`}
+            title="缩放（双击 100%）"
+            aria-expanded={zoomMenuOpen}
+            onClick={() => setZoomMenuOpen((v) => !v)}
+            onDoubleClick={() => {
+              setZoomMenuOpen(false)
+              requestCamera({ kind: 'reset_zoom' })
+            }}
+          >
+            {zoomPct}%
+          </button>
+
+          <AnimatePresence>
+            {zoomMenuOpen && (
+              <motion.div
+                className="fc-zoom-pop"
+                role="menu"
+                initial={{ opacity: 0, x: -8, scale: 0.95 }}
+                animate={{ opacity: 1, x: 0, scale: 1 }}
+                exit={{ opacity: 0, x: -6, scale: 0.96 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="fc-zoom-pop-item"
+                  onClick={() => {
+                    setZoomMenuOpen(false)
+                    requestCamera({ kind: 'fit_all' })
+                  }}
+                >
+                  <SculptFitIcon size={14} />
+                  <span>适应画布</span>
+                </button>
+                <div className="fc-ctx-sep" />
+                {ZOOM_PRESETS.map((z) => {
+                  const pct = Math.round(z * 100)
+                  const isCur = Math.abs(zoomPct - pct) <= 3
+                  return (
+                    <button
+                      key={z}
+                      type="button"
+                      role="menuitem"
+                      className={`fc-zoom-pop-item tabular ${isCur ? 'is-active' : ''}`}
+                      onClick={() => applyZoomLevel(z)}
+                    >
+                      <span>{pct}%</span>
+                    </button>
+                  )
+                })}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
       </nav>
 
-      {/* 顶部多选浮动操作栏（仅选中 >=2 个节点时出现，永不与底部语音栏冲突） */}
-      {selectedIds.length >= 2 && (
-        <div className="fc-sel-bar" role="toolbar" aria-label="批量节点操作">
-          <span className="tabular" style={{ color: 'var(--fc-ink-2)', fontFamily: 'var(--fc-font-mono)' }}>
-            已选 {selectedIds.length} 项
-          </span>
-
-          <button
-            type="button"
-            className="fc-sel-btn"
-            onClick={() => {
-              createGroup(selectedIds)
-              showToast(`已将 ${selectedIds.length} 个节点编组`)
-            }}
+      {/* 顶部多选雕塑浮岛 */}
+      <AnimatePresence>
+        {selectedIds.length >= 2 && (
+          <motion.div
+            key="fc-sel-bar"
+            className="fc-sel-bar"
+            role="toolbar"
+            aria-label="多选操作"
+            initial={{ opacity: 0, y: -12, x: '-50%', scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, x: '-50%', scale: 1 }}
+            exit={{ opacity: 0, y: -10, x: '-50%', scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.72 }}
           >
-            <FolderKanban size={13} />
-            <span>成组</span>
-          </button>
+            <span className="fc-sel-count tabular">{selectedIds.length}</span>
 
-          <button
-            type="button"
-            className="fc-sel-btn"
-            onClick={() => {
-              createOldBranchSnapshot(selectedIds, '旧版')
-              showToast('已建立左侧旧版对比分支')
-            }}
-          >
-            <GitCompare size={13} />
-            <span>留存旧版对比</span>
-          </button>
+            <span className="fc-sel-sep" aria-hidden="true" />
 
-          {runnableSelected.length > 0 && (
+            {visualSelected.length >= 2 && visualSelected.length <= 4 && (
+              <button
+                type="button"
+                className="fc-sel-btn is-icon"
+                title="并排审看"
+                aria-label="并排审看"
+                onClick={() => openHeroCompare(visualSelected.map((n) => n.id))}
+              >
+                <SculptCompareIcon size={15} />
+              </button>
+            )}
+
             <button
               type="button"
-              className="fc-sel-btn"
+              className="fc-sel-btn is-icon"
+              title="成组 (Ctrl+G)"
+              aria-label="成组"
+              onClick={() => createGroup(selectedIds)}
+            >
+              <SculptGroupIcon size={15} />
+            </button>
+
+            {videoSelected.length > 0 && (
+              <button
+                type="button"
+                className="fc-sel-btn is-icon"
+                title="送入剪辑台"
+                aria-label="送入剪辑台"
+                onClick={() => sendNodesToTimeline(videoSelected.map((n) => n.id))}
+              >
+                <SculptTimelineIcon size={15} />
+              </button>
+            )}
+
+            {runnableSelected.length > 0 && (
+              <button
+                type="button"
+                className="fc-sel-btn is-solid"
+                onClick={() => {
+                  openConfirm({
+                    title: '并行生成',
+                    message: `提交 ${runnableSelected.length} 个任务（约 ${totalEstCredits} 算力）。`,
+                    confirmLabel: `生成 (${runnableSelected.length})`,
+                    onConfirm: async () => {
+                      await runNodesBatch(runnableSelected.map((n) => n.id))
+                    },
+                  })
+                }}
+              >
+                <SculptPlayIcon size={11} />
+                <span>生成</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="fc-sel-btn is-icon is-danger"
+              title="删除"
+              aria-label="删除所选"
               onClick={() => {
+                if (!hasAnyConnectedEdges(selectedIds, edges)) {
+                  deleteNodes(selectedIds)
+                  return
+                }
                 openConfirm({
-                  title: '并行运行所选节点',
-                  message: `确认同时并行提交 ${runnableSelected.length} 个生成任务？任务将在后台并发执行并实时回传。`,
-                  confirmLabel: `并行运行 (${runnableSelected.length})`,
-                  onConfirm: async () => {
-                    await runNodesBatch(runnableSelected.map((n) => n.id))
-                  },
+                  title: '删除节点',
+                  message: `所选 ${selectedIds.length} 个节点存在连线，确认移除？`,
+                  confirmLabel: '删除',
+                  danger: true,
+                  onConfirm: () => deleteNodes(selectedIds),
                 })
               }}
             >
-              <Play size={12} />
-              <span>并行运行 ({runnableSelected.length})</span>
+              <SculptTrashIcon size={14} />
             </button>
-          )}
-
-          <button
-            type="button"
-            className="fc-sel-btn is-danger"
-            onClick={() => {
-              const allDraft = selectedNodes.length > 0 && selectedNodes.every((n) => Boolean(n.draft))
-              if (allDraft) {
-                deleteNodes(selectedIds)
-                showToast(`已清理 ${selectedIds.length} 个草稿节点`)
-                return
-              }
-              openConfirm({
-                title: '删除所选节点',
-                message: `确认从画布删除这 ${selectedIds.length} 个节点？正式素材库内已存档资产不受影响。`,
-                confirmLabel: '删除',
-                danger: true,
-                onConfirm: () => deleteNodes(selectedIds),
-              })
-            }}
-          >
-            <Trash2 size={13} />
-            <span>删除</span>
-          </button>
-
-          <button
-            type="button"
-            className="fc-sel-btn"
-            style={{ background: 'transparent', color: 'var(--fc-ink-3)' }}
-            onClick={() => setSelectedIds([])}
-          >
-            取消
-          </button>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </>
   )
 }

@@ -26,11 +26,19 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Tokengine AI 网关视频适配器（万相 3.0 / Seedance 2.5 / MiniMax H3）
+ * Tokengine AI 网关视频适配器（万相 3.0 / Seedance 2.0 & 2.5 / HappyWan / MiniMax H3）
  *
  * <p>网关按 OpenAI Video 协议暴露 {@code POST /v1/videos} 提交、{@code GET /v1/videos/{id}} 轮询：
- * 提交返回 {@code {"id":"task_xxx","status":"queued"}}，完成（status=completed）时响应体
- * 不带产物直链，需走 {@code GET /v1/videos/{id}/content} 取二进制。
+ * 提交返回 {@code {"id":"task_xxx","status":"queued"}}，完成（status=completed）时若响应体
+ * 不带产物直链，走 {@code GET /v1/videos/{id}/content} 流式取二进制。
+ *
+ * <p>安全与轮询规则（依据《Seedance 视频模型接入文档》）：
+ * <ul>
+ *   <li>创建任务无客户端幂等键，POST 超时或网络抖动时切勿盲目自动重试，避免重复建单扣费</li>
+ *   <li>留存响应头 {@code X-Oneapi-Request-Id} 以便排障与对账</li>
+ *   <li>固定 HTTP/1.1 避免 HTTP/2 长连接复用复位连带打掉同批请求</li>
+ *   <li>切勿向第三方下载直链发送平台 Authorization 头</li>
+ * </ul>
  *
  * <p>参数约束按上游分别处理，见 {@link #buildBody}。
  */
@@ -47,8 +55,8 @@ public class TokengineVideoAdapter implements ModelAdapter {
     private final RestClient restClient;
     private final HttpClient downloadClient;
 
-    /** 轮询间隔（秒） */
-    private static final int POLL_INTERVAL_SECONDS = 5;
+    /** 轮询初始间隔（秒），随等待时长退避至 15 秒 */
+    private static final int POLL_INITIAL_SECONDS = 5;
     /** 最大轮询时长（秒），9 分钟；万相排队较久，留足余量 */
     private static final int MAX_POLL_SECONDS = 540;
 
@@ -73,14 +81,22 @@ public class TokengineVideoAdapter implements ModelAdapter {
         this.apiKeyResolver = apiKeyResolver;
         this.assetStorage = assetStorage;
 
-        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        // 固定 HTTP/1.1：网关对 HTTP/2 长连接复用在并发时易发生 Connection reset
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .version(HttpClient.Version.HTTP_1_1)
+                .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
         factory.setReadTimeout(Duration.ofSeconds(120));
         this.restClient = RestClient.builder()
                 .requestFactory(factory)
                 .defaultHeader("Content-Type", "application/json")
                 .build();
-        this.downloadClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        this.downloadClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build();
 
         log.info("TokengineVideoAdapter initialized (provider={})", PROVIDER_KEY);
     }
@@ -114,20 +130,36 @@ public class TokengineVideoAdapter implements ModelAdapter {
 
         try {
             Map<String, Object> body = buildBody(request, useModel, prompt);
+            // 注意：/v1/videos 创建任务无客户端幂等键，POST 超时绝不盲目重试，防止重复建单扣费
+            String[] submitReqId = {""};
             String submitResponse = restClient.post()
                     .uri(URI.create(submitUrl))
                     .headers(h -> h.set("Authorization", cred.authHeader()))
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body)
-                    .retrieve()
-                    .body(String.class);
+                    .exchange((req, resp) -> {
+                        String rid = resp.getHeaders().getFirst("X-Oneapi-Request-Id");
+                        if (rid != null && !rid.isBlank()) {
+                            submitReqId[0] = rid;
+                        }
+                        String respBody = new String(resp.getBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                        if (resp.getStatusCode().isError()) {
+                            throw new RuntimeException("HTTP " + resp.getStatusCode().value()
+                                    + (rid != null && !rid.isBlank() ? " [reqId=" + rid + "]" : "")
+                                    + ": " + snippet(respBody));
+                        }
+                        return respBody;
+                    });
 
             JsonNode submitRoot = objectMapper.readTree(submitResponse);
             String taskId = pickFirst(submitRoot, "id", "task_id", "data.id", "data.task_id");
             if (taskId.isEmpty()) {
-                throw new RuntimeException("提交任务未返回任务号: " + snippet(submitResponse));
+                throw new RuntimeException("提交任务未返回任务号"
+                        + (!submitReqId[0].isEmpty() ? " [reqId=" + submitReqId[0] + "]" : "")
+                        + ": " + snippet(submitResponse));
             }
-            log.info("Tokengine video task submitted: taskId={} model={}", taskId, useModel);
+            log.info("Tokengine video task submitted: taskId={} model={} reqId={}",
+                    taskId, useModel, submitReqId[0].isEmpty() ? "-" : submitReqId[0]);
 
             String fileRef = pollAndStore(submitUrl + "/" + taskId, cred.authHeader(), taskId, request);
             return ModelResponse.builder()
@@ -152,12 +184,16 @@ public class TokengineVideoAdapter implements ModelAdapter {
     /**
      * 组装请求体：仅下发网关认识的字段，避免整个请求被参数校验挡回。
      *
-     * <p>同一网关下三类上游的参数口径不同（均已实测）：
+     * <p>同一网关下几类上游的参数口径不同：
      * <ul>
      *   <li>万相：size 仅 480P/720P/1080P，时长 2~30，画幅不支持 21:9</li>
      *   <li>HappyWan：size 仅 480P/720P/1080P，时长 2~45，画幅同样不支持 21:9</li>
      *   <li>MiniMax：size 仅 480P/768P，时长 4~15</li>
-     *   <li>Seedance：时长 4~30，不接受万相的 size 档位，故不下发 size</li>
+     *   <li>Seedance（按官方《Seedance 视频模型接入文档》）：
+     *       参考媒体统一放 {@code metadata.content}（严禁顶层 content）；
+     *       分辨率放 {@code metadata.resolution}（480p/720p/1080p/4k）；
+     *       时长放顶层 {@code seconds}（支持 -1 自动时长，2.5 上限 30s，2.0 上限 15s）；
+     *       <b>首帧与首尾帧模式必须省略 ratio</b>（输出比例由首帧决定）。</li>
      * </ul>
      */
     private Map<String, Object> buildBody(ModelRequest request, String useModel, String prompt) {
@@ -171,10 +207,15 @@ public class TokengineVideoAdapter implements ModelAdapter {
 
         List<AssetRef> refs = request.getReferences();
         boolean hasVideoRef = refs != null && refs.stream().anyMatch(TokengineVideoAdapter::isVideoRef);
-        boolean seedanceVideoEdit = seedance && hasVideoRef;
+        String rawMode = getStringParam(request, "mode", "reference").toLowerCase(Locale.ROOT);
+        String normalizedMode = normalizeMode(rawMode);
+
+        if (seedance) {
+            return buildSeedanceBody(body, request, useModel, prompt, refs, hasVideoRef, normalizedMode);
+        }
 
         Integer duration = toInt(getParam(request, "duration"));
-        if (!seedanceVideoEdit && duration != null && duration > 0) {
+        if (duration != null && duration > 0) {
             int min = minimax ? 4 : 2;
             int max = minimax ? 15 : (happywan ? 45 : 30);
             body.put("seconds", Math.max(min, Math.min(max, duration)));
@@ -182,27 +223,112 @@ public class TokengineVideoAdapter implements ModelAdapter {
 
         String resolution = getStringParam(request, "resolution", null);
         if (resolution != null && !resolution.isBlank()) {
-            String mapped = minimax ? mapMiniMaxResolution(resolution)
-                    : (seedance ? null : mapResolution(resolution));
+            String mapped = minimax ? mapMiniMaxResolution(resolution) : mapResolution(resolution);
             if (mapped != null) {
                 body.put("size", mapped);
             }
         }
 
-        String ratio = seedanceVideoEdit ? "adaptive" : getStringParam(request, "aspectRatio",
-                getStringParam(request, "ratio", null));
-        Set<String> ratios = (minimax || seedance) ? ALLOWED_RATIOS_WIDE : ALLOWED_RATIOS;
+        String ratio = getStringParam(request, "aspectRatio", getStringParam(request, "ratio", null));
+        Set<String> ratios = minimax ? ALLOWED_RATIOS_WIDE : ALLOWED_RATIOS;
         if (ratio != null && ratios.contains(ratio)) {
             body.put("ratio", ratio);
         }
 
         if (refs != null && !refs.isEmpty()) {
-            String mode = getStringParam(request, "mode", "reference").toLowerCase(Locale.ROOT);
-            boolean useSeedanceMultimodal = seedance && (hasVideoRef || refs.size() > 1 || "reference".equals(mode));
+            String image = null;
+            for (AssetRef ref : refs) {
+                if (isVideoRef(ref)) {
+                    // 万相 / HappyWan / MiniMax(Tokengine) 仅开放文生与首帧图生
+                    throw new RuntimeException("该视频模型暂不支持参考视频素材，请改用「首帧生成」、文生视频或切换 Seedance 2.0 / 2.5");
+                }
+                if (image == null) {
+                    image = toImageUrl(ref.getFileRef());
+                }
+            }
+            if (image != null) {
+                body.put("image", image);
+            }
+        }
+        return body;
+    }
 
-            if (useSeedanceMultimodal) {
-                List<Map<String, Object>> content = new ArrayList<>();
-                content.add(Map.of("type", "text", "text", prompt));
+    /**
+     * 按 Tokengine《Seedance 视频模型接入文档》组装 /v1/videos 请求体：
+     * - O1 文生：seconds + metadata.{resolution, ratio, watermark}
+     * - O2 首帧 / 首尾帧：metadata.content 使用 role=first_frame / last_frame，且严格省略 ratio
+     * - O3 参考图 / 参考视频：metadata.content 使用 role=reference_image / reference_video；
+     *   支持显式 seconds，也支持 seconds=-1 自动时长（仅当调用方未指定正数时长或传 -1 时使用）
+     */
+    private Map<String, Object> buildSeedanceBody(Map<String, Object> body,
+                                                  ModelRequest request,
+                                                  String useModel,
+                                                  String prompt,
+                                                  List<AssetRef> refs,
+                                                  boolean hasVideoRef,
+                                                  String normalizedMode) {
+        int maxSec = isSeedance25(useModel) ? 30 : 15;
+        Integer duration = toInt(getParam(request, "duration"));
+        if (duration != null && duration == -1) {
+            body.put("seconds", -1);
+        } else if (duration != null && duration > 0) {
+            body.put("seconds", Math.max(2, Math.min(maxSec, duration)));
+        } else if ("ai-edit".equals(normalizedMode) && hasVideoRef) {
+            // 仅在「编辑原视频且未显式指定时长」时回退自动时长 -1
+            body.put("seconds", -1);
+        }
+
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("watermark", false);
+
+        String resolution = getStringParam(request, "resolution", null);
+        if (resolution != null && !resolution.isBlank()) {
+            String mappedRes = mapSeedanceResolution(useModel, resolution);
+            if (mappedRes != null) {
+                metadata.put("resolution", mappedRes);
+            }
+        }
+
+        boolean hasImages = refs != null && refs.stream().anyMatch(r -> !isVideoRef(r));
+        boolean isFirstFrameMode = !hasVideoRef && hasImages && "first-frame".equals(normalizedMode);
+        boolean isFirstLastMode = !hasVideoRef && hasImages && "first-last-frame".equals(normalizedMode);
+
+        // 关键规则：首帧 / 首尾帧模式由首帧决定宽高比，严禁在顶层或 metadata 中设置 ratio
+        if (!isFirstFrameMode && !isFirstLastMode) {
+            String ratio = getStringParam(request, "aspectRatio", getStringParam(request, "ratio", null));
+            if (ratio != null && ALLOWED_RATIOS_WIDE.contains(ratio) && !"adaptive".equals(ratio)) {
+                metadata.put("ratio", ratio);
+            }
+        }
+
+        if (refs != null && !refs.isEmpty()) {
+            List<Map<String, Object>> content = new ArrayList<>();
+            if (isFirstFrameMode) {
+                String firstImg = firstValidImageUrl(refs);
+                if (firstImg != null) {
+                    content.add(Map.of(
+                            "type", "image_url",
+                            "role", "first_frame",
+                            "image_url", Map.of("url", firstImg)
+                    ));
+                }
+            } else if (isFirstLastMode) {
+                List<String> imgUrls = collectValidImageUrls(refs);
+                if (!imgUrls.isEmpty()) {
+                    content.add(Map.of(
+                            "type", "image_url",
+                            "role", "first_frame",
+                            "image_url", Map.of("url", imgUrls.get(0))
+                    ));
+                }
+                if (imgUrls.size() >= 2) {
+                    content.add(Map.of(
+                            "type", "image_url",
+                            "role", "last_frame",
+                            "image_url", Map.of("url", imgUrls.get(1))
+                    ));
+                }
+            } else {
                 for (AssetRef ref : refs) {
                     if (isVideoRef(ref)) {
                         String videoUrl = toVideoUrl(ref.getFileRef());
@@ -224,40 +350,66 @@ public class TokengineVideoAdapter implements ModelAdapter {
                         }
                     }
                 }
-                Map<String, Object> metadata = new LinkedHashMap<>();
+            }
+            if (!content.isEmpty()) {
                 metadata.put("content", content);
-                if (resolution != null && !resolution.isBlank()) {
-                    String mappedRes = mapResolution(resolution);
-                    if (mappedRes != null) {
-                        metadata.put("resolution", mappedRes.toLowerCase(Locale.ROOT));
-                    }
-                }
-                if (ratio != null && ratios.contains(ratio)) {
-                    metadata.put("ratio", ratio);
-                }
-                if (seedanceVideoEdit) {
-                    // Seedance 2.5 视频编辑模式强制要求 ratio=adaptive 且 duration=-1（跟随输入参考视频）
-                    metadata.put("ratio", "adaptive");
-                    metadata.put("duration", -1);
-                }
-                body.put("metadata", metadata);
-            } else {
-                String image = null;
-                for (AssetRef ref : refs) {
-                    if (isVideoRef(ref)) {
-                        // 万相 / HappyWan / MiniMax(Tokengine) 仅开放文生与首帧图生
-                        throw new RuntimeException("该视频模型暂不支持参考视频素材，请改用「首帧生成」、文生视频或切换 Seedance 2.5 / MiniMax H3");
-                    }
-                    if (image == null) {
-                        image = toImageUrl(ref.getFileRef());
-                    }
-                }
-                if (image != null) {
-                    body.put("image", image);
-                }
             }
         }
+
+        body.put("metadata", metadata);
         return body;
+    }
+
+    private String firstValidImageUrl(List<AssetRef> refs) {
+        for (AssetRef ref : refs) {
+            if (!isVideoRef(ref)) {
+                String u = toImageUrl(ref.getFileRef());
+                if (u != null) return u;
+            }
+        }
+        return null;
+    }
+
+    private List<String> collectValidImageUrls(List<AssetRef> refs) {
+        List<String> out = new ArrayList<>();
+        for (AssetRef ref : refs) {
+            if (!isVideoRef(ref)) {
+                String u = toImageUrl(ref.getFileRef());
+                if (u != null) out.add(u);
+            }
+        }
+        return out;
+    }
+
+    private static String normalizeMode(String rawMode) {
+        if (rawMode == null || rawMode.isBlank()) return "reference";
+        String m = rawMode.trim().toLowerCase(Locale.ROOT).replace('_', '-');
+        return switch (m) {
+            case "first-frame", "firstframe", "i2v" -> "first-frame";
+            case "first-last-frame", "firstlastframe", "fl2v" -> "first-last-frame";
+            case "ai-edit", "edit", "v2v" -> "ai-edit";
+            case "text", "t2v" -> "text";
+            default -> "reference";
+        };
+    }
+
+    private static boolean isSeedance25(String model) {
+        return model != null && model.toLowerCase(Locale.ROOT).startsWith("doubao-seedance-2-5");
+    }
+
+    /** 按文档能力矩阵 + 实测映射 Seedance 分辨率（Flash 实测仅支持 480p/720p，1080p 会被上游 400 拒绝） */
+    private static String mapSeedanceResolution(String model, String resolution) {
+        String r = resolution.trim().toLowerCase(Locale.ROOT);
+        String m = model == null ? "" : model.toLowerCase(Locale.ROOT);
+        boolean supports4k = m.startsWith("doubao-seedance-2-5-260628") || m.startsWith("doubao-seedance-2-0-260128");
+        boolean supports1080 = supports4k;
+        return switch (r) {
+            case "4k", "2160p" -> supports4k ? "4k" : "720p";
+            case "1080p", "1080" -> supports1080 ? "1080p" : "720p";
+            case "720p", "768p", "720", "768" -> "720p";
+            case "480p", "480" -> "480p";
+            default -> null;
+        };
     }
 
     private static boolean isMiniMax(String model) {
@@ -281,23 +433,32 @@ public class TokengineVideoAdapter implements ModelAdapter {
         return "480P".equals(r) || "480".equals(r) ? "480P" : "768P";
     }
 
-    /** 轮询任务；成功后下载产物，必要时回退到 /content 端点 */
+    /** 轮询任务；按文档建议 5-10s 退避至 15s；成功后优先下载直链，失败回退 /content 流式落盘 */
     private String pollAndStore(String queryUrl, String authHeader, String taskId, ModelRequest request) {
         int elapsed = 0;
+        int interval = POLL_INITIAL_SECONDS;
         while (elapsed < MAX_POLL_SECONDS) {
             try {
-                Thread.sleep(POLL_INTERVAL_SECONDS * 1000L);
+                Thread.sleep(interval * 1000L);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new RuntimeException("视频生成轮询被中断", e);
             }
-            elapsed += POLL_INTERVAL_SECONDS;
+            elapsed += interval;
+            interval = elapsed < 60 ? 5 : (elapsed < 180 ? 8 : (elapsed < 300 ? 10 : 15));
 
-            String pollResponse = restClient.get()
-                    .uri(URI.create(queryUrl))
-                    .headers(h -> h.set("Authorization", authHeader))
-                    .retrieve()
-                    .body(String.class);
+            String pollResponse;
+            try {
+                pollResponse = restClient.get()
+                        .uri(URI.create(queryUrl))
+                        .headers(h -> h.set("Authorization", authHeader))
+                        .retrieve()
+                        .body(String.class);
+            } catch (Exception e) {
+                // 轮询是只读 GET，瞬态网络抖动继续下一轮
+                log.warn("Tokengine video poll transient error (taskId={}, elapsed={}s): {}", taskId, elapsed, e.getMessage());
+                continue;
+            }
 
             try {
                 JsonNode root = objectMapper.readTree(pollResponse);
@@ -312,74 +473,112 @@ public class TokengineVideoAdapter implements ModelAdapter {
                     String videoUrl = pickFirst(root, VIDEO_URL_PATHS);
                     if (!videoUrl.isEmpty()) {
                         log.info("Tokengine video task {} succeeded: {}", taskId, videoUrl);
-                        return downloadAndStore(videoUrl, request);
+                        try {
+                            return downloadAndStore(videoUrl, request);
+                        } catch (Exception dlErr) {
+                            log.warn("Direct download failed for taskId={}, falling back to /content: {}", taskId, dlErr.getMessage());
+                        }
                     }
-                    // 完成但没有直链：直接取内容端点（网关会把产物流式返回）
+                    // 完成但无直链或直链失效：走代理内容端点（流式落盘）
                     return fetchContent(queryUrl + "/content", authHeader, request);
                 }
                 if (FAIL_STATUS.contains(status)) {
                     String errorMsg = pickFirst(root, ERROR_PATHS);
                     throw new RuntimeException(errorMsg.isEmpty() ? status : errorMsg);
                 }
-                // queued / running / processing / NOT_START 继续轮询
+                // queued / running / processing / in_progress / NOT_START 继续轮询
             } catch (RuntimeException e) {
                 throw e;
             } catch (Exception e) {
                 log.warn("Failed to parse Tokengine poll response: {}", e.getMessage());
             }
         }
-        throw new RuntimeException("视频生成超时（" + MAX_POLL_SECONDS + "秒）");
+        throw new RuntimeException("视频生成超时（" + MAX_POLL_SECONDS + "秒，taskId=" + taskId + "）");
     }
 
-    /** 从 /v1/videos/{id}/content 拉取视频二进制并落库 */
+    /** 从 /v1/videos/{id}/content 流式拉取视频二进制并落库（带简单重试） */
     private String fetchContent(String contentUrl, String authHeader, ModelRequest request) {
-        try {
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(contentUrl))
-                    .header("Authorization", authHeader)
-                    .timeout(Duration.ofMinutes(3))
-                    .GET()
-                    .build();
-            HttpResponse<byte[]> resp = downloadClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
-            String contentType = resp.headers().firstValue("Content-Type").orElse("");
-            if (resp.statusCode() != 200) {
-                throw new RuntimeException("获取视频内容失败, HTTP " + resp.statusCode() + ": "
-                        + snippet(new String(resp.body())));
+        Exception last = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            Path tempFile = null;
+            try {
+                tempFile = Files.createTempFile("tokengine-content-", ".mp4");
+                HttpRequest req = HttpRequest.newBuilder()
+                        .uri(URI.create(contentUrl))
+                        .header("Authorization", authHeader)
+                        .timeout(Duration.ofMinutes(3))
+                        .GET()
+                        .build();
+                HttpResponse<Path> resp = downloadClient.send(req, HttpResponse.BodyHandlers.ofFile(tempFile));
+                String contentType = resp.headers().firstValue("Content-Type").orElse("");
+                if (resp.statusCode() != 200) {
+                    String errBody = Files.exists(tempFile) ? Files.readString(tempFile) : "";
+                    throw new RuntimeException("获取视频内容失败, HTTP " + resp.statusCode() + ": " + snippet(errBody));
+                }
+                if (contentType.contains("json")) {
+                    String errBody = Files.exists(tempFile) ? Files.readString(tempFile) : "";
+                    throw new RuntimeException("视频任务完成但未返回视频地址: " + snippet(errBody));
+                }
+                try (InputStream is = Files.newInputStream(tempFile)) {
+                    String ownerKey = request.getJobId() != null ? String.valueOf(request.getJobId()) : "default";
+                    return assetStorage.put(is, "video/mp4", "generated", ownerKey);
+                }
+            } catch (Exception e) {
+                last = e;
+                if (attempt < 3) {
+                    log.warn("Tokengine /content fetch attempt {}/3 failed: {}", attempt, e.getMessage());
+                    try {
+                        Thread.sleep(attempt * 2000L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            } finally {
+                if (tempFile != null) {
+                    try { Files.deleteIfExists(tempFile); } catch (Exception ignored) {}
+                }
             }
-            if (contentType.contains("json")) {
-                throw new RuntimeException("视频任务完成但未返回视频地址: " + snippet(new String(resp.body())));
-            }
-            String ownerKey = request.getJobId() != null ? String.valueOf(request.getJobId()) : "default";
-            return assetStorage.put(new java.io.ByteArrayInputStream(resp.body()), "video/mp4", "generated", ownerKey);
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new RuntimeException("获取视频内容失败: " + e.getMessage(), e);
         }
+        throw new RuntimeException("获取视频内容失败: " + (last != null ? last.getMessage() : "unknown"), last);
     }
 
+    /** 下载第三方直链（严禁附带平台 Authorization 头），带瞬态重试 */
     private String downloadAndStore(String videoUrl, ModelRequest request) {
-        try {
-            Path tempFile = Files.createTempFile("tokengine-video-", ".mp4");
-            HttpRequest downloadReq = HttpRequest.newBuilder()
-                    .uri(URI.create(videoUrl))
-                    .timeout(Duration.ofMinutes(3))
-                    .GET()
-                    .build();
-            HttpResponse<Path> resp = downloadClient.send(downloadReq, HttpResponse.BodyHandlers.ofFile(tempFile));
-            if (resp.statusCode() != 200) {
-                Files.deleteIfExists(tempFile);
-                throw new RuntimeException("下载视频失败, HTTP " + resp.statusCode());
-            }
-            try (InputStream is = Files.newInputStream(tempFile)) {
-                String ownerKey = request.getJobId() != null ? String.valueOf(request.getJobId()) : "default";
-                return assetStorage.put(is, "video/mp4", "generated", ownerKey);
+        Exception last = null;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            Path tempFile = null;
+            try {
+                tempFile = Files.createTempFile("tokengine-video-", ".mp4");
+                HttpRequest downloadReq = HttpRequest.newBuilder()
+                        .uri(URI.create(videoUrl))
+                        .timeout(Duration.ofMinutes(3))
+                        .GET()
+                        .build();
+                HttpResponse<Path> resp = downloadClient.send(downloadReq, HttpResponse.BodyHandlers.ofFile(tempFile));
+                if (resp.statusCode() != 200) {
+                    throw new RuntimeException("下载视频失败, HTTP " + resp.statusCode());
+                }
+                try (InputStream is = Files.newInputStream(tempFile)) {
+                    String ownerKey = request.getJobId() != null ? String.valueOf(request.getJobId()) : "default";
+                    return assetStorage.put(is, "video/mp4", "generated", ownerKey);
+                }
+            } catch (Exception e) {
+                last = e;
+                if (attempt < 2) {
+                    log.warn("Tokengine video direct download retry {}/2: {}", attempt, e.getMessage());
+                    try { Thread.sleep(1500L); } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
             } finally {
-                Files.deleteIfExists(tempFile);
+                if (tempFile != null) {
+                    try { Files.deleteIfExists(tempFile); } catch (Exception ignored) {}
+                }
             }
-        } catch (Exception e) {
-            throw new RuntimeException("下载并存储视频失败: " + e.getMessage(), e);
         }
+        throw new RuntimeException("下载并存储视频失败: " + (last != null ? last.getMessage() : "unknown"), last);
     }
 
     /** 拼接网关视频端点：兼容用户把 Base URL 填成根域或已带 /v1 两种写法 */

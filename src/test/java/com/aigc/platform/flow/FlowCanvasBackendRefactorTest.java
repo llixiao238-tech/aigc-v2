@@ -187,9 +187,18 @@ class FlowCanvasBackendRefactorTest {
                 .collect(Collectors.toSet());
         assertEquals(20, names.size());
         assertTrue(names.contains("canvas_search_nodes"));
-        assertTrue(names.contains("canvas_branch_compare"));
+        assertFalse(names.contains("canvas_branch_compare"), "branch compare is composed from atomic ops");
         assertTrue(names.contains("canvas_media_control"));
         assertTrue(names.contains("flow_clarify"));
+        assertTrue(names.contains("flow_deep_think"));
+
+        Map<String, Object> fitFn = (Map<String, Object>) tools.stream()
+                .map(t -> (Map<String, Object>) t.get("function"))
+                .filter(fn -> "canvas_fit_viewport".equals(fn.get("name")))
+                .findFirst().orElseThrow();
+        Map<String, Object> fitProps = (Map<String, Object>) ((Map<String, Object>) fitFn.get("parameters")).get("properties");
+        Map<String, Object> modeProp = (Map<String, Object>) fitProps.get("mode");
+        assertTrue(((List<?>) modeProp.get("enum")).contains("compare"), "canvas_fit_viewport must support explicit compare mode");
 
         Map<String, Object> clarifyFn = (Map<String, Object>) tools.stream()
                 .map(t -> (Map<String, Object>) t.get("function"))
@@ -197,5 +206,30 @@ class FlowCanvasBackendRefactorTest {
                 .findFirst().orElseThrow();
         Map<String, Object> props = (Map<String, Object>) ((Map<String, Object>) clarifyFn.get("parameters")).get("properties");
         assertTrue(props.containsKey("visual_swatches"), "flow_clarify must expose visual_swatches");
+
+        Map<String, Object> createFn = (Map<String, Object>) tools.stream()
+                .map(t -> (Map<String, Object>) t.get("function"))
+                .filter(fn -> "canvas_create_tool_node".equals(fn.get("name")))
+                .findFirst().orElseThrow();
+        Map<String, Object> createProps = (Map<String, Object>) ((Map<String, Object>) createFn.get("parameters")).get("properties");
+        assertTrue(createProps.containsKey("items"), "canvas_create_tool_node must expose heterogeneous items[]");
+        assertTrue(createProps.containsKey("group_label"), "canvas_create_tool_node must expose group_label");
+    }
+
+    @Test
+    void deepThinkJsonParserHandlesFencedJsonAndProseFallback() {
+        String fenced = "```json\n{\"summary\":\"雨夜方案\",\"textCards\":[{\"title\":\"方向一\",\"content\":\"反转结局\"}]}\n```";
+        Map<String, Object> parsed = FlowFastRouterService.parseDeepThinkJson(fenced, "plan_script", "测试", objectMapper);
+        assertEquals("雨夜方案", parsed.get("summary"));
+        assertInstanceOf(List.class, parsed.get("textCards"));
+
+        Map<String, Object> refined = FlowFastRouterService.parseDeepThinkJson(
+                "电影级低角度仰拍，@主角林晚 站在雨夜霓虹街角，[区域1] 换成生锈铁门",
+                "refine_prompt",
+                "润色",
+                objectMapper
+        );
+        assertTrue(String.valueOf(refined.get("refinedPrompt")).contains("@主角林晚"));
+        assertTrue(String.valueOf(refined.get("refinedPrompt")).contains("[区域1]"));
     }
 }

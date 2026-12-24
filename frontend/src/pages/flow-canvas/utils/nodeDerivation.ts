@@ -1,4 +1,86 @@
-import type { FlowCanvasGroup, FlowCanvasNode, WorkflowEdge } from '../types'
+import {
+  getToolInputParams,
+  inputBindingIds,
+  nodeMatchesModality,
+  type ToolInputBinding,
+  type ToolInputParam,
+} from '../../workspace/toolInputs'
+import type { FlowCanvasNode, WorkflowEdge } from '../types'
+
+/**
+ * Flow 画布输入槽位清单（文本节点仅用于画布阅读，不参与工具连线接入）。
+ */
+export function getFlowToolInputParams(node: FlowCanvasNode): ToolInputParam[] {
+  return getToolInputParams(node)
+}
+
+/** Flow 画布输入槽位绑定解析（显式绑定优先，其余按模态落位，支持 TEXT 上游） */
+export function resolveFlowInputBindings(
+  node: FlowCanvasNode,
+  upstream: FlowCanvasNode[],
+): ToolInputBinding[] {
+  const inputs = node.params?.inputs || {}
+  const taken = new Set<string>()
+  const bindings: ToolInputBinding[] = getFlowToolInputParams(node).map((param) => {
+    const hits = inputBindingIds(inputs[param.key])
+      .map((id) => upstream.find((u) => u.id === id))
+      .filter((u): u is FlowCanvasNode => Boolean(u))
+    hits.forEach((u) => taken.add(u.id))
+    return { param, nodes: hits }
+  })
+  const rest = upstream.filter((u) => !taken.has(u.id))
+  for (const b of bindings) {
+    if (b.param.action) continue
+    if (!b.param.multiple && b.nodes.length) continue
+    for (;;) {
+      const i = rest.findIndex((u) => nodeMatchesModality(u, b.param.modality))
+      if (i < 0) break
+      b.nodes.push(rest[i])
+      rest.splice(i, 1)
+      if (!b.param.multiple) break
+    }
+  }
+  return bindings
+}
+
+/** 判断两个节点间是否允许连线（供拖线高亮与磁吸提示复用，与 connectEdge 规则完全一致） */
+export function canConnectFlowNodes(
+  from: FlowCanvasNode,
+  to: FlowCanvasNode,
+  edges: WorkflowEdge[],
+  slotKey?: string,
+): boolean {
+  if (!from || !to || from.id === to.id || to.type !== 'tool') return false
+  // 环检测
+  const adj = new Map<string, string[]>()
+  for (const e of edges) {
+    const list = adj.get(e.from) || []
+    list.push(e.to)
+    adj.set(e.from, list)
+  }
+  const visited = new Set<string>()
+  const stack = [to.id]
+  while (stack.length) {
+    const cur = stack.pop()!
+    if (cur === from.id) return false
+    if (visited.has(cur)) continue
+    visited.add(cur)
+    for (const nxt of adj.get(cur) || []) stack.push(nxt)
+  }
+  const params = getFlowToolInputParams(to)
+  if (slotKey) {
+    const pDef = params.find((p) => p.key === slotKey)
+    return Boolean(pDef && nodeMatchesModality(from, pDef.modality))
+  }
+  return params.some((p) => !p.action && nodeMatchesModality(from, p.modality))
+}
+
+/** 判断一批节点中是否存在任何上下游连线（无上下游连线的孤立节点删除免确认，可 Ctrl+Z 撤销） */
+export function hasAnyConnectedEdges(nodeIds: string[], edges: WorkflowEdge[]): boolean {
+  if (!nodeIds.length || !edges.length) return false
+  const idSet = new Set(nodeIds)
+  return edges.some((e) => idSet.has(e.from) || idSet.has(e.to))
+}
 
 /** 获取节点对素材库的弱定位 ID（兼容旧字段 materialNodeId） */
 export function getVaultPointerId(node: Pick<FlowCanvasNode, 'vaultNodeId' | 'materialNodeId'>): number | null {
@@ -23,7 +105,7 @@ export function computeUpstreamSignature(
     .map((id) => {
       const u = byId.get(id)
       if (!u) return `${id}:missing`
-      return `${id}:${u.outputFileRef || u.outputUrl || ''}:${u.activeTakeId || ''}:${u.outputUpdatedAt || 0}`
+      return `${id}:${u.outputFileRef || u.outputUrl || ''}:${u.content || ''}:${u.outputUpdatedAt || 0}`
     })
     .join('|')
 }
@@ -31,7 +113,7 @@ export function computeUpstreamSignature(
 /**
  * 纯前端派生判断：工具节点是否「上游已更新（Stale）」
  * - 仅对已有成片且当前不在运行中的工具节点生效
- * - 若上游任一连线节点的产物或时间戳晚于本节点上次运行，则返回 true
+ * - 若上游任一连线节点（图像/视频/TEXT 剧本）的产物、正文或时间戳晚于本节点上次运行，则返回 true
  */
 export function isNodeStale(
   node: FlowCanvasNode,
@@ -59,21 +141,20 @@ export function isNodeStale(
   return false
 }
 
-/** 能力推导（Duck-Typing）：计算一个分组（含配对侧）中可播放的视频节点 ID 集合 */
-export function getGroupPlayableVideoIds(
-  group: FlowCanvasGroup,
-  nodes: FlowCanvasNode[],
-): string[] {
-  const scopeIds = new Set<string>(group.nodeIds)
-  if (group.agentMeta?.pairedNodeIds?.length) {
-    for (const id of group.agentMeta.pairedNodeIds) scopeIds.add(id)
+/** 计算节点出度表（用于视图层对出度 >= 3 的高复用母版连线自动淡隐收束，消灭蜘蛛网） */
+export function computeNodeOutDegree(edges: WorkflowEdge[]): Map<string, number> {
+  const map = new Map<string, number>()
+  for (const e of edges) {
+    map.set(e.from, (map.get(e.from) || 0) + 1)
   }
-  return nodes
-    .filter((n) => scopeIds.has(n.id) && n.kind === 'VIDEO' && Boolean(n.outputUrl))
-    .map((n) => n.id)
+  return map
 }
 
-/** 能力推导（Duck-Typing）：判断分组是否携带可互换的配对关系 */
-export function hasGroupPairRelation(group: FlowCanvasGroup): boolean {
-  return Boolean(group.agentMeta?.pairedNodeIds && group.agentMeta.pairedNodeIds.length > 0)
+/** 保留既有提示词中的 @引用 与 [区域N]/[框N]/[点N] 锚点，防止整体覆写误丢绑定 */
+export function preservePromptAnchors(prevPrompt: string, nextPrompt: string): string {
+  const anchors = prevPrompt.match(/(?:@[^\s，。！？,.;；]+|\[(?:区域|框|点)\d+\])/g)
+  if (!anchors || !anchors.length) return nextPrompt
+  const missing = Array.from(new Set(anchors)).filter((a) => !nextPrompt.includes(a))
+  if (!missing.length) return nextPrompt
+  return `${missing.join(' ')} ${nextPrompt}`.trim()
 }

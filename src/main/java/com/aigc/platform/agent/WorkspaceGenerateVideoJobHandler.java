@@ -67,7 +67,8 @@ public class WorkspaceGenerateVideoJobHandler implements JobHandler {
             String mode = input.path("mode").asText("reference");
             String aspectRatio = input.path("aspectRatio").asText("16:9");
             String resolution = input.path("resolution").asText("768P");
-            int durationSec = Math.max(4, Math.min(15, input.path("durationSec").asInt(5)));
+            int rawDur = input.path("durationSec").asInt(5);
+            int durationSec = rawDur == -1 ? -1 : Math.max(2, Math.min(45, rawDur));
 
             List<AssetRef> references = new ArrayList<>();
             List<String> referenceLabels = new ArrayList<>();
@@ -163,10 +164,10 @@ public class WorkspaceGenerateVideoJobHandler implements JobHandler {
     }
 
     private static String guessContentType(String fileRef) {
-        String low = fileRef.toLowerCase(Locale.ROOT);
+        String low = fileRef == null ? "" : fileRef.split("\\?")[0].toLowerCase(Locale.ROOT);
         if (low.endsWith(".png")) return "image/png";
         if (low.endsWith(".webp")) return "image/webp";
-        if (low.endsWith(".mp4")) return "video/mp4";
+        if (low.endsWith(".mp4") || low.endsWith(".m4v")) return "video/mp4";
         if (low.endsWith(".webm")) return "video/webm";
         if (low.endsWith(".mov")) return "video/quicktime";
         if (low.endsWith(".mp3")) return "audio/mpeg";

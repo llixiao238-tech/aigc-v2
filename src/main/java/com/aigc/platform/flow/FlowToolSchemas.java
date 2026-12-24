@@ -50,21 +50,24 @@ public final class FlowToolSchemas {
     }
 
     private static final List<ToolSpec> SPECS = List.of(
-            // 1. 新建工具节点（支持批量 count 与多上游直连）
+            // 1. 新建工具/文本节点（支持批量 count、异构 items[] 最多12个、自动成组与多上游直连）
             new ToolSpec(
                     "canvas_create_tool_node",
                     "canvas.create_tool_node",
                     "low",
-                    "新建1~8个创作/处理节点；可传source或sources+slot或inputs多槽位直连，并设置提示词/模型/参数或展开面板。",
+                    "新建1~12个创作/处理/文本(text.note)节点；同质批量用count，异构多镜头/多变体用items[]+group_label一次单事务成组；支持source/sources+slot或inputs多槽位直连。",
                     obj(ordered(
-                            "tool_id", prop("string", "工具类型ID"),
-                            "count", prop("integer", "数量1-8，默认1"),
+                            "tool_id", prop("string", "工具类型ID（含 text.note 创建可编辑文本节点）"),
+                            "count", prop("integer", "同质数量1-12，默认1"),
+                            "items", batchItemArray("异构批量节点数组（最多12项）：[{label,prompt,content,ratio,tool_id,sources}]"),
+                            "group_label", prop("string", "可选：为本次新建节点自动成组的分组名"),
                             "sub_tool", prop("string", "process二级工具"),
                             "source", prop("string", "单个上游短号"),
                             "sources", strArray("多个上游短号如[\"#1\",\"#2\"]"),
                             "inputs", inputBindingArray("多槽位连线数组[{source,slot}]"),
                             "slot", prop("string", "上游槽位"),
                             "prompt", prop("string", "提示词"),
+                            "content", prop("string", "仅 tool_id=text.note 时的文本正文"),
                             "ratio", prop("string", "画幅比例"),
                             "resolution", prop("string", "分辨率"),
                             "duration_sec", prop("integer", "视频秒数4-15"),
@@ -80,14 +83,15 @@ public final class FlowToolSchemas {
                     "canvas_update_node",
                     "canvas.update_node",
                     "low",
-                    "修改单个(target)或多个(targets)节点：提示词覆盖/追加/局部替换、模型、参数、标题、二级工具、展开面板或源节点换料。",
+                    "修改单个(target)或多个(targets)节点：提示词覆盖/追加/局部替换（改写必须原样保留@引用）、文本正文content、模型、参数、标题、二级工具、展开面板或源节点换料。",
                     obj(ordered(
                             "target", prop("string", "单个节点短号如#1或$FOCUS"),
                             "targets", strArray("批量节点短号数组；全部工具节点传[\"ALL\"]"),
-                            "prompt", prop("string", "整体覆盖提示词"),
+                            "prompt", prop("string", "整体覆盖提示词（必须保留原有@引用）"),
                             "prompt_append", prop("string", "末尾追加提示词"),
                             "prompt_replace_from", prop("string", "局部替换原词"),
-                            "prompt_replace_to", prop("string", "局部替换新词"),
+                            "prompt_replace_to", prop("string", "局部替换新词（删除传空串）"),
+                            "content", prop("string", "更新 TEXT 文本节点正文"),
                             "label", prop("string", "重命名标题"),
                             "ratio", prop("string", "画幅比例"),
                             "resolution", prop("string", "分辨率"),
@@ -177,17 +181,17 @@ public final class FlowToolSchemas {
                             "label", prop("string", "可选：标题")
                     ), List.of("tool_id"))
             ),
-            // 8. 本地零积分灵感参考图墙
+            // 8. 平台画廊检索与灵感参考（零算力，作为草稿素材节点落在画布就近空地）
             new ToolSpec(
                     "canvas_inspiration_board",
                     "canvas.inspiration_board",
                     "low",
-                    "本地零积分灵感图墙：show铺开/refresh换一批(keep_refs保留)/add_more追加/clear清空未连线灵感图。",
+                    "按用户模糊想法零成本检索平台画廊作品与运镜/光影案例，作为灵感素材节点铺在画布就近空地：show检索展示/refresh换一批/add_more追加/clear清空。",
                     obj(ordered(
                             "action", propEnum("动作", List.of("show", "refresh", "add_more", "clear")),
-                            "theme", prop("string", "主题/风格关键词"),
-                            "count", prop("integer", "数量2-8"),
-                            "keep_refs", strArray("保留的图编号或短号"),
+                            "theme", prop("string", "主题/风格/运镜/题材关键词"),
+                            "count", prop("integer", "数量2-6"),
+                            "keep_refs", strArray("保留的编号或短号"),
                             "add_count", prop("integer", "额外增加张数")
                     ), List.of("action"))
             ),
@@ -220,15 +224,15 @@ public final class FlowToolSchemas {
                             "node_ids", strArray("节点短号数组")
                     ), List.of("mode"))
             ),
-            // 11. 视口镜头控制
+            // 11. 视口镜头控制与显式并排审看
             new ToolSpec(
                     "canvas_fit_viewport",
                     "canvas.fit_viewport",
                     "low",
-                    "镜头控制与自动整理排版：fit_all/focus/zoom_in/zoom_out/reset_zoom/auto_layout(一键整理节点DAG构图并适配全图)。",
+                    "镜头控制、显式并排审看与自动整理排版：fit_all/focus/compare(将2~4个已有画面节点全屏并排审看)/zoom_in/zoom_out/reset_zoom/auto_layout。",
                     obj(ordered(
-                            "mode", propEnum("动作", List.of("fit_all", "focus", "zoom_in", "zoom_out", "reset_zoom", "auto_layout")),
-                            "target_ids", strArray("focus节点短号"),
+                            "mode", propEnum("动作", List.of("fit_all", "focus", "compare", "zoom_in", "zoom_out", "reset_zoom", "auto_layout")),
+                            "target_ids", strArray("focus或compare节点短号"),
                             "group", prop("string", "focus分组短号")
                     ), List.of("mode"))
             ),
@@ -274,16 +278,16 @@ public final class FlowToolSchemas {
                             "node_ids", strArray("节点短号数组")
                     ), List.of("node_ids"))
             ),
-            // 16. 字幕反问澄清（支持画布视觉色卡/选项小卡）
+            // 16. 字幕反问澄清（支持在画布上铺出纯色色卡素材节点）
             new ToolSpec(
                     "flow_clarify",
                     "flow.clarify",
                     "low",
-                    "仅强歧义且上下文无法判断时简短反问并高亮候选；涉及颜色/风格/材质等可选视觉方向时传 visual_swatches 在画布铺出视觉选项卡片。",
+                    "仅强歧义且上下文无法判断时简短反问并高亮候选；涉及颜色/色调方向时可传 visual_swatches 直接在画布生成对应色卡图像素材节点供审看与连线。",
                     obj(ordered(
                             "question", prop("string", "极简反问<=24字"),
                             "candidate_node_ids", strArray("候选短号数组"),
-                            "visual_swatches", swatchArray("可选：2-4个画布视觉选项卡片[{label,color_hex}]，如墨绿/薄荷绿/橄榄绿/祖母绿")
+                            "visual_swatches", swatchArray("可选：2-4个画布色卡素材节点[{label,color_hex}]，如墨绿/薄荷绿/橄榄绿/祖母绿")
                     ), List.of("question"))
             ),
             // 17. 工具箱按需识图
@@ -310,29 +314,31 @@ public final class FlowToolSchemas {
                             "pull_from_vault", prop("boolean", "画布未命中但正式素材命中时自动拉上画布，默认true")
                     ), List.of("query"))
             ),
-            // 19. 新旧版本分支对比容器（批量修改前保留旧版并排对照/同步播控/一键切换）
-            new ToolSpec(
-                    "canvas_branch_compare",
-                    "canvas.branch_compare",
-                    "low",
-                    "管理新旧版本对比分支框：snapshot_old 将目标旧版分镜克隆整理到左侧对照分支框；swap_branch 一键切换主/旧分支；sync_play 同步重播对比视频；clear 清理对比分支。",
-                    obj(ordered(
-                            "action", propEnum("动作", List.of("snapshot_old", "swap_branch", "sync_play", "clear")),
-                            "node_ids", strArray("目标节点短号数组"),
-                            "branch_label", prop("string", "可选：旧版分支名称，默认「旧版」")
-                    ), List.of("action"))
-            ),
-            // 20. 视频播控、时间轴语音打点与摄像头动作参考录制
+            // 19. 视频播控、时间轴语音打点与摄像头录制上传
             new ToolSpec(
                     "canvas_media_control",
                     "canvas.media_control",
                     "low",
-                    "控制焦点视频节点的播放/暂停、时间轴入出点标记(mark_in/mark_out/clear_marks)、成品全屏影院预览(hero_preview)或打开摄像头录制动作参考并自动接入原分镜(open_webcam)。",
+                    "控制焦点视频节点的播放/暂停、时间轴入出点标记(mark_in/mark_out/clear_marks)、成品全屏影院预览(hero_preview)或打开摄像头录制视频素材(open_webcam)。",
                     obj(ordered(
                             "action", propEnum("动作", List.of("play", "pause", "mark_in", "mark_out", "clear_marks", "open_webcam", "hero_preview", "exit_hero_preview")),
                             "target", prop("string", "可选：视频或图片节点短号，默认$FOCUS"),
                             "time_sec", prop("number", "可选：显式指定秒数；省略则取当前播放头位置")
                     ), List.of("action"))
+            ),
+            // 20. 慢脑深度思考规划工具（零扣费生图：剧本创意规划、剧本拆解分镜、多物料搭底子、深度专业润色）
+            new ToolSpec(
+                    "flow_deep_think",
+                    "flow.deep_think",
+                    "low",
+                    "召唤强推理慢脑执行需要深度构思的零成本任务：plan_script（构思剧本/创意方向/项目骨架落为画布TEXT节点）、decompose_shots（把剧本或母版拆解为1-12个待确认分镜/变体节点）、refine_prompt（深度专业润色或精简目标节点提示词并严格保留@引用）。",
+                    obj(ordered(
+                            "task_type", propEnum("思考任务类型", List.of("plan_script", "decompose_shots", "refine_prompt")),
+                            "goal", prop("string", "用户的具体构思/拆解/润色诉求"),
+                            "source_node_ids", strArray("可选：需读取全文的上游节点短号如[\"#1\"]"),
+                            "target_node_id", prop("string", "可选：refine_prompt 时的目标节点短号，默认$FOCUS"),
+                            "count", prop("integer", "可选：拆解目标数量1-12")
+                    ), List.of("task_type", "goal"))
             )
     );
 
@@ -404,6 +410,22 @@ public final class FlowToolSchemas {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("type", "array");
         m.put("items", obj(itemProps, List.of("source")));
+        m.put("description", desc);
+        return m;
+    }
+
+    private static Map<String, Object> batchItemArray(String desc) {
+        Map<String, Object> itemProps = ordered(
+                "label", prop("string", "节点标题"),
+                "prompt", prop("string", "该节点提示词"),
+                "content", prop("string", "仅文本节点时的正文"),
+                "ratio", prop("string", "可选画幅比例"),
+                "tool_id", prop("string", "可选覆盖工具类型ID"),
+                "sources", strArray("可选上游短号数组")
+        );
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", "array");
+        m.put("items", obj(itemProps, List.of("label")));
         m.put("description", desc);
         return m;
     }

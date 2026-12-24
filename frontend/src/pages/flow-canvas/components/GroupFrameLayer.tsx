@@ -1,20 +1,18 @@
-import { useState } from 'react'
-import { ArrowLeftRight, Pencil, Play, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { MoreHorizontal } from 'lucide-react'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
+import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { computeGroupFrameRect } from '../utils/cameraFraming'
-import { getGroupPlayableVideoIds, hasGroupPairRelation } from '../utils/nodeDerivation'
 
 interface Props {
   onStartDragGroup: (groupId: string, nodeIds: string[], e: React.MouseEvent) => void
 }
 
 /**
- * 统一画布分组层（零业务枚举硬编码）：
- * - 普通分组：「折叠 / 解散（拆框保节点）」
- * - 草稿分组（draft: true）：「草稿微标 + 折叠 + × 一键清场（仅删未转正草稿，自动保留已留用节点）」
- * - 能力推导（Duck-Typing）：
- *   1) 任意分组（含配对侧）存在 >= 2 个视频 → 自动出现「同步重播」
- *   2) 任意分组携带 agentMeta.pairedNodeIds → 自动出现「互换」且双击平滑同屏适配双侧
+ * 纯粹视觉分组层（零业务逻辑耦合）：
+ * - 分组仅承担空间归类职责：命名、整组拖拽、双击聚焦、折叠收纳、解散；
+ * - 常态顶条零按钮（仅名称 + 数量），悬停才淡现「···」展开 3 项容器操作。
  */
 export default function GroupFrameLayer({ onStartDragGroup }: Props) {
   const {
@@ -28,13 +26,19 @@ export default function GroupFrameLayer({ onStartDragGroup }: Props) {
     renameGroup,
     toggleGroupCollapse,
     ungroup,
-    closeDraftGroup,
-    swapCompareBranch,
-    triggerGroupSyncPlay,
   } = useCanvasGraphStore()
 
+  const { sendNodesToTimeline } = useCanvasUiStore()
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null)
   const [labelDraft, setLabelDraft] = useState('')
+  const [menuGroupId, setMenuGroupId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!menuGroupId) return
+    const close = () => setMenuGroupId(null)
+    window.addEventListener('mousedown', close)
+    return () => window.removeEventListener('mousedown', close)
+  }, [menuGroupId])
 
   return (
     <>
@@ -42,16 +46,13 @@ export default function GroupFrameLayer({ onStartDragGroup }: Props) {
         const box = computeGroupFrameRect(g.nodeIds, nodes, expandedIds)
         if (!box) return null
         const collapsed = Boolean(collapsedGroups[g.id])
-        const isDraft = Boolean(g.draft)
-        const isPaired = hasGroupPairRelation(g)
-        const canSyncPlay = getGroupPlayableVideoIds(g, nodes).length >= 2
         const isPulsing = framedPulse?.kind === 'group' && framedPulse.ids.includes(g.id)
 
         if (collapsed) {
           return (
             <div
               key={g.id}
-              className={`fc-group-collapsed ${isDraft ? 'is-draft' : ''}`}
+              className="fc-group-collapsed"
               style={{ transform: `translate3d(${box.x}px, ${box.y}px, 0)` }}
               onClick={(e) => {
                 e.stopPropagation()
@@ -62,22 +63,18 @@ export default function GroupFrameLayer({ onStartDragGroup }: Props) {
                   }),
                 )
               }}
-              title="点击展开并适配该分组"
             >
               <strong>{g.label}</strong>
-              {isDraft && <span className="fc-draft-tag">草稿</span>}
-              <span className="fc-group-count">{box.count} 节点</span>
+              <span className="fc-group-count tabular">{box.count}</span>
             </div>
           )
         }
 
-        const displayTitle = isPaired && g.agentMeta?.swapped ? `${g.label}（已互换）` : g.label
-
         return (
           <div
             key={g.id}
-            className={`fc-group-frame ${isDraft ? 'is-draft' : ''} ${isPaired ? 'is-paired' : ''} ${
-              isPulsing ? 'is-framed-pulse' : ''
+            className={`fc-group-frame ${isPulsing ? 'is-framed-pulse' : ''} ${
+              menuGroupId === g.id ? 'is-menu-open' : ''
             }`}
             style={{
               transform: `translate3d(${box.x}px, ${box.y}px, 0)`,
@@ -86,19 +83,14 @@ export default function GroupFrameLayer({ onStartDragGroup }: Props) {
             }}
           >
             <div
-              className="fc-group-bar"
-              title={
-                isPaired
-                  ? '拖拽移动整组 · 双击平滑同屏适配双侧对照'
-                  : '拖拽移动整组 · 双击平滑适配该分组'
-              }
+              className={`fc-group-bar ${menuGroupId === g.id ? 'is-menu-open' : ''}`}
               onMouseDown={(e) => {
-                if ((e.target as HTMLElement).closest('button, input')) return
+                if ((e.target as HTMLElement).closest('button, input, .fc-group-pop')) return
                 e.stopPropagation()
                 onStartDragGroup(g.id, g.nodeIds, e)
               }}
               onDoubleClick={(e) => {
-                if ((e.target as HTMLElement).closest('button, input')) return
+                if ((e.target as HTMLElement).closest('button, input, .fc-group-pop')) return
                 e.stopPropagation()
                 setSelectedIds(g.nodeIds)
                 requestCamera({ kind: 'focus_group', groupId: g.id, toggleReturn: true })
@@ -123,95 +115,81 @@ export default function GroupFrameLayer({ onStartDragGroup }: Props) {
                   }}
                 />
               ) : (
-                <span className="fc-group-title">{displayTitle}</span>
+                <span className="fc-group-title">{g.label}</span>
               )}
 
-              {isDraft && <span className="fc-draft-tag">草稿</span>}
-              <span className="fc-group-count">{box.count}</span>
+              <span className="fc-group-count tabular">{box.count}</span>
 
-              <button
-                type="button"
-                className="fc-group-act is-icon"
-                title="重命名分组"
-                aria-label="重命名分组"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setLabelDraft(g.label)
-                  setEditingGroupId(g.id)
-                }}
-              >
-                <Pencil size={10} />
-              </button>
-
-              {canSyncPlay && (
-                <button
-                  type="button"
-                  className="fc-group-act"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                  title="同步从头播放组内视频"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    triggerGroupSyncPlay(g.id)
-                  }}
-                >
-                  <Play size={10} />
-                  <span>同步重播</span>
-                </button>
-              )}
-
-              {isPaired && (
-                <button
-                  type="button"
-                  className="fc-group-act"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                  title="与配对工作节点互换产物"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    swapCompareBranch(g.id)
-                  }}
-                >
-                  <ArrowLeftRight size={10} />
-                  <span>互换</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="fc-group-act"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  toggleGroupCollapse(g.id)
-                }}
-              >
-                折叠
-              </button>
-
-              {isDraft ? (
+              <div className="fc-group-pop-wrap fc-group-hover-only" onMouseDown={(e) => e.stopPropagation()}>
                 <button
                   type="button"
                   className="fc-group-act is-icon"
-                  title="清场草稿分组（自动保留已留用节点，免确认）"
-                  aria-label="清场草稿分组"
+                  aria-label="分组菜单"
                   onClick={(e) => {
                     e.stopPropagation()
-                    closeDraftGroup(g.id)
+                    setMenuGroupId(menuGroupId === g.id ? null : g.id)
                   }}
                 >
-                  <X size={11} />
+                  <MoreHorizontal size={12} />
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  className="fc-group-act"
-                  title="解散分组（保留节点）"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    ungroup(g.id)
-                  }}
-                >
-                  解散
-                </button>
-              )}
+
+                <AnimatePresence>
+                  {menuGroupId === g.id && (() => {
+                    const groupVideos = nodes.filter(
+                      (n) => g.nodeIds.includes(n.id) && n.kind === 'VIDEO' && Boolean(n.outputUrl),
+                    )
+                    return (
+                      <motion.div
+                        className="fc-group-pop"
+                        initial={{ opacity: 0, y: -4, scale: 0.95 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -4, scale: 0.96 }}
+                        transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuGroupId(null)
+                            setLabelDraft(g.label)
+                            setEditingGroupId(g.id)
+                          }}
+                        >
+                          重命名
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuGroupId(null)
+                            toggleGroupCollapse(g.id)
+                          }}
+                        >
+                          折叠
+                        </button>
+                        {groupVideos.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMenuGroupId(null)
+                              sendNodesToTimeline(groupVideos.map((v) => v.id))
+                            }}
+                          >
+                            送剪辑台
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuGroupId(null)
+                            ungroup(g.id)
+                          }}
+                        >
+                          解散
+                        </button>
+                      </motion.div>
+                    )
+                  })()}
+                </AnimatePresence>
+              </div>
             </div>
           </div>
         )

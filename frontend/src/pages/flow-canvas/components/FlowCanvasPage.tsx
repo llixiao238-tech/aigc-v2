@@ -11,9 +11,10 @@ import FlowHeaderBar from './FlowHeaderBar'
 import FlowTimelineDrawer from './FlowTimelineDrawer'
 import FlowVaultDrawer from './FlowVaultDrawer'
 import FlowVoiceStage from './FlowVoiceStage'
+import { FlowOrbMark } from './FlowSculptIcons'
 import HeroPreviewStage from './HeroPreviewStage'
-import VersionHistoryDrawer from './VersionHistoryDrawer'
 import WebcamCaptureModal from './WebcamCaptureModal'
+import { hasAnyConnectedEdges } from '../utils/nodeDerivation'
 
 /**
  * Flow 全双工语音共场画布（新版主入口 /workshop/:projectId）
@@ -77,9 +78,15 @@ export default function FlowCanvasPage() {
       if (inInput) return
 
       const g = useCanvasGraphStore.getState()
+      const ui = useCanvasUiStore.getState()
+
       if (e.key === 'Tab') {
         e.preventDefault()
         toggleVaultDrawer()
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'h') {
+        ui.setCanvasPointerMode(ui.canvasPointerMode === 'pan' ? 'select' : 'pan')
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'v') {
+        ui.setCanvasPointerMode('select')
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault()
         if (g.selectedIds.length > 0) {
@@ -110,16 +117,13 @@ export default function FlowCanvasPage() {
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && g.selectedIds.length > 0) {
         e.preventDefault()
         const ids = [...g.selectedIds]
-        const selectedNodes = g.nodes.filter((n) => ids.includes(n.id))
-        const allDraft = selectedNodes.length > 0 && selectedNodes.every((n) => Boolean(n.draft))
-        if (allDraft) {
+        if (!hasAnyConnectedEdges(ids, g.edges)) {
           g.deleteNodes(ids)
-          useCanvasUiStore.getState().showToast(`已清理 ${ids.length} 个草稿节点（Ctrl+Z 可撤销）`)
           return
         }
-        useCanvasUiStore.getState().openConfirm({
+        ui.openConfirm({
           title: '删除所选节点',
-          message: `确认从画布删除选中的 ${ids.length} 个节点？正式素材库内已存档资产不受影响。`,
+          message: `所选的 ${ids.length} 个节点存在上下游连线，确认从画布删除？（可用 Ctrl+Z 撤销）`,
           confirmLabel: '删除',
           danger: true,
           onConfirm: () => useCanvasGraphStore.getState().deleteNodes(ids),
@@ -130,21 +134,60 @@ export default function FlowCanvasPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [toggleDebugOpen, toggleVaultDrawer])
 
+  // 全局系统剪贴板粘贴（Ctrl+V 粘图走 upload-ephemeral；粘大段文案 0ms 直建 TEXT 节点）
+  useEffect(() => {
+    const onPaste = async (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable]')) return
+      const cd = e.clipboardData
+      if (!cd) return
+
+      const g = useCanvasGraphStore.getState()
+      const v = useCanvasVaultStore.getState()
+      const ui = useCanvasUiStore.getState()
+
+      // 1. 优先识别粘贴图片文件（走 upload-ephemeral，0 自动 VLM）
+      const imageFiles = Array.from(cd.files || []).filter((f) => f.type.startsWith('image/'))
+      if (imageFiles.length > 0) {
+        e.preventDefault()
+        for (const f of imageFiles) {
+          const up = await v.uploadEphemeralBlob(f, f.name || `paste-${Date.now()}.png`)
+          if (up) {
+            const id = g.addEphemeralSourceNode({
+              title: f.name?.replace(/\.[^.]+$/, '') || '粘贴图片',
+              kind: 'IMAGE',
+              fileRef: up.fileRef,
+              url: up.url,
+            })
+            g.requestCamera({ kind: 'focus', nodeIds: [id], restrained: true })
+          }
+        }
+        return
+      }
+
+      // 2. 粘贴纯文本（>= 8 字符）直接 0ms 创建 TEXT 宣纸卡
+      if (g.clipboard.length === 0) {
+        const text = (cd.getData('text/plain') || '').trim()
+        if (text.length >= 8) {
+          e.preventDefault()
+          const id = g.addTextNode({ content: text })
+          g.requestCamera({ kind: 'focus', nodeIds: [id], restrained: true })
+        }
+      }
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [])
+
   return (
     <div className="fc-root">
       <FlowHeaderBar />
 
       {loading ? (
-        <div
-          style={{
-            height: '100%',
-            display: 'grid',
-            placeItems: 'center',
-            color: 'var(--fc-ink-3)',
-            fontSize: 14,
-          }}
-        >
-          正在载入 Flow 光学暗房画布…
+        <div className="fc-stage-loader" role="status" aria-label="载入画布中">
+          <span className="fc-loader-orb">
+            <FlowOrbMark size={40} variant="light" />
+          </span>
         </div>
       ) : error ? (
         <div
@@ -174,7 +217,6 @@ export default function FlowCanvasPage() {
           <CanvasStage />
           <CanvasToolRail />
           <FlowVaultDrawer />
-          <VersionHistoryDrawer />
           <FlowVoiceStage projectId={pid} />
           <HeroPreviewStage />
           <WebcamCaptureModal />
@@ -203,7 +245,7 @@ export default function FlowCanvasPage() {
               </button>
               <button
                 type="button"
-                className="fc-run-pill"
+                className="fc-solid-cta"
                 style={confirmDialog.danger ? { background: 'var(--fc-danger)', color: '#060606' } : undefined}
                 disabled={confirmBusy}
                 onClick={async () => {

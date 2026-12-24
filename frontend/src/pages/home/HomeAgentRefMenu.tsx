@@ -1,35 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Aperture,
   ArrowLeft,
   ArrowUpRight,
   Check,
   ChevronLeft,
   ChevronRight,
-  Clapperboard,
-  Contrast,
-  Film,
   Plus,
   Search,
-  Sun,
-  Timer,
+  SlidersHorizontal,
   X,
 } from 'lucide-react'
 import { getFixedViewport } from '../workspace/menuPosition'
+import { resolveMediaUrl } from '../../lib/mediaUrl'
 import {
-  AGENT_REF_GROUPS,
   AGENT_REF_MAP,
   AGENT_REF_PRESETS,
+  CINEMA_DIMENSION_MAP,
+  CINEMA_DIMENSIONS,
   type AgentRefDemo,
   type AgentRefGroupKey,
+  type CinemaDimensionKey,
   type HomeUserRef,
 } from './homeData'
 
 interface HomeAgentRefMenuProps {
   open: boolean
-  activeGroup: AgentRefGroupKey
-  onGroupChange: (group: AgentRefGroupKey) => void
+  activeGroup?: AgentRefGroupKey
+  onGroupChange?: (group: AgentRefGroupKey) => void
   initialDetailPresetId: string | null
   selectedIds: string[]
   onTogglePreset: (id: string) => void
@@ -38,19 +36,67 @@ interface HomeAgentRefMenuProps {
   onClose: () => void
 }
 
-const GROUP_ICONS: Record<AgentRefGroupKey, typeof Aperture> = {
-  lens: Aperture,
-  camera: Clapperboard,
-  shutter: Timer,
-  light: Sun,
-  tone: Contrast,
-  medium: Film,
+function isVideoMediaUrl(url: string): boolean {
+  return /\.(mp4|webm|mov)(\?|$)/i.test(url)
+}
+
+const FALLBACK_GROUP_DIMS: Record<AgentRefGroupKey, CinemaDimensionKey[]> = {
+  lens: ['lens', 'composition'],
+  camera: ['movement', 'angle'],
+  shutter: ['timeMedium', 'movement'],
+  light: ['lighting'],
+  tone: ['color', 'lighting'],
+  medium: ['timeMedium', 'color'],
+}
+
+function getPresetDimensions(preset: { dimensions?: CinemaDimensionKey[]; group: AgentRefGroupKey }): CinemaDimensionKey[] {
+  return preset.dimensions && preset.dimensions.length > 0
+    ? preset.dimensions
+    : FALLBACK_GROUP_DIMS[preset.group]
+}
+
+function DemoMedia({
+  url,
+  alt,
+  className,
+  ariaHidden,
+}: {
+  url: string
+  alt: string
+  className?: string
+  ariaHidden?: boolean
+}) {
+  const src = resolveMediaUrl(url)
+  if (isVideoMediaUrl(url)) {
+    return (
+      <video
+        className={className}
+        src={src}
+        autoPlay
+        loop
+        muted
+        playsInline
+        preload="metadata"
+        aria-hidden={ariaHidden}
+        draggable={false}
+      />
+    )
+  }
+  return (
+    <img
+      className={className}
+      src={src}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      aria-hidden={ariaHidden}
+      draggable={false}
+    />
+  )
 }
 
 export default function HomeAgentRefMenu({
   open,
-  activeGroup,
-  onGroupChange,
   initialDetailPresetId,
   selectedIds,
   onTogglePreset,
@@ -67,15 +113,19 @@ export default function HomeAgentRefMenu({
   const [heroScrolled, setHeroScrolled] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [filterOpen, setFilterOpen] = useState(false)
+  const [activeDims, setActiveDims] = useState<CinemaDimensionKey[]>([])
   const [pinnedIdsSnapshot, setPinnedIdsSnapshot] = useState<string[]>([])
   const selectedIdsRef = useRef(selectedIds)
   selectedIdsRef.current = selectedIds
 
-  // 仅在打开、切换分类、从详情返回或修改搜索词时刷新置顶快照；当前页面点选时不立即跳动重排
+  const activeDimKey = activeDims.join(',')
+
+  // 仅在打开、切换筛选、从详情返回或修改搜索词时刷新置顶快照；当前页点选时不立即跳动重排
   useEffect(() => {
     if (!open || detailPresetId) return
     setPinnedIdsSnapshot(selectedIdsRef.current)
-  }, [open, activeGroup, detailPresetId, searchQuery])
+  }, [open, activeDimKey, detailPresetId, searchQuery])
 
   // 打开时同步目标状态，并在窗口缩放时保持居中大画幅适配
   useEffect(() => {
@@ -85,18 +135,20 @@ export default function HomeAgentRefMenu({
     setSpotlightDemoId(null)
     setSearchOpen(false)
     setSearchQuery('')
+    setFilterOpen(false)
+    setActiveDims([])
     const onResize = () => setVp(getFixedViewport())
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [open, initialDetailPresetId])
 
-  // 切换二级分类或进入三级详情时滚动回到顶部
+  // 切换筛选或进入三级详情时滚动回到顶部
   useEffect(() => {
     setHeroScrolled(false)
     if (bodyScrollRef.current) {
       bodyScrollRef.current.scrollTop = 0
     }
-  }, [open, activeGroup, detailPresetId, spotlightDemoId])
+  }, [open, activeDimKey, detailPresetId, spotlightDemoId])
 
   useEffect(() => {
     if (searchOpen) {
@@ -104,7 +156,7 @@ export default function HomeAgentRefMenu({
     }
   }, [searchOpen])
 
-  // Escape 层级返回：大图预览 → 三级详情 → 搜索栏 → 关闭二级界面
+  // Escape 层级返回：大图预览 → 三级详情 → 搜索栏 → 筛选条 → 关闭二级界面
   useEffect(() => {
     if (!open) return
     const onKeyDown = (e: KeyboardEvent) => {
@@ -118,36 +170,17 @@ export default function HomeAgentRefMenu({
       } else if (searchOpen) {
         setSearchOpen(false)
         setSearchQuery('')
+      } else if (filterOpen) {
+        setFilterOpen(false)
       } else {
         onClose()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, spotlightDemoId, detailPresetId, searchOpen, onClose])
+  }, [open, spotlightDemoId, detailPresetId, searchOpen, filterOpen, onClose])
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
-
-  const countsByGroup = useMemo(() => {
-    const map: Record<AgentRefGroupKey, number> = {
-      lens: 0,
-      camera: 0,
-      shutter: 0,
-      light: 0,
-      tone: 0,
-      medium: 0,
-    }
-    for (const id of selectedIds) {
-      const preset = AGENT_REF_MAP.get(id)
-      if (preset) map[preset.group] += 1
-    }
-    return map
-  }, [selectedIds])
-
-  const activeGroupMeta = useMemo(
-    () => AGENT_REF_GROUPS.find((g) => g.key === activeGroup) ?? AGENT_REF_GROUPS[0],
-    [activeGroup],
-  )
 
   const detailPreset = useMemo(
     () => (detailPresetId ? AGENT_REF_MAP.get(detailPresetId) ?? null : null),
@@ -167,46 +200,57 @@ export default function HomeAgentRefMenu({
   const spotlightDemo: AgentRefDemo | null =
     spotlightIndex >= 0 ? extraDemos[spotlightIndex] : null
 
+  // 全量扁平风格库 + 8 维度交集（AND）筛选 + 关键词搜索
   const visiblePresets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
-    const base = !q
-      ? AGENT_REF_PRESETS.filter((p) => p.group === activeGroup)
-      : AGENT_REF_PRESETS.filter(
-          (p) =>
-            p.label.toLowerCase().includes(q) ||
-            p.tagline.toLowerCase().includes(q) ||
-            p.summary.toLowerCase().includes(q) ||
-            p.description.toLowerCase().includes(q) ||
-            p.groupLabel.toLowerCase().includes(q),
-        )
+    const base = AGENT_REF_PRESETS.filter((p) => {
+      if (activeDims.length > 0) {
+        const pDims = getPresetDimensions(p)
+        for (const d of activeDims) {
+          if (!pDims.includes(d)) return false
+        }
+      }
+      if (q) {
+        const dimLabels = getPresetDimensions(p)
+          .map((d) => CINEMA_DIMENSION_MAP.get(d)?.label ?? '')
+          .join(' ')
+        const hay = `${p.label} ${p.tagline} ${p.summary} ${p.description} ${p.groupLabel} ${dimLabels}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
     const pinnedSet = new Set(pinnedIdsSnapshot)
     return [...base].sort((a, b) => (pinnedSet.has(a.id) ? 0 : 1) - (pinnedSet.has(b.id) ? 0 : 1))
-  }, [activeGroup, searchQuery, pinnedIdsSnapshot])
+  }, [activeDims, searchQuery, pinnedIdsSnapshot])
 
   if (!open) return null
 
-  // 大画幅居中二级界面尺寸（基于未缩放的固定视口，避免 body { zoom: 1.2 } 下溢出；移动端全宽堆叠适配）
   const isMobileVp = vp.width <= 767
   const panelW = isMobileVp
     ? Math.max(300, vp.width - 20)
-    : Math.min(940, Math.max(360, vp.width - 56))
+    : Math.min(1040, Math.max(360, vp.width - 56))
   const panelH = isMobileVp
-    ? Math.min(620, Math.max(400, vp.height - 48))
-    : Math.min(448, Math.max(340, vp.height - 76))
+    ? Math.min(640, Math.max(400, vp.height - 48))
+    : Math.min(540, Math.max(360, vp.height - 72))
 
-  const handleSelectGroup = (group: AgentRefGroupKey) => {
-    onGroupChange(group)
+  const toggleDim = (key: CinemaDimensionKey) => {
+    setActiveDims((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    )
+  }
+
+  const jumpToDimFilter = (key: CinemaDimensionKey) => {
     setDetailPresetId(null)
     setSpotlightDemoId(null)
-    setSearchOpen(false)
-    setSearchQuery('')
+    setActiveDims([key])
+    setFilterOpen(true)
   }
 
   const toggleAssetRef = (presetId: string, presetLabel: string, demo: AgentRefDemo) => {
     onToggleDemoAsUserRef({
       id: `demo-${presetId}-${demo.id}`,
       url: demo.url,
-      kind: 'image',
+      kind: isVideoMediaUrl(demo.url) ? 'video' : 'image',
       name: `${presetLabel} · ${demo.caption}`,
     })
   }
@@ -219,6 +263,8 @@ export default function HomeAgentRefMenu({
   }
 
   const coverDemo = detailPreset ? detailPreset.demos[0] : null
+  const detailDims = detailPreset ? getPresetDimensions(detailPreset) : []
+  const showFilterBar = filterOpen || activeDims.length > 0
 
   return createPortal(
     <div
@@ -232,10 +278,10 @@ export default function HomeAgentRefMenu({
       }}
     >
       <div
-        className="fh-portal-pop fh-arm-panel"
+        className="fh-portal-pop fh-arm-panel is-flat"
         role="dialog"
         aria-modal="true"
-        aria-label="风格与影像词库"
+        aria-label="影像风格词库"
         style={{
           width: panelW,
           height: panelH,
@@ -243,38 +289,9 @@ export default function HomeAgentRefMenu({
         onClick={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        {/* ============ 左侧六类纵向导航栏（镜头 / 运镜 / 快门 / 布光 / 影调 / 介质） ============ */}
-        <aside className="fh-arm-sidebar" aria-label="参考分类">
-          <div className="fh-arm-nav-list" role="tablist" aria-orientation={isMobileVp ? 'horizontal' : 'vertical'}>
-            {AGENT_REF_GROUPS.map((g) => {
-              const Icon = GROUP_ICONS[g.key]
-              const active = !detailPreset
-                ? activeGroup === g.key
-                : detailPreset.group === g.key
-              const count = countsByGroup[g.key]
-              return (
-                <button
-                  key={g.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className={`fh-arm-nav-item ${active ? 'is-active' : ''}`}
-                  onClick={() => handleSelectGroup(g.key)}
-                >
-                  <Icon size={16} strokeWidth={active ? 2.15 : 1.8} className="fh-arm-nav-ico" />
-                  <span className="fh-arm-nav-label">{g.label}</span>
-                  {count > 0 && <span className="fh-arm-nav-count fh-tabular">{count}</span>}
-                </button>
-              )
-            })}
-          </div>
-        </aside>
-
-        {/* ============ 右侧主内容画布：二级代表图画廊 / 三级居中编辑式详情页 ============ */}
         <div className="fh-arm-main">
           {detailPreset ? (
             <div className={`fh-arm-l3-shell ${spotlightDemo ? 'is-spotlight' : ''}`}>
-              {/* 三级顶栏：在详情态浮于全幅背景图之上；灯箱态常规顶置 */}
               <div className={`fh-arm-head is-l3 ${spotlightDemo ? '' : 'is-overlay'}`}>
                 <div className="fh-arm-head-left">
                   <button
@@ -305,7 +322,6 @@ export default function HomeAgentRefMenu({
                 </div>
               </div>
 
-              {/* 三级正文：单图灯箱预览 OR 全幅背景简介区 + 下滚提示条 + 极简参考素材画廊 */}
               <div
                 ref={bodyScrollRef}
                 className={`fh-arm-body is-l3 ${spotlightDemo ? 'is-spotlight' : ''}`}
@@ -321,20 +337,20 @@ export default function HomeAgentRefMenu({
                       <button
                         type="button"
                         className="fh-arm-spot-nav is-prev"
-                        aria-label="上一张参考素材"
+                        aria-label="上一条参考素材"
                         onClick={() => stepSpotlight(-1)}
                       >
                         <ChevronLeft size={18} strokeWidth={2.1} />
                       </button>
 
                       <div className="fh-arm-spotlight-frame">
-                        <img src={spotlightDemo.url} alt={spotlightDemo.caption} draggable={false} />
+                        <DemoMedia url={spotlightDemo.url} alt={spotlightDemo.caption} />
                       </div>
 
                       <button
                         type="button"
                         className="fh-arm-spot-nav is-next"
-                        aria-label="下一张参考素材"
+                        aria-label="下一条参考素材"
                         onClick={() => stepSpotlight(1)}
                       >
                         <ChevronRight size={18} strokeWidth={2.1} />
@@ -368,20 +384,37 @@ export default function HomeAgentRefMenu({
                   </div>
                 ) : (
                   <>
-                    {/* 1. 全幅背景简介区：封面代表图作为纯视觉背景占满整个右侧区域，不做预览与引用 */}
                     <header className="fh-arm-ed-hero">
                       {coverDemo && (
-                        <img
+                        <DemoMedia
                           className="fh-arm-ed-hero-bg"
-                          src={coverDemo.url}
+                          url={coverDemo.url}
                           alt=""
-                          aria-hidden="true"
-                          draggable={false}
+                          ariaHidden
                         />
                       )}
                       <span className="fh-arm-ed-hero-scrim" aria-hidden="true" />
                       <div className="fh-arm-ed-hero-content">
                         <h2 className="fh-arm-ed-title">{detailPreset.label}</h2>
+                        {detailDims.length > 0 && (
+                          <div className="fh-arm-hero-dims" aria-label="涉及的影像维度">
+                            {detailDims.map((dk) => {
+                              const meta = CINEMA_DIMENSION_MAP.get(dk)
+                              if (!meta) return null
+                              return (
+                                <button
+                                  key={dk}
+                                  type="button"
+                                  className="fh-arm-dim-pill"
+                                  title={`查看所有涉及「${meta.label}」的风格`}
+                                  onClick={() => jumpToDimFilter(dk)}
+                                >
+                                  {meta.label}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        )}
                         <p className="fh-arm-ed-desc">{detailPreset.description}</p>
                         <button
                           type="button"
@@ -414,13 +447,12 @@ export default function HomeAgentRefMenu({
                       </button>
                     </header>
 
-                    {/* 2. 下方其余参考素材（纯图无下方文字、无右侧提示文字；可预览大图与直接引用素材） */}
                     <section ref={assetsSectionRef} className="fh-arm-ed-assets" aria-label="更多参考素材">
                       <div className="fh-arm-ed-assets-head">
                         <span className="fh-arm-ed-assets-title">更多参考素材（{extraDemos.length}）</span>
                       </div>
 
-                      <div className="fh-arm-ed-grid">
+                      <div className="fh-arm-ed-grid is-flat">
                         {extraDemos.map((demo) => {
                           const cited = userRefUrls.has(demo.url)
                           return (
@@ -438,7 +470,7 @@ export default function HomeAgentRefMenu({
                                 }
                               }}
                             >
-                              <img src={demo.url} alt={demo.caption} loading="lazy" draggable={false} />
+                              <DemoMedia url={demo.url} alt={demo.caption} />
                             </div>
                           )
                         })}
@@ -450,24 +482,17 @@ export default function HomeAgentRefMenu({
             </div>
           ) : (
             <>
-              {/* 二级顶栏：大字号术语直观解读 + 右上搜索与关闭 */}
+              {/* 全幅顶栏：影像风格词库 + 实时数量 + 8 维度筛选按钮 + 搜索 + 关闭 */}
               <div className="fh-arm-head">
                 <div className="fh-arm-head-left">
-                  {searchQuery.trim() ? (
-                    <div className="fh-arm-term-line">
-                      <span className="fh-arm-term-name">搜索结果</span>
-                      <span className="fh-arm-term-desc">
-                        共找到 {visiblePresets.length} 项匹配「{searchQuery.trim()}」
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="fh-arm-term-line">
-                      <span className="fh-arm-term-name">{activeGroupMeta.label}</span>
-                      <span className="fh-arm-term-desc">
-                        {activeGroupMeta.subtitle} · {visiblePresets.length} 项
-                      </span>
-                    </div>
-                  )}
+                  <div className="fh-arm-term-line">
+                    <span className="fh-arm-term-name">影像风格词库</span>
+                    <span className="fh-arm-term-desc">
+                      {activeDims.length > 0 || searchQuery.trim()
+                        ? `匹配 ${visiblePresets.length} 项${activeDims.length > 1 ? '（交集）' : ''}`
+                        : `共 ${visiblePresets.length} 种技法与风格`}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="fh-arm-head-right">
@@ -497,6 +522,20 @@ export default function HomeAgentRefMenu({
 
                   <button
                     type="button"
+                    className={`fh-arm-filter-btn ${showFilterBar ? 'is-active' : ''} ${activeDims.length > 0 ? 'has-selection' : ''}`}
+                    aria-expanded={showFilterBar}
+                    title="按 8 大专业影视维度交集筛选"
+                    onClick={() => setFilterOpen((v) => !v)}
+                  >
+                    <SlidersHorizontal size={13} strokeWidth={2.1} />
+                    <span>筛选</span>
+                    {activeDims.length > 0 && (
+                      <span className="fh-arm-filter-badge fh-tabular">{activeDims.length}</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
                     className={`fh-arm-icon-btn ${searchOpen ? 'is-active' : ''}`}
                     aria-label="搜索词条"
                     title="搜索词条"
@@ -523,10 +562,40 @@ export default function HomeAgentRefMenu({
                 </div>
               </div>
 
-              {/* 二级正文：单张代表图卡片网格 + 居中纯名称 + 悬浮中央动效加号 & 右下角打开图标 */}
+              {/* 8 维度单层交集筛选条（无二级细分） */}
+              {showFilterBar && (
+                <div className="fh-arm-dim-bar" role="group" aria-label="按 8 大影视维度交集筛选">
+                  {CINEMA_DIMENSIONS.map((d) => {
+                    const active = activeDims.includes(d.key)
+                    return (
+                      <button
+                        key={d.key}
+                        type="button"
+                        aria-pressed={active}
+                        className={`fh-arm-dim-chip ${active ? 'is-active' : ''}`}
+                        title={d.hint}
+                        onClick={() => toggleDim(d.key)}
+                      >
+                        {d.label}
+                      </button>
+                    )
+                  })}
+                  {activeDims.length > 0 && (
+                    <button
+                      type="button"
+                      className="fh-arm-dim-clear"
+                      onClick={() => setActiveDims([])}
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* 二级正文：全幅 4 列风格卡片网格 */}
               <div ref={bodyScrollRef} className="fh-arm-body">
                 {visiblePresets.length > 0 ? (
-                  <div className="fh-arm-l2-grid">
+                  <div className="fh-arm-l2-grid is-flat">
                     {visiblePresets.map((preset) => {
                       const isSelected = selectedSet.has(preset.id)
                       const coverUrl = preset.demos[0].url
@@ -540,7 +609,7 @@ export default function HomeAgentRefMenu({
                           className={`fh-arm-l2-card ${isSelected ? 'is-selected' : ''}`}
                         >
                           <div className="fh-arm-cover">
-                            <img src={coverUrl} alt={preset.label} loading="lazy" draggable={false} />
+                            <DemoMedia url={coverUrl} alt={preset.label} />
                             <button
                               type="button"
                               className="fh-arm-cover-hit"
@@ -549,14 +618,12 @@ export default function HomeAgentRefMenu({
                             />
                             <span className="fh-arm-cover-veil" aria-hidden="true" />
 
-                            {/* 已选中静态小圆标（非悬停时保持画面通透，悬停后由中央大按钮接管） */}
                             {isSelected && (
                               <span className="fh-arm-selected-mark" aria-hidden="true">
                                 <Check size={12} strokeWidth={2.8} />
                               </span>
                             )}
 
-                            {/* 卡片中央：单纯带交互动效的 + / ✓ 按钮（点一下直接写入/移除提示词） */}
                             <button
                               type="button"
                               className={`fh-arm-center-add ${isSelected ? 'is-selected' : ''}`}
@@ -574,7 +641,6 @@ export default function HomeAgentRefMenu({
                               )}
                             </button>
 
-                            {/* 卡片右下角：极简打开详情图标（进一步查看详情与参考素材） */}
                             <button
                               type="button"
                               className="fh-arm-open-btn"
@@ -589,16 +655,15 @@ export default function HomeAgentRefMenu({
                             </button>
                           </div>
 
-                          {/* 卡片下方仅居中展示名称，不放多余描述 */}
-                          <button type="button" className="fh-arm-l2-label" onClick={openDetail}>
-                            {preset.label}
-                          </button>
+                          <div className="fh-arm-l2-label">{preset.label}</div>
                         </div>
                       )
                     })}
                   </div>
                 ) : (
-                  <div className="fh-arm-empty">未找到匹配的词条，试试其他关键词</div>
+                  <div className="fh-arm-empty">
+                    没有同时涉及所选维度的风格，试试减少筛选维度或清空关键词
+                  </div>
                 )}
               </div>
             </>

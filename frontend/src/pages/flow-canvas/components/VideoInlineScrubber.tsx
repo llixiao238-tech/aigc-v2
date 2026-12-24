@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bookmark, Camera, Pause, Play, X } from 'lucide-react'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
+import {
+  SculptCameraIcon,
+  SculptCloseIcon,
+  SculptMarkIcon,
+  SculptPauseIcon,
+  SculptPlayIcon,
+} from './FlowSculptIcons'
 
 /** 轻量全局视频句柄表：供语音 L0 <10ms 「标记」实时读取当前播放头秒数与控制播放/暂停 */
 const activeVideoEls = new Map<string, HTMLVideoElement>()
@@ -37,6 +43,9 @@ interface Props {
   compact?: boolean
 }
 
+/**
+ * 雕塑感视频内嵌时间轴：支持流畅拖拽 Scrubbing、纯图标入出点打标与动作录制入口
+ */
 export default function VideoInlineScrubber({
   nodeId,
   videoRef,
@@ -83,15 +92,27 @@ export default function VideoInlineScrubber({
     else v.pause()
   }
 
-  const handleSeek = (e: React.MouseEvent) => {
-    e.stopPropagation()
+  const seekByClientX = (clientX: number) => {
     const v = videoRef.current
     const tr = trackRef.current
     if (!v || !tr || duration <= 0) return
     const rect = tr.getBoundingClientRect()
-    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)))
+    const pct = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
     v.currentTime = pct * duration
     setCurTime(v.currentTime)
+  }
+
+  const handleTrackMouseDown = (e: React.MouseEvent) => {
+    e.stopPropagation()
+    e.preventDefault()
+    seekByClientX(e.clientX)
+    const onMove = (ev: MouseEvent) => seekByClientX(ev.clientX)
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
   }
 
   const handleMarkClick = (e: React.MouseEvent) => {
@@ -99,10 +120,10 @@ export default function VideoInlineScrubber({
     const t = videoRef.current?.currentTime ?? curTime
     if (markInSec == null || markOutSec != null) {
       setNodeVideoMark(nodeId, 'in', t)
-      showToast(`已打入点 ${t.toFixed(1)}s（再次说「标记」或点击打入出点）`)
+      showToast(`入点 ${t.toFixed(1)}s`)
     } else {
       setNodeVideoMark(nodeId, 'out', t)
-      showToast(`已锁定修改区间 [${Math.min(markInSec, t).toFixed(1)}s – ${Math.max(markInSec, t).toFixed(1)}s]`)
+      showToast(`区间 ${Math.min(markInSec, t).toFixed(1)}s – ${Math.max(markInSec, t).toFixed(1)}s`)
     }
   }
 
@@ -113,20 +134,20 @@ export default function VideoInlineScrubber({
 
   return (
     <div
-      className="fc-video-tl"
+      className={`fc-video-tl ${markInSec != null || playing ? 'is-pinned' : ''}`}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
       <div className="fc-video-tl-head">
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+        <div className="fc-video-tl-left">
           <button
             type="button"
-            className="fc-mini-pill"
-            style={{ padding: '0 7px' }}
+            className={`fc-vtl-btn ${playing ? 'is-on' : ''}`}
             onClick={togglePlay}
             title={playing ? '暂停' : '播放'}
+            aria-label={playing ? '暂停' : '播放'}
           >
-            {playing ? <Pause size={11} /> : <Play size={11} />}
+            {playing ? <SculptPauseIcon size={10} /> : <SculptPlayIcon size={10} />}
           </button>
           <span className="fc-video-tc tabular">
             {fmtSec(curTime)}
@@ -137,41 +158,41 @@ export default function VideoInlineScrubber({
         <div className="fc-video-tl-btns">
           <button
             type="button"
-            className={`fc-mini-pill ${markInSec != null ? 'is-on' : ''}`}
+            className={`fc-vtl-btn ${markInSec != null ? 'is-on' : ''}`}
             onClick={handleMarkClick}
-            title="标记区间入/出点（播放时可直接语音喊「标记」）"
+            title={markInSec == null ? '打入点' : markOutSec == null ? '打出点' : '重新打点'}
+            aria-label="打点"
           >
-            <Bookmark size={10} />
-            <span>{markInSec == null ? '标记入点' : markOutSec == null ? '标记出点' : '重标'}</span>
+            <SculptMarkIcon size={11} active={markInSec != null} />
           </button>
 
           {markInSec != null && (
             <button
               type="button"
-              className="fc-mini-pill"
-              style={{ padding: '0 6px' }}
-              title="清除标记区间"
+              className="fc-vtl-btn"
+              title="清除区间"
+              aria-label="清除区间"
               onClick={() => setNodeVideoMark(nodeId, 'clear')}
             >
-              <X size={10} />
+              <SculptCloseIcon size={10} />
             </button>
           )}
 
           {!compact && (
             <button
               type="button"
-              className="fc-mini-pill"
-              title="打开摄像头录制动作参考并接入此分镜"
+              className="fc-vtl-btn"
+              title="录制动作参考"
+              aria-label="录制动作参考"
               onClick={() => openWebcamCapture(nodeId)}
             >
-              <Camera size={10} />
-              <span>演示动作</span>
+              <SculptCameraIcon size={11} />
             </button>
           )}
         </div>
       </div>
 
-      <div className="fc-video-track" ref={trackRef} onClick={handleSeek}>
+      <div className="fc-video-track" ref={trackRef} onMouseDown={handleTrackMouseDown}>
         <div className="fc-video-prog" style={{ width: `${progPct}%` }} />
         {inPct != null && outPct != null && (
           <div

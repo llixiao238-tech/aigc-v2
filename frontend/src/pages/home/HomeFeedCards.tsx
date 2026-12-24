@@ -3,6 +3,7 @@ import { ChevronDown, Volume2, VolumeX } from 'lucide-react'
 import ProgressiveImage from '../../components/ProgressiveImage'
 import { resolveMediaUrl } from '../../lib/mediaUrl'
 import { HOME_LQIP_MAP } from './lqipMap.generated'
+import { useVideoLoadSlot } from './videoLoadSlot'
 import type { HomeComposerSeed, HomeHeroItem, HomeWaterfallItem } from './homeData'
 
 /* ============================================================================
@@ -32,7 +33,14 @@ export function HomeHeroRow({
   const activeRef = activeRefId ? item.references.find((r) => r.id === activeRefId) ?? null : null
   const showingFinal = !activeRef
 
-  // 仅当 Hero 大卡当前展示视频成品且进入预缓冲范围时挂载视频源（首个 Hero 立即以最高优先级缓冲）
+  // 仅当 Hero 大卡当前展示视频成品且处于视口内时申请下载槽位，离屏立刻暂停并释放连接
+  const canLoadVideo = useVideoLoadSlot(
+    showingFinal && item.mediaKind === 'video' && Boolean(item.videoSrc) && stageInView,
+    videoReady,
+    item.eager ? 0 : 1,
+  )
+  const shouldMountHeroVideo = canLoadVideo || (videoReady && stageInView)
+
   useEffect(() => {
     if (!showingFinal || item.mediaKind !== 'video' || !item.videoSrc) {
       setVideoReady(false)
@@ -41,16 +49,10 @@ export function HomeHeroRow({
     const el = stageRef.current
     if (!el) return
 
-    const preloadIo = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) setStageInView(true)
-      },
-      { rootMargin: '950px 0px', threshold: 0.01 },
-    )
     const playIo = new IntersectionObserver(
       ([entry]) => {
         const visible = entry.isIntersecting
-        if (visible) setStageInView(true)
+        setStageInView(visible)
         const vid = videoRef.current
         if (!vid) return
         if (visible) {
@@ -59,15 +61,21 @@ export function HomeHeroRow({
           vid.pause()
         }
       },
-      { rootMargin: '120px 0px', threshold: 0.08 },
+      { rootMargin: '360px 0px', threshold: 0.02 },
     )
-    preloadIo.observe(el)
     playIo.observe(el)
     return () => {
-      preloadIo.disconnect()
       playIo.disconnect()
     }
   }, [showingFinal, item.mediaKind, item.videoSrc])
+
+  useEffect(() => {
+    const vid = videoRef.current
+    if (!vid) return
+    if (shouldMountHeroVideo && stageInView) {
+      vid.play().catch(() => {})
+    }
+  }, [shouldMountHeroVideo, stageInView])
 
   // 右栏展示列表：若正在查看某参考素材，则将「成品」固定置于右栏顶部，其余参考依次顺排
   const rightColumnSlots: Array<{
@@ -153,12 +161,12 @@ export function HomeHeroRow({
                 key={`${item.id}-stage-video`}
                 ref={videoRef}
                 className={`fh-hero-media fh-video-overlay ${videoReady ? 'is-ready' : ''}`}
-                src={stageInView ? resolveMediaUrl(item.videoSrc) : undefined}
+                src={shouldMountHeroVideo ? resolveMediaUrl(item.videoSrc) : undefined}
                 poster={resolveMediaUrl(item.image)}
                 muted={muted}
                 loop
                 playsInline
-                preload={stageInView ? 'auto' : 'none'}
+                preload={shouldMountHeroVideo ? 'auto' : 'none'}
                 onCanPlay={() => setVideoReady(true)}
                 onLoadedData={() => setVideoReady(true)}
               />
@@ -323,8 +331,10 @@ function EditSplitCard({
   const [beforeReady, setBeforeReady] = useState(false)
 
   const hasDualVideo = Boolean(item.beforeVideoSrc && item.afterVideoSrc)
-  // 成片先抢满带宽秒播；等成片 canplay 或用户悬停分屏时再挂载 beforeVideoSrc
-  const shouldLoadBefore = nearView && (afterReady || active || loadBefore)
+  // 成片走全局并发槽位保证视口秒播；beforeVideoSrc 仅在用户真正悬停/分屏时按需加载，节省 50% 带宽
+  const canLoadAfter = useVideoLoadSlot(hasDualVideo && nearView, afterReady, 2)
+  const shouldMountAfter = canLoadAfter || (afterReady && nearView)
+  const shouldLoadBefore = nearView && (active || loadBefore)
 
   const runLerp = useCallback(() => {
     const el = cardRef.current
@@ -427,13 +437,6 @@ function EditSplitCard({
     beforeV.addEventListener('loadeddata', handleReady)
     beforeV.addEventListener('canplay', handleReady)
 
-    const preloadIo = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) setNearView(true)
-      },
-      { rootMargin: '800px 0px', threshold: 0.01 },
-    )
-
     const io = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) {
@@ -442,14 +445,14 @@ function EditSplitCard({
           startBoth()
         } else {
           inViewRef.current = false
+          setNearView(false)
           beforeV.playbackRate = 1
           afterV.pause()
           beforeV.pause()
         }
       },
-      { rootMargin: '180px 0px', threshold: 0.05 },
+      { rootMargin: '320px 0px', threshold: 0.02 },
     )
-    preloadIo.observe(el)
     io.observe(el)
 
     const syncTimer = window.setInterval(() => {
@@ -476,7 +479,6 @@ function EditSplitCard({
     }, 250)
 
     return () => {
-      preloadIo.disconnect()
       io.disconnect()
       window.clearInterval(syncTimer)
       afterV.removeEventListener('ended', handleEnded)
@@ -555,16 +557,13 @@ function EditSplitCard({
             <video
               ref={afterVidRef}
               className={`fh-wf-media fh-video-overlay ${afterReady ? 'is-ready' : ''}`}
-              src={nearView ? resolveMediaUrl(item.afterVideoSrc!) : undefined}
+              src={shouldMountAfter ? resolveMediaUrl(item.afterVideoSrc!) : undefined}
               poster={item.afterImage ? resolveMediaUrl(item.afterImage) : undefined}
               muted
               loop={false}
               playsInline
-              preload={nearView ? 'auto' : 'none'}
-              onCanPlay={() => {
-                setAfterReady(true)
-                setLoadBefore(true)
-              }}
+              preload={shouldMountAfter ? 'auto' : 'none'}
+              onCanPlay={() => setAfterReady(true)}
               onLoadedData={() => setAfterReady(true)}
             />
           </>
@@ -657,7 +656,6 @@ function GenerateScrubCard({
 
   const cardRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
-  const [nearView, setNearView] = useState(false)
   const [inView, setInView] = useState(false)
   const [hovering, setHovering] = useState(false)
   const [hasHovered, setHasHovered] = useState(false)
@@ -665,44 +663,37 @@ function GenerateScrubCard({
   const [activeIdx, setActiveIdx] = useState(finalIdx)
 
   const showingFinal = !hovering || activeIdx === finalIdx
+  const canLoadVideo = useVideoLoadSlot(Boolean(item.videoSrc) && inView && showingFinal, videoReady, 2)
+  const shouldMountVideo = canLoadVideo || (videoReady && inView)
 
-  // 双层观察器：提前 750px 静默缓冲视频源，进视口才解码起播，兼顾秒播与解码器开销
+  // 严格视口调度：进入视口才申请下载槽位播放，离屏立刻暂停并让出 HTTP/1.1 连接给当前屏幕卡片
   useEffect(() => {
     if (!item.videoSrc) return
     const el = cardRef.current
     if (!el) return
-    const preloadIo = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) setNearView(true)
-      },
-      { rootMargin: '750px 0px', threshold: 0.01 },
-    )
     const playIo = new IntersectionObserver(
       ([entry]) => {
         const visible = entry.isIntersecting
-        if (visible) setNearView(true)
         setInView(visible)
       },
-      { rootMargin: '120px 0px', threshold: 0.08 },
+      { rootMargin: '320px 0px', threshold: 0.02 },
     )
-    preloadIo.observe(el)
     playIo.observe(el)
     return () => {
-      preloadIo.disconnect()
       playIo.disconnect()
     }
   }, [item.videoSrc])
 
-  // 视频成品仅在视口内且展示成片帧时顺滑播放
+  // 视频成品仅在视口内且获得槽位时顺滑播放
   useEffect(() => {
     const vid = videoRef.current
     if (!vid || !item.videoSrc) return
-    if (inView && showingFinal) {
+    if (inView && showingFinal && shouldMountVideo) {
       vid.play().catch(() => {})
     } else {
       vid.pause()
     }
-  }, [inView, showingFinal, item.videoSrc])
+  }, [inView, showingFinal, shouldMountVideo, item.videoSrc])
 
   const updateIndexFromPointer = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -762,12 +753,12 @@ function GenerateScrubCard({
                   <video
                     ref={videoRef}
                     className={`fh-wf-media fh-video-overlay ${videoReady ? 'is-ready' : ''}`}
-                    src={nearView ? resolveMediaUrl(item.videoSrc!) : undefined}
+                    src={shouldMountVideo ? resolveMediaUrl(item.videoSrc!) : undefined}
                     poster={resolveMediaUrl(frame.url)}
                     muted
                     loop
                     playsInline
-                    preload={nearView ? 'auto' : 'none'}
+                    preload={shouldMountVideo ? 'auto' : 'none'}
                     onCanPlay={() => setVideoReady(true)}
                     onLoadedData={() => setVideoReady(true)}
                   />

@@ -344,7 +344,9 @@ public class WorkspaceWorkflowService {
         jobInput.put("resolution", req.getResolution() != null && !req.getResolution().isBlank()
                 ? req.getResolution()
                 : ("VIDEO".equals(mediaType) ? "768P" : "2K"));
-        jobInput.put("durationSec", req.getDurationSec() != null ? Math.max(4, Math.min(15, req.getDurationSec())) : 5);
+        Integer rawDur = req.getDurationSec();
+        int normalizedDur = rawDur == null ? 5 : (rawDur == -1 ? -1 : Math.max(2, Math.min(45, rawDur)));
+        jobInput.put("durationSec", normalizedDur);
         List<String> referenceFileRefs = req.getReferenceFileRefs() != null ? req.getReferenceFileRefs() : List.of();
         List<String> referenceLabels = req.getReferenceLabels() != null ? req.getReferenceLabels() : List.of();
         // 仅视频需要生成模式（优先基于槽位提示确定性推断，零 LLM 等待；无显式提示才走轻量回退）
