@@ -11,6 +11,7 @@ import com.aigc.platform.workshop.ShotRepository;
 import com.aigc.platform.workshop.WorkflowSseHub;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
@@ -34,6 +35,8 @@ public class JobController {
     private final WorkflowSseHub workflowSseHub;
     private final RoleGuard roleGuard;
     private final SqliteBusyRetry sqliteBusyRetry;
+    private final TransactionTemplate transactionTemplate;
+    private final JobSubmissionGuard jobSubmissionGuard;
 
     /**
      * 查询单个 Job 状态
@@ -86,35 +89,80 @@ public class JobController {
         return result;
     }
 
+    private enum CancelOutcome {
+        CANCELLED_PENDING,
+        FLAGGED_RUNNING,
+        ALREADY_TERMINAL
+    }
+
     /**
      * 取消任务：排队中的任务立即置为 CANCELLED，执行中的任务打取消标记、由执行器在安全点收尾。
+     *
+     * 事务与并发安全：
+     * - 通过 TransactionTemplate 包裹 @Modifying 条件更新（外层配 SqliteBusyRetry），彻底修复无事务调 @Modifying 必抛
+     *   TransactionRequiredException(500) 的缺陷，同时避免把只读 SELECT 或 SSE 网络广播拖入写事务触发 SQLite BUSY_SNAPSHOT；
+     * - 顺序执行 cancelIfPending → 回退 flagCancelIfRunning，消除 PENDING→RUNNING 瞬时切换漏取消竞态。
+     *
+     * 积分安全边界（严格对齐 TokenRecorder AOP）：
+     * - PENDING 阶段尚未进入 ModelAdapter.invoke()，零预扣/零冻结，严禁退款以免凭空增发积分；
+     * - RUNNING 阶段预扣由 TokenRecorder 切面托管并在上游异常时自动全额 refundDeduction()，cancel 接口不重复退款，
+     *   避免并发重复取消或上游失败导致双重退款漏洞。
      */
     @PostMapping("/{id}/cancel")
     public GenerationJob cancel(@PathVariable Long id) {
         GenerationJob job = requireOwnedJob(id);
+        if (job.getStatus() == JobStatus.CANCELLED) {
+            return job;
+        }
         if (job.getStatus().isTerminal()) {
             throw new BusinessException("INVALID_STATUS", "任务已结束，无需取消");
         }
-        // 条件更新而非「改实体再 save」：30 人同时取消时，后者会在 SQLite 上撞 BUSY_SNAPSHOT
-        sqliteBusyRetry.executeVoid("job.cancel", () -> {
-            if (job.getStatus() == JobStatus.PENDING) {
-                jobRepository.cancelIfPending(id, LocalDateTime.now());
-            } else {
-                jobRepository.flagCancelIfRunning(id);
+
+        // 条件更新必须运行在事务内（避免 TransactionRequiredException），且不先 SELECT 实体防 SQLite BUSY_SNAPSHOT
+        CancelOutcome outcome = sqliteBusyRetry.execute("job.cancel", () ->
+                transactionTemplate.execute(status -> {
+                    if (jobRepository.cancelIfPending(id, LocalDateTime.now()) == 1) {
+                        return CancelOutcome.CANCELLED_PENDING;
+                    }
+                    if (jobRepository.flagCancelIfRunning(id) == 1) {
+                        return CancelOutcome.FLAGGED_RUNNING;
+                    }
+                    return CancelOutcome.ALREADY_TERMINAL;
+                })
+        );
+
+        GenerationJob latest = jobRepository.findById(id).orElse(job);
+        if (outcome == CancelOutcome.ALREADY_TERMINAL) {
+            if (latest.getStatus() == JobStatus.CANCELLED) {
+                return latest;
             }
-        });
-        if ("WF_NODE".equals(job.getTargetType()) && job.getTargetId() != null && job.getWfNodeId() != null) {
-            workflowSseHub.publish(job.getTargetId(), "job_cancelled", Map.of(
-                    "wfNodeId", job.getWfNodeId(),
-                    "jobId", id,
-                    "status", "idle"
-            ));
+            throw new BusinessException("INVALID_STATUS", "任务已结束，无需取消");
         }
-        return jobRepository.findById(id).orElse(job);
+
+        if ("WF_NODE".equals(latest.getTargetType())
+                && latest.getTargetId() != null
+                && latest.getWfNodeId() != null) {
+            if (outcome == CancelOutcome.CANCELLED_PENDING) {
+                workflowSseHub.publish(latest.getTargetId(), "job_cancelled", Map.of(
+                        "wfNodeId", latest.getWfNodeId(),
+                        "jobId", id,
+                        "status", "idle"
+                ));
+            } else {
+                // RUNNING 任务仅打 cancelRequested 标记，严禁发假 status:"idle" 诱发重复点击，交由实际终态事件收尾
+                workflowSseHub.publish(latest.getTargetId(), "job_cancelling", Map.of(
+                        "wfNodeId", latest.getWfNodeId(),
+                        "jobId", id,
+                        "status", "cancelling",
+                        "cancelRequested", true
+                ));
+            }
+        }
+        return latest;
     }
 
     /**
-     * 重试失败/已取消的任务（复用原任务记录，不额外扣费）
+     * 重试失败/已取消的任务（接入 JobSubmissionGuard 原子守卫 + SqliteBusyRetry + WF_NODE SSE 广播）
      */
     @PostMapping("/{id}/retry")
     public GenerationJob retry(@PathVariable Long id) {
@@ -125,13 +173,36 @@ public class JobController {
         if (!job.canRetry()) {
             throw new BusinessException("RETRY_EXHAUSTED", "该任务重试次数已用尽，请重新发起");
         }
-        job.setCancelRequested(false);
-        job.resetForRetry();
-        return jobRepository.save(job);
+        GenerationJob saved = jobSubmissionGuard.checkAndSubmit(job, () ->
+                sqliteBusyRetry.execute("job.retry", () ->
+                        transactionTemplate.execute(status -> {
+                            GenerationJob fresh = jobRepository.findById(id)
+                                    .orElseThrow(() -> new BusinessException("NOT_FOUND", "任务不存在"));
+                            if (fresh.getStatus() == JobStatus.PENDING || fresh.getStatus() == JobStatus.RUNNING) {
+                                throw new BusinessException("INVALID_STATUS", "任务仍在执行中，无需重试");
+                            }
+                            if (!fresh.canRetry()) {
+                                throw new BusinessException("RETRY_EXHAUSTED", "该任务重试次数已用尽，请重新发起");
+                            }
+                            fresh.setCancelRequested(false);
+                            fresh.resetForRetry();
+                            return jobRepository.save(fresh);
+                        }))
+        );
+        if ("WF_NODE".equals(saved.getTargetType())
+                && saved.getTargetId() != null
+                && saved.getWfNodeId() != null) {
+            workflowSseHub.publish(saved.getTargetId(), "job_submitted", Map.of(
+                    "wfNodeId", saved.getWfNodeId(),
+                    "jobId", saved.getId(),
+                    "status", "running"
+            ));
+        }
+        return saved;
     }
 
     /**
-     * 失败任务中心：默认只看自己的失败任务，教师/管理员可传 scope=all 查看全部
+     * 失败任务中心：默认只看自己的失败任务，教师/管理员可传 scope=all 查看全部；未登录/无 userId 严禁回退查全员失败任务
      */
     @GetMapping("/failed")
     public List<Map<String, Object>> failedJobs(@RequestParam(defaultValue = "mine") String scope,
@@ -142,9 +213,10 @@ public class JobController {
             roleGuard.requireStaff(request);
             jobs = jobRepository.findTop200ByStatusOrderByFinishedAtDesc(JobStatus.FAILED);
         } else {
-            jobs = userId == null
-                    ? jobRepository.findTop200ByStatusOrderByFinishedAtDesc(JobStatus.FAILED)
-                    : jobRepository.findTop200ByStatusAndUserIdOrderByFinishedAtDesc(JobStatus.FAILED, userId);
+            if (userId == null) {
+                return List.of();
+            }
+            jobs = jobRepository.findTop200ByStatusAndUserIdOrderByFinishedAtDesc(JobStatus.FAILED, userId);
         }
         List<Map<String, Object>> result = new ArrayList<>(jobs.size());
         for (GenerationJob job : jobs) {
@@ -196,7 +268,7 @@ public class JobController {
             return null;
         }
         try {
-            if ("Project".equals(targetType)) {
+            if ("Project".equals(targetType) || "WF_NODE".equals(targetType)) {
                 return targetId;
             }
             if ("Episode".equals(targetType)) {

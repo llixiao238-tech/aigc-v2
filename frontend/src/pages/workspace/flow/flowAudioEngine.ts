@@ -98,8 +98,9 @@ const HANDSHAKE_RETRY_DELAY_MS = 400
 const HEARTBEAT_INTERVAL_MS = 20_000
 const PONG_TIMEOUT_MS = 6_000
 const HF_PAUSE_COMMIT_IDLE_MS = 380
-const HF_PAUSE_COMMIT_BUSY_MS = 320
-const HF_MAX_UTTERANCE_MS = 25_000
+// 忙时本来就进入队列，放宽收口阈值减少自然换气被切碎成多段碎片
+const HF_PAUSE_COMMIT_BUSY_MS = 520
+const HF_MAX_UTTERANCE_MS = 45_000
 const PENDING_AUDIO_CAP = 80 // 4s @ 50ms chunks
 const PRE_ROLL_CAP = 6 // 300ms @ 50ms chunks
 const LEVEL_THROTTLE_MS = 50
@@ -888,16 +889,19 @@ export class FlowAudioEngine {
         discard: false,
       }
       if (meta.discard) {
-        this.latestInterim = ''
-        this.latestStable = ''
-        this.latestStash = ''
-        this.turnInterimCount = 0
-        this.turnFirstInterimAtMs = 0
-        this.turnLastInterimAtMs = 0
-        this.turnMaxInterimGapMs = 0
+        if (!this.speakingNow) {
+          this.latestInterim = ''
+          this.latestStable = ''
+          this.latestStash = ''
+          this.turnInterimCount = 0
+          this.turnFirstInterimAtMs = 0
+          this.turnLastInterimAtMs = 0
+          this.turnMaxInterimGapMs = 0
+        }
         return
       }
-      const transcript = String(ev.transcript || this.latestInterim || '').trim()
+      const fallbackInterim = !this.speakingNow ? this.latestInterim : ''
+      const transcript = String(ev.transcript || fallbackInterim || '').trim()
       const onsetMs = meta.onsetPerfMs || now
       const releaseMs = meta.releasePerfMs
       const onsetToFinalMs = onsetMs ? Math.round(now - onsetMs) : -1
@@ -912,13 +916,15 @@ export class FlowAudioEngine {
           : -1,
         maxInterimGapMs: this.turnMaxInterimGapMs,
       }, true)
-      this.latestInterim = ''
-      this.latestStable = ''
-      this.latestStash = ''
-      this.turnInterimCount = 0
-      this.turnFirstInterimAtMs = 0
-      this.turnLastInterimAtMs = 0
-      this.turnMaxInterimGapMs = 0
+      if (!this.speakingNow) {
+        this.latestInterim = ''
+        this.latestStable = ''
+        this.latestStash = ''
+        this.turnInterimCount = 0
+        this.turnFirstInterimAtMs = 0
+        this.turnLastInterimAtMs = 0
+        this.turnMaxInterimGapMs = 0
+      }
       if (transcript) {
         this.callbacks.onFinal(transcript, onsetMs, releaseMs)
       }
@@ -929,8 +935,21 @@ export class FlowAudioEngine {
     }
     if (type === 'error') {
       const msg = ev?.error?.message || 'ASR 识别出错'
-      traceFlow('asr', 'asr_error', { message: String(msg) }, true)
-      if (!String(msg).toLowerCase().includes('too small') && !String(msg).toLowerCase().includes('empty')) {
+      const low = String(msg).toLowerCase()
+      // 服务端对 commit 报错时不会再下发 completed；必须同步弹栈 pendingCommits，防止 discard 占位永久吃掉下一句真人语音
+      const dropped = this.pendingCommits.length > 0 ? this.pendingCommits.shift() : undefined
+      if (this.pendingCommits.length === 0 && !this.speakingNow) {
+        this.latestInterim = ''
+        this.latestStable = ''
+        this.latestStash = ''
+        this.releasePerfMs = null
+      }
+      traceFlow('asr', 'asr_error', {
+        message: String(msg),
+        droppedCommitDiscard: dropped?.discard ?? null,
+        remainingPendingCommits: this.pendingCommits.length,
+      }, true)
+      if (!dropped?.discard && !low.includes('too small') && !low.includes('empty')) {
         this.callbacks.onError(msg)
       }
     }

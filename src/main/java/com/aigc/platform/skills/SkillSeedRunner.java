@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.annotation.Order;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
@@ -32,6 +33,7 @@ import java.util.Set;
  */
 @Slf4j
 @Component
+@Order(2)
 @RequiredArgsConstructor
 public class SkillSeedRunner implements ApplicationRunner {
 
@@ -62,7 +64,7 @@ public class SkillSeedRunner implements ApplicationRunner {
 
             if (Files.exists(markerPath)) {
                 String existingHash = Files.readString(markerPath, StandardCharsets.UTF_8).trim();
-                if (sha256.equalsIgnoreCase(existingHash) && skillRepository.count() > 0) {
+                if (sha256.equalsIgnoreCase(existingHash) && skillRepository.countByOwnerIdIsNull() > 0) {
                     log.info("Skill library snapshot unchanged (sha256={}), skip seeding", sha256.substring(0, 12));
                     return;
                 }
@@ -90,12 +92,19 @@ public class SkillSeedRunner implements ApplicationRunner {
                 continue;
             }
             SkillLibraryItem item = skillRepository.findByExternalId(externalId).orElse(null);
+            if (item != null && item.getOwnerId() != null) {
+                // 绝不覆盖用户私有技能
+                continue;
+            }
             boolean isNew = item == null;
             if (isNew) {
-                item = SkillLibraryItem.builder().externalId(externalId).build();
+                item = SkillLibraryItem.builder().externalId(externalId).skillType("WORKFLOW").build();
                 created++;
             } else {
                 updated++;
+            }
+            if (item.getSkillType() == null || item.getSkillType().isBlank()) {
+                item.setSkillType("WORKFLOW");
             }
             item.setSkillKey(text(node, "skillKey"));
             item.setName(text(node, "name"));

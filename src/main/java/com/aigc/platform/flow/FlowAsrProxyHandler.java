@@ -19,11 +19,13 @@ import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -46,9 +48,10 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
     private static final int MAX_CONNECT_RETRIES = 2;
     private static final long RETRY_BACKOFF_MS = 200L;
     private static final long KEEPALIVE_INTERVAL_SECONDS = 20L;
-    private static final long STANDBY_REUSE_MAX_AGE_MS = 22_000L;
-    private static final long STANDBY_ACCEPT_MAX_AGE_MS = 24_000L;
-    private static final long STANDBY_TTL_MS = 25_000L;
+    static final long STANDBY_REUSE_MAX_AGE_MS = 12_000L;
+    static final long STANDBY_ACCEPT_MAX_AGE_MS = 15_000L;
+    static final long STANDBY_TTL_MS = 16_000L;
+    private static final int DASHSCOPE_BATCHING_CLOSE_CODE = 1007;
     private static final byte[] PING_PAYLOAD = "ka".getBytes(StandardCharsets.UTF_8);
 
     private final FlowTraceLogger traceLogger;
@@ -102,13 +105,15 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
         }
     }
 
-    private final class UpstreamRelay {
+    final class UpstreamRelay {
         final String sid;
         final Object userId;
         final WebSocketSession browserSession;
         final long openedAtMs = System.currentTimeMillis();
         volatile long connectAttemptStartMs = System.currentTimeMillis();
         volatile boolean standbyHit;
+        volatile boolean hasSentAudio;
+        volatile String lastSessionUpdatePayload;
         volatile long handshakeReadyAtMs;
         volatile boolean hasCorpus;
         volatile int corpusLen;
@@ -120,13 +125,16 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
         volatile long turnCommitAtMs;
         volatile String turnLastInterim = "";
         volatile WebSocket upstream;
-        final Queue<String> sendQueue = new ConcurrentLinkedQueue<>();
+        final Deque<String> sendQueue = new ConcurrentLinkedDeque<>();
         final AtomicBoolean sending = new AtomicBoolean(false);
         final AtomicBoolean closed = new AtomicBoolean(false);
+        final AtomicBoolean standbyRebuilt = new AtomicBoolean(false);
 
-        private UpstreamRelay(String sid, WebSocketSession browserSession) {
+        UpstreamRelay(String sid, WebSocketSession browserSession) {
             this.sid = sid;
-            this.userId = browserSession.getAttributes().get("userId");
+            this.userId = browserSession != null && browserSession.getAttributes() != null
+                    ? browserSession.getAttributes().get("userId")
+                    : null;
             this.browserSession = browserSession;
         }
 
@@ -166,6 +174,9 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
                     sending.set(false);
                     if (err != null) {
                         if (!closed.get()) {
+                            if (trySilentStandbyRebuildOnSendFailure(this, ws, next, err.getMessage())) {
+                                return;
+                            }
                             log.warn("Flow ASR upstream sendText failed session={}: {}", sid, err.getMessage());
                             sendSafe(browserSession, "{\"type\":\"proxy.error\",\"code\":\"UPSTREAM_SEND_ERROR\",\"message\":\""
                                     + escapeJson(err.getMessage()) + "\"}");
@@ -178,6 +189,9 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
             } catch (Exception ex) {
                 sending.set(false);
                 if (!closed.get()) {
+                    if (trySilentStandbyRebuildOnSendFailure(this, ws, next, ex.getMessage())) {
+                        return;
+                    }
                     log.warn("Flow ASR upstream sendText threw session={}: {}", sid, ex.getMessage());
                     sendSafe(browserSession, "{\"type\":\"proxy.error\",\"code\":\"UPSTREAM_SEND_ERROR\",\"message\":\""
                             + escapeJson(ex.getMessage()) + "\"}");
@@ -286,13 +300,21 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
                     public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
                         String attachedSid;
                         WebSocketSession attachedBrowser;
+                        UpstreamRelay attachedRelay;
                         synchronized (slot.lock) {
                             slot.dead = true;
                             attachedSid = slot.attachedSid;
                             attachedBrowser = slot.attachedBrowser;
+                            attachedRelay = slot.attachedRelay;
                         }
                         standbyRef.compareAndSet(slot, null);
                         if (attachedSid != null && attachedBrowser != null) {
+                            if (shouldRebuildStandbyOnClose(attachedRelay, statusCode)) {
+                                log.warn("Flow ASR standby upstream closed pre-audio with code={} session={}, silently rebuilding fresh upstream",
+                                        statusCode, attachedSid);
+                                rebuildFreshUpstreamForRelay(attachedSid, attachedBrowser, attachedRelay, ws, statusCode, reason);
+                                return null;
+                            }
                             log.info("Flow ASR standby-attached upstream closed session={} code={} reason={}", attachedSid, statusCode, reason);
                             cleanupWithTrace(attachedSid, attachedBrowser, CloseStatus.NORMAL, "upstream", statusCode, reason);
                         } else {
@@ -597,19 +619,66 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
         cleanup(sid, browserSession, closeStatus);
     }
 
-    private void inspectOutgoingMessage(UpstreamRelay relay, String payload) {
+    boolean shouldRebuildStandbyOnClose(UpstreamRelay relay, int statusCode) {
+        if (relay == null || statusCode != DASHSCOPE_BATCHING_CLOSE_CODE) return false;
+        if (!relay.standbyHit || relay.hasSentAudio || relay.closed.get()) return false;
+        if (relay.browserSession == null || !relay.browserSession.isOpen()) return false;
+        return relay.standbyRebuilt.compareAndSet(false, true);
+    }
+
+    private boolean trySilentStandbyRebuildOnSendFailure(UpstreamRelay relay, WebSocket failedWs, String unsentPayload, String errMsg) {
+        if (relay == null || !relay.standbyHit || relay.hasSentAudio || relay.closed.get()) return false;
+        if (relay.browserSession == null || !relay.browserSession.isOpen()) return false;
+        if (!relay.standbyRebuilt.compareAndSet(false, true)) return false;
+        if (unsentPayload != null && !unsentPayload.equals(relay.lastSessionUpdatePayload)) {
+            relay.sendQueue.offerFirst(unsentPayload);
+        }
+        log.warn("Flow ASR standby sendText failed pre-audio session={}, silently rebuilding fresh upstream: {}",
+                relay.sid, errMsg);
+        rebuildFreshUpstreamForRelay(relay.sid, relay.browserSession, relay, failedWs, DASHSCOPE_BATCHING_CLOSE_CODE, errMsg);
+        return true;
+    }
+
+    private void rebuildFreshUpstreamForRelay(
+            String sid,
+            WebSocketSession browserSession,
+            UpstreamRelay relay,
+            WebSocket deadWs,
+            int statusCode,
+            String reason
+    ) {
+        if (relay.upstream == deadWs) {
+            relay.upstream = null;
+        }
+        closeUpstreamQuietly(deadWs);
+        String sessionUpdate = relay.lastSessionUpdatePayload;
+        boolean replayingSessionUpdate = false;
+        if (sessionUpdate != null && !sessionUpdate.equals(relay.sendQueue.peekFirst())) {
+            relay.sendQueue.offerFirst(sessionUpdate);
+            replayingSessionUpdate = true;
+        }
+        traceLogger.logBackend("asr", "asr.standby.rebuild", sid, relay.userId,
+                mapOf("code", statusCode, "reason", reason == null ? "" : reason,
+                        "replayingSessionUpdate", replayingSessionUpdate));
+        connectUpstreamWithRetry(sid, browserSession, relay, 0);
+    }
+
+    void inspectOutgoingMessage(UpstreamRelay relay, String payload) {
         // Fast-path: NEVER parse audio append frames
         if (payload.contains("\"input_audio_buffer.append\"")) {
+            relay.hasSentAudio = true;
             long now = System.currentTimeMillis();
             if (relay.turnStartMs == 0L) relay.turnStartMs = now;
             relay.turnChunkCount++;
             return;
         }
         if (payload.contains("\"input_audio_buffer.commit\"")) {
+            relay.hasSentAudio = true;
             relay.turnCommitAtMs = System.currentTimeMillis();
             return;
         }
         if (payload.contains("\"session.update\"")) {
+            relay.lastSessionUpdatePayload = payload;
             try {
                 JsonNode root = objectMapper.readTree(payload);
                 JsonNode sess = root.path("session");

@@ -90,7 +90,7 @@ public class PlatformModelCatalog {
         register("kimi-k3", "Kimi K3", "超长剧本阅读 · 整季大纲统筹", "TEXT",
                 "Tokengine AI", "openai-text", textBaseUrl, true);
         // 各模态第一条即前端选择器的默认模型：图像默认 Seedream 5.5（Tokengine），视频默认 MiniMax H3（优云）
-        register("doubao-seedream-5-5-261028", "Seedream 5.5（Tokengine）", "文生图 / 参考图生图 · 1K-4K", "IMAGE",
+        register("doubao-seedream-5-5-261028", "Seedream 5.5（Tokengine）", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
                 "Tokengine AI", "tokengine-image", TOKENGINE_BASE, true);
         register("qwen-image", "Qwen-Image", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
                 "优云智算 Compshare", "compshare-image", COMPSHARE_BASE, true);
@@ -134,7 +134,7 @@ public class PlatformModelCatalog {
                 "腾讯混元 TokenHub", "hunyuan", threedBaseUrl, true);
         register("hy-3d-3.1", "混元3D 3.1", "图生3D / 文生3D · 高精度", "THREED",
                 "腾讯混元 TokenHub", "hunyuan", threedBaseUrl, true);
-        register("doubao-seed-audio-1-5-261128", "Seed Audio 1.5（优云）", "配音 / 参考音频 · 文生语音", "AUDIO",
+        register("doubao-seed-audio-1-5-261128", "Seed Audio 1.5（优云）", "配音 · 文生语音", "AUDIO",
                 "优云智算 Compshare", "compshare-audio", COMPSHARE_BASE, true);
     }
 

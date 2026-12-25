@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
+import { ArrowRightLeft } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
+import { findToolById } from '../../workspace/atomicTools'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { hasAnyConnectedEdges } from '../utils/nodeDerivation'
 import {
+  SculptArchiveIcon,
   SculptCompareIcon,
   SculptFitIcon,
   SculptGroupIcon,
@@ -29,22 +33,53 @@ export default function CanvasToolRail() {
     nodes,
     edges,
     selectedIds,
-    undoStack,
-    redoStack,
+    canUndo,
+    canRedo,
     undo,
     redo,
     createGroup,
+    addToolNode,
+    connectEdge,
     requestCamera,
     runNodesBatch,
+    archiveNodeToVault,
     deleteNodes,
-  } = useCanvasGraphStore()
+  } = useCanvasGraphStore(
+    useShallow((s) => ({
+      cam: s.cam,
+      nodes: s.nodes,
+      edges: s.edges,
+      selectedIds: s.selectedIds,
+      canUndo: s.undoStack.length > 0,
+      canRedo: s.redoStack.length > 0,
+      undo: s.undo,
+      redo: s.redo,
+      createGroup: s.createGroup,
+      addToolNode: s.addToolNode,
+      connectEdge: s.connectEdge,
+      requestCamera: s.requestCamera,
+      runNodesBatch: s.runNodesBatch,
+      archiveNodeToVault: s.archiveNodeToVault,
+      deleteNodes: s.deleteNodes,
+    })),
+  )
   const {
     canvasPointerMode,
     setCanvasPointerMode,
     openConfirm,
     openHeroCompare,
     sendNodesToTimeline,
-  } = useCanvasUiStore()
+    showToast,
+  } = useCanvasUiStore(
+    useShallow((s) => ({
+      canvasPointerMode: s.canvasPointerMode,
+      setCanvasPointerMode: s.setCanvasPointerMode,
+      openConfirm: s.openConfirm,
+      openHeroCompare: s.openHeroCompare,
+      sendNodesToTimeline: s.sendNodesToTimeline,
+      showToast: s.showToast,
+    })),
+  )
 
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false)
   const zoomWrapRef = useRef<HTMLDivElement>(null)
@@ -74,12 +109,19 @@ export default function CanvasToolRail() {
       (n.toolId === 'image.generate' ||
         n.toolId === 'video.generate' ||
         n.toolId === 'image.process' ||
-        n.toolId === 'video.process'),
+        n.toolId === 'video.process' ||
+        n.toolId === 'audio.tts'),
   )
-  const visualSelected = selectedNodes.filter(
-    (n) => Boolean(n.outputUrl) && (n.kind === 'IMAGE' || n.kind === 'VIDEO'),
+  const archivableSelected = selectedNodes.filter(
+    (n) => Boolean(n.outputFileRef || n.outputUrl || n.kind === 'DOCUMENT'),
   )
-  const videoSelected = selectedNodes.filter((n) => n.kind === 'VIDEO' && Boolean(n.outputUrl))
+  const mediaTimelineSelected = selectedNodes.filter(
+    (n) => Boolean(n.outputUrl) && (n.kind === 'IMAGE' || n.kind === 'VIDEO' || n.kind === 'AUDIO'),
+  )
+  const imageSelected = selectedNodes
+    .filter((n) => n.kind === 'IMAGE' && Boolean(n.outputUrl))
+    .sort((a, b) => Math.round(a.y / 220) - Math.round(b.y / 220) || a.x - b.x)
+  const canStartEndBridge = selectedNodes.length === 2 && imageSelected.length === 2
   const totalEstCredits = runnableSelected.reduce((sum, n) => sum + (n.params?.cost || 2), 0)
 
   const applyZoomLevel = (targetScale: number) => {
@@ -124,7 +166,7 @@ export default function CanvasToolRail() {
           className="fc-rail-btn"
           title="撤销 (Ctrl+Z)"
           aria-label="撤销"
-          disabled={undoStack.length === 0}
+          disabled={!canUndo}
           onClick={undo}
         >
           <SculptUndoIcon size={15} />
@@ -135,7 +177,7 @@ export default function CanvasToolRail() {
           className="fc-rail-btn"
           title="重做 (Ctrl+Shift+Z)"
           aria-label="重做"
-          disabled={redoStack.length === 0}
+          disabled={!canRedo}
           onClick={redo}
         >
           <SculptRedoIcon size={15} />
@@ -220,13 +262,16 @@ export default function CanvasToolRail() {
 
             <span className="fc-sel-sep" aria-hidden="true" />
 
-            {visualSelected.length >= 2 && visualSelected.length <= 4 && (
+            {mediaTimelineSelected.filter((n) => n.kind !== 'AUDIO').length >= 2 &&
+              mediaTimelineSelected.filter((n) => n.kind !== 'AUDIO').length <= 4 && (
               <button
                 type="button"
                 className="fc-sel-btn is-icon"
                 title="并排审看"
                 aria-label="并排审看"
-                onClick={() => openHeroCompare(visualSelected.map((n) => n.id))}
+                onClick={() =>
+                  openHeroCompare(mediaTimelineSelected.filter((n) => n.kind !== 'AUDIO').map((n) => n.id))
+                }
               >
                 <SculptCompareIcon size={15} />
               </button>
@@ -242,13 +287,61 @@ export default function CanvasToolRail() {
               <SculptGroupIcon size={15} />
             </button>
 
-            {videoSelected.length > 0 && (
+            {archivableSelected.length > 0 && (
+              <button
+                type="button"
+                className="fc-sel-btn is-icon"
+                title="批量存入素材库"
+                aria-label="批量存入素材库"
+                onClick={async () => {
+                  let okCount = 0
+                  for (const n of archivableSelected) {
+                    const saved = await archiveNodeToVault(n.id, n.vaultNodeId != null ? 'overwrite' : 'new', null)
+                    if (saved) okCount++
+                  }
+                  if (okCount > 0) showToast(`已批量归档 ${okCount} 项到素材库`)
+                }}
+              >
+                <SculptArchiveIcon size={14} />
+              </button>
+            )}
+
+            {canStartEndBridge && (
+              <button
+                type="button"
+                className="fc-sel-btn is-icon"
+                title="首尾帧生视频"
+                aria-label="首尾帧生视频"
+                onClick={() => {
+                  const vidTool = findToolById('video.generate')
+                  if (!vidTool) return
+                  const [firstImg, secondImg] = imageSelected
+                  const newId = addToolNode(vidTool, {
+                    pos: {
+                      x: Math.round(Math.max(firstImg.x, secondImg.x) + (firstImg.w || 380) + 120),
+                      y: Math.round((firstImg.y + secondImg.y) / 2),
+                    },
+                    label: `${firstImg.title} → ${secondImg.title}`,
+                    prompt: `自然平滑的电影运镜过渡，从 @${firstImg.title} 起始画面流畅演变至 @${secondImg.title} 落幅画面`,
+                    openPanel: true,
+                  })
+                  connectEdge(firstImg.id, newId, 'startFrame')
+                  connectEdge(secondImg.id, newId, 'endFrame')
+                  requestCamera({ kind: 'focus', nodeIds: [firstImg.id, secondImg.id, newId] })
+                  showToast('已创建首尾帧生视频节点')
+                }}
+              >
+                <ArrowRightLeft size={14} strokeWidth={2} />
+              </button>
+            )}
+
+            {mediaTimelineSelected.length > 0 && (
               <button
                 type="button"
                 className="fc-sel-btn is-icon"
                 title="送入剪辑台"
                 aria-label="送入剪辑台"
-                onClick={() => sendNodesToTimeline(videoSelected.map((n) => n.id))}
+                onClick={() => sendNodesToTimeline(mediaTimelineSelected.map((n) => n.id))}
               >
                 <SculptTimelineIcon size={15} />
               </button>

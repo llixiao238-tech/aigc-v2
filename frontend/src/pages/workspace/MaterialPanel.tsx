@@ -633,7 +633,7 @@ export default function MaterialPanel() {
                           kind === 'VIDEO' ? (
                             <video src={take!.url} muted playsInline preload="metadata" />
                           ) : (
-                            <img src={take!.url} alt={node.title} loading="lazy" />
+                            <img src={take!.url} alt={node.title} loading="lazy" decoding="async" />
                           )
                         ) : (
                           <ModalityIcon kind={kind} size={34} />
@@ -1019,7 +1019,7 @@ export default function MaterialPanel() {
                           kind === 'VIDEO' ? (
                             <video className="gal-cover" src={take!.url} muted playsInline preload="metadata" />
                           ) : (
-                            <img className="gal-cover" src={take!.url} alt={node.title} loading="lazy" />
+                            <img className="gal-cover" src={take!.url} alt={node.title} loading="lazy" decoding="async" />
                           )
                         ) : (
                           <div className="gal-placeholder">

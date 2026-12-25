@@ -1259,9 +1259,9 @@ export function JobBatchCard({
             <div className="fws-agent-job-thumb">
               {j.url && j.status === 'SUCCEEDED' ? (
                 j.mediaType === 'VIDEO' ? (
-                  <video src={j.url} muted playsInline />
+                  <video src={j.url} muted playsInline preload="metadata" />
                 ) : (
-                  <img src={j.url} alt={j.nodeTitle} />
+                  <img src={j.url} alt={j.nodeTitle} loading="lazy" decoding="async" />
                 )
               ) : j.status === 'FAILED' ? (
                 <AlertCircle size={14} style={{ color: 'var(--ws-danger)' }} />
@@ -1353,7 +1353,7 @@ export function ReviewReadyCard({
               }}
               title={`预览 ${i.nodeTitle}`}
             >
-              {i.mediaType === 'VIDEO' ? <video src={i.url} muted playsInline /> : <img src={i.url} alt={i.nodeTitle} />}
+              {i.mediaType === 'VIDEO' ? <video src={i.url} muted playsInline preload="metadata" /> : <img src={i.url} alt={i.nodeTitle} loading="lazy" decoding="async" />}
               <span>{i.nodeTitle}</span>
             </button>
           ))}

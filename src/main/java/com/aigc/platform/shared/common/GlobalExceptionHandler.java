@@ -1,14 +1,21 @@
 package com.aigc.platform.shared.common;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.catalina.connector.ClientAbortException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
+import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 
+import java.io.IOException;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -86,13 +93,51 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 客户端主动断连 / SSE 异步连接失效或超时 → 静默返回 null，避免刷屏 500 与
+     * HttpMessageNotWritableException (No converter for ErrorResponse with text/event-stream)
+     */
+    @ExceptionHandler({
+            ClientAbortException.class,
+            AsyncRequestNotUsableException.class,
+            AsyncRequestTimeoutException.class
+    })
+    public ResponseEntity<Void> handleClientDisconnect(Exception ex) {
+        log.debug("Silenced client disconnect / async stream termination ({}): {}",
+                ex.getClass().getSimpleName(), ex.getMessage());
+        return null;
+    }
+
+    /**
+     * 已提交响应或 SSE 流上的 IOException → 静默返回 null；普通接口 IO 异常走统一 500 归类
+     */
+    @ExceptionHandler(IOException.class)
+    public ResponseEntity<ErrorResponse> handleIoException(
+            IOException ex, HttpServletRequest request, HttpServletResponse response) {
+        if (shouldSilenceStreamDisconnect(ex, request, response)) {
+            log.debug("Silenced committed/SSE IOException ({}): {}", ex.getClass().getSimpleName(), ex.getMessage());
+            return null;
+        }
+        return handleGeneric(ex, request, response);
+    }
+
+    /**
      * 其他未捕获异常 -> 500
      * 返回具体原因：按根因分类给出数据库/外部接口问题的中文描述，
      * 其余异常附根因类名与消息，前端可直接展示排障
      */
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<ErrorResponse> handleGeneric(Exception ex) {
+    public ResponseEntity<ErrorResponse> handleGeneric(
+            Exception ex, HttpServletRequest request, HttpServletResponse response) {
+        if (shouldSilenceStreamDisconnect(ex, request, response)) {
+            log.debug("Silenced client-abort / committed-SSE exception ({}): {}",
+                    ex.getClass().getSimpleName(), ex.getMessage());
+            return null;
+        }
         log.error("Unhandled exception", ex);
+        // 响应头已锁定为 text/event-stream 时，绝不返回 ErrorResponse 触发二次 HttpMessageNotWritableException
+        if (isSseResponseContentType(response)) {
+            return null;
+        }
         Throwable root = rootCause(ex);
         String reason = describeRootCause(root);
 
@@ -110,6 +155,56 @@ public class GlobalExceptionHandler {
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(ErrorResponse.of("INTERNAL_ERROR", reason,
                         root.getClass().getName() + ": " + root.getMessage()));
+    }
+
+    private static boolean shouldSilenceStreamDisconnect(
+            Throwable ex, HttpServletRequest request, HttpServletResponse response) {
+        if (containsClientDisconnect(ex)) {
+            return true;
+        }
+        if (response != null && response.isCommitted()) {
+            return true;
+        }
+        return containsIoException(ex) && isSseContext(request, response);
+    }
+
+    private static boolean containsClientDisconnect(Throwable ex) {
+        Throwable cur = ex;
+        int guard = 0;
+        while (cur != null && guard++ < 16) {
+            if (cur instanceof ClientAbortException
+                    || cur instanceof AsyncRequestNotUsableException
+                    || cur instanceof AsyncRequestTimeoutException) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private static boolean containsIoException(Throwable ex) {
+        Throwable cur = ex;
+        int guard = 0;
+        while (cur != null && guard++ < 16) {
+            if (cur instanceof IOException) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private static boolean isSseResponseContentType(HttpServletResponse response) {
+        if (response == null) return false;
+        String ct = response.getContentType();
+        return ct != null && ct.toLowerCase(java.util.Locale.ROOT).startsWith(MediaType.TEXT_EVENT_STREAM_VALUE);
+    }
+
+    private static boolean isSseContext(HttpServletRequest request, HttpServletResponse response) {
+        if (isSseResponseContentType(response)) return true;
+        if (request == null) return false;
+        String accept = request.getHeader("Accept");
+        return accept != null && accept.toLowerCase(java.util.Locale.ROOT).contains(MediaType.TEXT_EVENT_STREAM_VALUE);
     }
 
     /** 归类后的上游/存储故障 */

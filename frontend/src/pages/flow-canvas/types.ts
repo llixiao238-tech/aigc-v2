@@ -41,8 +41,42 @@ export interface FlowAgentMeta {
   hint?: string
 }
 
-/** 纯粹画布视觉分组原语（仅承载空间归类：命名、拖拽、聚焦、折叠、解散） */
+/** 展板容器受控暗房微色阶（严格压低饱和度，用明度与微色温拉出注意分配重心） */
+export type GroupSurfaceTone = 'elevated' | 'warm' | 'cool' | 'done' | 'outline'
+
+/** 展板顶部标头样式：极简角标 / 居中细分割线（─── Examples ───）/ 瑞士纯白粗横线+大标 */
+export type GroupHeaderStyle = 'minimal' | 'inline_divider' | 'bold_rule'
+
+/** 独立平面标注原语的受控暗房色彩与字号档位 */
+export type AnnotationTone = 'primary' | 'subtle' | 'warm' | 'cool' | 'done'
+export type AnnotationTextSize = 'display' | 'title' | 'body' | 'caption'
+
+/** 画布独立平面元素（无框独立文本 / 分割与引导线，和 DAG 节点解耦，不干扰连线逻辑） */
+export interface FlowCanvasAnnotation {
+  id: string
+  kind: 'text' | 'divider'
+  x: number
+  y: number
+  w: number
+  h?: number
+  text?: string
+  size?: AnnotationTextSize
+  bold?: boolean
+  orientation?: 'horizontal' | 'vertical'
+  weight?: 1 | 2 | 3
+  tone?: AnnotationTone
+  /** divider 可选居中短标题（如 ─── Examples ───） */
+  label?: string
+  /** 可选：归属某展板容器的内部分区标题/分割线（随展板联动平移、折叠与清理） */
+  groupId?: string
+}
+
+/** 画布视觉展板容器原语（空间归类 + 暗房明度层级 + 章节标头排版） */
 export interface FlowCanvasGroup extends WorkflowFreeGroup {
+  /** 可选展板顶部 1~2 行克制副标题/创意简介（随 groups 自动持久化） */
+  subtitle?: string
+  surface?: GroupSurfaceTone
+  headerStyle?: GroupHeaderStyle
   agentMeta?: FlowAgentMeta
 }
 
@@ -56,10 +90,14 @@ export interface FlowCanvasGroup extends WorkflowFreeGroup {
 export interface FlowCanvasNode extends WorkflowNode {
   /** 可选草稿标记（主画布草稿删前免确认） */
   draft?: boolean
-  /** 一等公民 TEXT 文本节点的完整可编辑正文（剧本 / 大纲 / Brief / 创意卡） */
+  /** 一等公民 TEXT 文本节点的完整可编辑正文（剧本 / 大纲 / Brief / Markdown 表格 / 创意卡） */
   content?: string
+  /** 可选节点底边外置极简无框注脚（如 Style reference / Base image / Output image） */
+  caption?: string
   /** 正式素材库弱定位指针（Copy-on-Archive 后记录，有则可一键定位，无双向同步耦合） */
   vaultNodeId?: number | null
+  /** 跨项目常驻资产弱定位指针（纯 fileRef 复用，不复制到项目 Vault） */
+  libraryAssetId?: number | null
   /** 画廊作品隐藏指针（默认不展开配方，仅用户主动追问再按需拉取） */
   galleryItemId?: string | null
   /** Agent 侧轻量元数据 */
@@ -68,22 +106,29 @@ export interface FlowCanvasNode extends WorkflowNode {
   outputUpdatedAt?: number
   /** 上次提交生成时的上游输入快照签名（供纯前端实时推导下游 Stale 过时提醒） */
   lastRunInputSignature?: string
-  /** 视频时间轴语音打点入点（秒） */
+  /** 视频/音频时间轴语音打点入点（秒） */
   markInSec?: number | null
-  /** 视频时间轴语音打点出点（秒） */
+  /** 视频/音频时间轴语音打点出点（秒） */
   markOutSec?: number | null
+  /** 真实媒体物理时长（秒，音视频载入元数据后自动写入，供 Agent 对齐篇幅） */
+  mediaDurationSec?: number | null
   /** 上一次生成消耗算力 */
   lastCost?: number
 }
 
-/** 批量分镜/变体草案项（直接落成单画布草稿分组，零冗余弹窗） */
+/** 批量分镜/变体草案项（直接落成单画布节点，零冗余弹窗） */
 export interface FocusStageScaffoldItem {
   label: string
   toolId?: string
+  subTool?: string
+  model?: string
   prompt?: string
   content?: string
+  caption?: string
   ratio?: string
+  durationSec?: number
   sources?: string[]
+  inputs?: Array<{ source: string; slot?: string }>
 }
 
 /** 旧版历史存档兼容反序列化结构（载入时自动平滑迁移为普通分组） */
@@ -101,9 +146,9 @@ export interface FlowGraphPayload {
   nodes: FlowCanvasNode[]
   edges: WorkflowEdge[]
   groups: FlowCanvasGroup[]
+  annotations?: FlowCanvasAnnotation[]
   branches?: LegacyCompareBranch[]
   cam: WorkflowCamera
-  globalSpecInject: boolean
   collapsedGroups?: Record<string, boolean>
 }
 
@@ -140,6 +185,33 @@ export interface CanvasPopupPos {
   edgeId?: string | null
   fromNodeId?: string | null
 }
+
+export interface CameraRequestCommon {
+  instant?: boolean
+  /** 若当前已在目标视野内，是否二次双击智能回退到上一视野或 100% */
+  toggleReturn?: boolean
+  /** 二次双击锚点（屏幕坐标） */
+  anchorClient?: { x: number; y: number }
+  /** 若当前已聚焦在目标视野内，优先执行深化回调（例如升级进入全屏 Hero 预览） */
+  onAlreadyFocused?: () => void
+  /** 克制跟焦：若目标包围盒已在当前安全视口内，则不动镜头仅闪光学脉冲 */
+  restrained?: boolean
+  /** 大跨度跳转启用舒缓呼吸航拍弧 */
+  gentle?: boolean
+}
+
+/** 镜头运镜请求联合类型（支持节点聚焦、分组聚焦、全局展板舞台包围盒 focus_world_box、缩放与全览） */
+export type CameraRequest =
+  | ({
+      kind: 'fit_all' | 'focus' | 'focus_group' | 'zoom_in' | 'zoom_out' | 'reset_zoom' | 'set'
+      nodeIds?: string[]
+      groupId?: string
+      cam?: WorkflowCamera
+    } & CameraRequestCommon)
+  | ({
+      kind: 'focus_world_box'
+      box: { minX: number; minY: number; maxX: number; maxY: number }
+    } & CameraRequestCommon)
 
 export interface FlowConfirmDialog {
   title: string

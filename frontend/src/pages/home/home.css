@@ -137,7 +137,6 @@
 .fh-wordmark {
   display: inline-block;
   transform-origin: left center;
-  will-change: transform, opacity, filter;
   font-family: var(--fh-font-brand);
   font-size: clamp(36px, 3.8vw, 50px);
   font-weight: 500;
@@ -170,7 +169,6 @@
    ============================================================================ */
 
 .fh-breath-item {
-  will-change: transform, opacity;
   transform-origin: center center;
 }
 
@@ -220,7 +218,6 @@
   display: block;
   transform: scale(1.001);
   transition: transform 420ms var(--fh-ease-silk);
-  will-change: transform;
 }
 
 .fh-hero-stage-swap {
@@ -480,7 +477,6 @@
   display: block;
   transform: scale(1.001);
   transition: transform 360ms var(--fh-ease-silk), filter 220ms ease;
-  will-change: transform;
 }
 
 .fh-hero-ref-tile:hover {
@@ -582,6 +578,9 @@
   z-index: 2;
   pointer-events: none;
   clip-path: inset(0 calc(100% - var(--split, 0%)) 0 0);
+}
+
+.fh-wf-card.is-splitting .fh-wf-before-clip {
   will-change: clip-path;
 }
 
@@ -596,11 +595,11 @@
   pointer-events: none;
   opacity: 0;
   transition: opacity 220ms var(--fh-ease-expo);
-  will-change: left, opacity;
 }
 
 .fh-wf-card.is-splitting .fh-split-divider {
   opacity: 1;
+  will-change: left, opacity;
 }
 
 .fh-scan-aura {
@@ -670,7 +669,9 @@
   top: 0;
   left: -1.5px;
   width: 3px;
-  height: 58px;
+  height: 18%;
+  min-height: 44px;
+  max-height: 68px;
   border-radius: 999px;
   background: linear-gradient(
     180deg,
@@ -679,12 +680,17 @@
     rgba(255, 255, 255, 0) 100%
   );
   box-shadow: 0 0 12px rgba(220, 244, 255, 0.78);
+  opacity: 0;
+}
+
+.fh-wf-card.is-splitting .fh-scan-pulse {
   animation: fhScanSweep 2.4s ease-in-out infinite;
+  will-change: transform, opacity;
 }
 
 @keyframes fhScanSweep {
   0% {
-    top: -18%;
+    transform: translate3d(0, -110%, 0);
     opacity: 0;
   }
   18% {
@@ -694,7 +700,7 @@
     opacity: 1;
   }
   100% {
-    top: 102%;
+    transform: translate3d(0, 560%, 0);
     opacity: 0;
   }
 }
@@ -711,6 +717,9 @@
   box-shadow:
     0 0 10px rgba(255, 255, 255, 0.95),
     0 0 22px rgba(215, 240, 255, 0.56);
+}
+
+.fh-wf-card.is-splitting .fh-scan-node {
   will-change: top;
 }
 
@@ -757,6 +766,9 @@
   inset: 0;
   opacity: 0;
   transition: opacity 150ms var(--fh-ease-snap);
+}
+
+.fh-wf-card.is-scrubbing .fh-scrub-frame {
   will-change: opacity;
 }
 
@@ -868,7 +880,8 @@
   flex-direction: column;
   justify-content: flex-end;
   padding: 0;
-  overflow: hidden;
+  overflow: visible;
+  isolation: isolate;
   background: #040404;
   border: none;
 }
@@ -881,20 +894,41 @@
 
 .fh-dock-inner {
   width: 100%;
+  max-height: 100%;
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  border-radius: inherit;
 }
 
-/* 默认单行呼吸长条态（纯黑无框、更厚实、微光柔和扩散；32px 精确匹配半高消除椭圆畸变） */
+/* 默认单行呼吸长条态（纯黑无框、静态基底阴影 + 伪元素 GPU opacity 呼吸光晕，0 主线程 box-shadow 重绘） */
 .fh-dock.is-bar {
   width: min(760px, 100%);
   border-radius: 32px;
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.85), 0 0 22px rgba(255, 255, 255, 0.085),
+    0 0 48px rgba(255, 255, 255, 0.04);
+}
+
+.fh-dock.is-bar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: -1;
+  pointer-events: none;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.9), 0 0 32px rgba(255, 255, 255, 0.145),
+    0 0 68px rgba(255, 255, 255, 0.065);
+  opacity: 0;
   animation: fhDockBreath 5.4s ease-in-out infinite;
 }
 
-.fh-dock.is-bar:hover {
+.fh-dock.is-bar:hover::before {
   animation-play-state: paused;
+  opacity: 0;
+}
+
+.fh-dock.is-bar:hover {
   box-shadow: 0 24px 62px rgba(0, 0, 0, 0.9), 0 0 36px rgba(255, 255, 255, 0.17),
     0 0 74px rgba(255, 255, 255, 0.075);
 }
@@ -925,12 +959,10 @@
 @keyframes fhDockBreath {
   0%,
   100% {
-    box-shadow: 0 20px 54px rgba(0, 0, 0, 0.85), 0 0 22px rgba(255, 255, 255, 0.085),
-      0 0 48px rgba(255, 255, 255, 0.04);
+    opacity: 0;
   }
   50% {
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.9), 0 0 32px rgba(255, 255, 255, 0.145),
-      0 0 68px rgba(255, 255, 255, 0.065);
+    opacity: 1;
   }
 }
 
@@ -2314,6 +2346,20 @@
   font-weight: 650;
 }
 
+.fh-arm-dim-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: rgba(255, 255, 255, 0.2);
+  flex-shrink: 0;
+}
+
+.fh-arm-dim-chip.is-tier.is-active {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(255, 255, 255, 0.94);
+  color: #08080a;
+}
+
 .fh-arm-dim-clear {
   height: 28px;
   padding: 0 10px;
@@ -2351,6 +2397,27 @@
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
+.fh-arm-dim-pill.is-tier-basic {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.48);
+  color: #ffffff;
+  font-weight: 650;
+}
+
+.fh-arm-dim-pill.is-tier-mixed {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(255, 255, 255, 0.92);
+  color: #08080a;
+  font-weight: 650;
+}
+
+.fh-arm-dim-pill.is-tier-basic:hover,
+.fh-arm-dim-pill.is-tier-mixed:hover {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #08080a;
+}
+
 .fh-arm-dim-pill:hover {
   background: #ffffff;
   border-color: #ffffff;
@@ -2362,6 +2429,49 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px 16px;
+}
+
+.fh-arm-l2-window {
+  position: relative;
+  width: 100%;
+  flex-shrink: 0;
+}
+
+.fh-arm-l2-slice {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+
+.fh-arm-media-host {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.fh-arm-media-host.fh-arm-ed-hero-bg {
+  position: absolute;
+  inset: 0;
+}
+
+.fh-arm-media-el {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fh-arm-media-host .fh-arm-vid-overlay {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 220ms ease-out, transform 420ms var(--fh-ease-silk);
+}
+
+.fh-arm-media-host .fh-arm-vid-overlay.is-ready {
+  opacity: 1;
 }
 
 .fh-arm-l2-grid.is-flat {
@@ -2825,6 +2935,50 @@
 .fh-arm-ed-assets-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fh-arm-ed-grid.is-related-row {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.fh-arm-rel-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fh-arm-rel-page {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.56);
+  min-width: 34px;
+  text-align: center;
+}
+
+.fh-arm-rel-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.88);
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.fh-arm-rel-btn:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #08080a;
+}
+
+.fh-arm-rel-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
 }
 
 .fh-arm-ed-assets-title {
@@ -2873,6 +3027,60 @@
 .fh-arm-asset-media:hover img,
 .fh-arm-asset-media:hover video {
   transform: scale(1.045);
+}
+
+.fh-arm-asset-media.is-static {
+  cursor: default;
+}
+
+.fh-arm-asset-media.is-static:hover {
+  transform: none;
+  box-shadow: none;
+}
+
+.fh-arm-asset-media.is-static:hover img,
+.fh-arm-asset-media.is-static:hover video {
+  transform: none;
+}
+
+.fh-arm-related-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: center;
+  cursor: pointer;
+}
+
+.fh-arm-related-card .fh-arm-asset-media {
+  cursor: pointer;
+}
+
+.fh-arm-related-card:hover .fh-arm-asset-media {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.7);
+}
+
+.fh-arm-related-card:hover .fh-arm-asset-media img,
+.fh-arm-related-card:hover .fh-arm-asset-media video {
+  transform: scale(1.045);
+}
+
+.fh-arm-related-label {
+  font-size: 12px;
+  font-weight: 550;
+  color: rgba(255, 255, 255, 0.82);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 2px;
+  transition: color 150ms ease;
+}
+
+.fh-arm-related-card:hover .fh-arm-related-label {
+  color: #ffffff;
 }
 
 .fh-arm-asset-media.is-cited {
@@ -3282,6 +3490,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .fh-dock.is-bar,
+  .fh-dock.is-bar::before,
   .fh-dock.is-pulsing,
   .fh-expanded-inner,
   .fh-dock.is-anim-ready .fh-bar-row,

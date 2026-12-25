@@ -148,8 +148,14 @@ export function normalizeSlotKey(rawSlot: string | undefined | null, targetNode?
   const params = getToolInputParams(targetNode)
   if (params.some((p) => p.key === mapped)) return mapped
 
+  // 严禁将 refStyle（风格/调色参考）静默降级为 refImage，防止把风格参考图误接进生图主体参考污染人物/构图；
+  // 保持精确语义 'refStyle' 交由执行器与连线守卫明确拒绝不兼容槽位（仅 image.process/color_grade 接收）。
+  if (mapped === 'refStyle') {
+    return 'refStyle'
+  }
+
   // 模态容错：例如把 startFrame 误传给只有 refImage 的生图节点
-  if ((mapped === 'startFrame' || mapped === 'endFrame' || mapped === 'baseImage' || mapped === 'refStyle') &&
+  if ((mapped === 'startFrame' || mapped === 'endFrame' || mapped === 'baseImage') &&
       params.some((p) => p.key === 'refImage')) {
     return 'refImage'
   }

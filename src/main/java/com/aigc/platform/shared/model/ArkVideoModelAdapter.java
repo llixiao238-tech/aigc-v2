@@ -218,7 +218,8 @@ public class ArkVideoModelAdapter implements ModelAdapter {
             requestBody.put("model", useModel);
             requestBody.put("content", contentList);
             requestBody.put("watermark", false);
-            requestBody.put("generate_audio", true);
+            boolean audioOn = !Boolean.FALSE.equals(getParam(request, "audioOn"));
+            requestBody.put("generate_audio", audioOn);
 
             // 从 params 读取宽高比
             String ratio = getStringParam(request, "aspectRatio",
@@ -237,10 +238,15 @@ public class ArkVideoModelAdapter implements ModelAdapter {
                 requestBody.put("seed", seed);
             }
 
-            // 分辨率
+            // 分辨率（方舟 Seedance 规范仅认 480p/720p/1080p，将平台默认 768P 归一为 720p）
             String resolution = getStringParam(request, "resolution", "720p");
-            // 标准化分辨率格式（前端传 720P/1080P，API 要求 720p/1080p）
-            String apiResolution = resolution.toLowerCase().replace("p", "p");
+            String normRes = resolution.trim().toLowerCase(java.util.Locale.ROOT);
+            String apiResolution = switch (normRes) {
+                case "480", "480p" -> "480p";
+                case "1080", "1080p" -> "1080p";
+                case "720", "720p", "768", "768p", "" -> "720p";
+                default -> normRes;
+            };
             requestBody.put("resolution", apiResolution);
 
             // 首尾帧模式额外返回尾帧图片

@@ -114,7 +114,7 @@ export function FlowModelSpecCard({ model }: { model: ModelCatalogItem }) {
       <div className="fc-mspec-samples">
         {model.samples.map((src, i) => (
           <div key={i} className="fc-mspec-sample">
-            <img src={src} alt="" loading="lazy" draggable={false} />
+            <img src={resolveMediaUrl(src, { w: 320 })} alt="" loading="lazy" decoding="async" draggable={false} />
           </div>
         ))}
       </div>
@@ -623,7 +623,7 @@ export function FlowSlotVaultPicker({
       return <video src={resolveMediaUrl(url)} muted playsInline preload="metadata" />
     }
     if (url && kind === 'IMAGE') {
-      return <img src={resolveMediaUrl(url)} alt="" loading="lazy" />
+      return <img src={resolveMediaUrl(url, { w: 256 })} alt="" loading="lazy" decoding="async" />
     }
     if (kind === 'AUDIO') return <SculptAudioIcon size={13} />
     if (kind === 'DOCUMENT') return <SculptTextIcon size={13} />
@@ -791,7 +791,7 @@ export function FlowPromptRefPopover({
                   {item.thumbUrl && item.kind === 'VIDEO' ? (
                     <video src={resolveMediaUrl(item.thumbUrl)} muted playsInline preload="metadata" />
                   ) : item.thumbUrl && item.kind === 'IMAGE' ? (
-                    <img src={resolveMediaUrl(item.thumbUrl)} alt="" loading="lazy" />
+                    <img src={resolveMediaUrl(item.thumbUrl, { w: 256 })} alt="" loading="lazy" decoding="async" />
                   ) : item.kind === 'AUDIO' ? (
                     <SculptAudioIcon size={13} />
                   ) : item.kind === 'DOCUMENT' ? (

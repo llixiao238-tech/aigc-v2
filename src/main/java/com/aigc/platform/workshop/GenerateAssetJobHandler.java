@@ -87,10 +87,13 @@ public class GenerateAssetJobHandler implements JobHandler {
 
             // 结果存入 Asset 实体
             String name = prompt.length() > 30 ? prompt.substring(0, 30) : (prompt.isEmpty() ? "AI生成素材" : prompt);
+            String ipKind = scope == Asset.Scope.LIBRARY ? fallbackIpKind(category) : null;
             Asset asset = Asset.builder()
                     .scope(scope)
                     .projectId(projectId)
+                    .ownerId(job.getUserId())
                     .category(category)
+                    .ipKind(ipKind)
                     .name(name)
                     .fileRef(fileRef)
                     .tags(tags)
@@ -104,6 +107,17 @@ public class GenerateAssetJobHandler implements JobHandler {
         } catch (Exception e) {
             throw new RuntimeException("Failed to generate asset: " + e.getMessage(), e);
         }
+    }
+
+    private static String fallbackIpKind(Asset.Category category) {
+        if (category == null) return "STYLE";
+        return switch (category) {
+            case ROLE -> "CHARACTER";
+            case SCENE -> "SCENE";
+            case PROP -> "PROP";
+            case AUDIO -> "VOICE";
+            default -> "STYLE";
+        };
     }
 
     @Override

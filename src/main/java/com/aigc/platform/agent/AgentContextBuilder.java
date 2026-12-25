@@ -270,30 +270,35 @@ public class AgentContextBuilder {
             });
         }
 
-        // 5. 用户通过 / 显式挂载的技能（直接预载 L2 SKILL.md）
+        // 5. 用户通过 / 显式挂载的技能（严格租户隔离：仅平台内置或当前会话归属用户私有）
         List<String> pinnedIds = parseStringList(session.getPinnedSkillsJson());
+        Long sessionUid = session.getUserId();
         if (!pinnedIds.isEmpty()) {
             sb.append("\n## 五、用户已挂载的专属技能（请严格按以下规范编排执行）\n");
             for (String extId : pinnedIds) {
-                skillLibraryRepository.findByExternalId(extId).ifPresent(skill -> {
-                    sb.append("\n### 技能：《").append(skill.getName()).append("》 (skill_id=").append(skill.getExternalId()).append(")\n");
-                    String md = skill.getContentMd() != null ? skill.getContentMd() : "";
-                    if (md.length() > MAX_SKILL_MD_CHARS) {
-                        md = md.substring(0, MAX_SKILL_MD_CHARS) + "\n...(技能正文过长已截断)";
-                    }
-                    sb.append(md).append("\n");
-                    List<SkillReferenceItem> refs = skillReferenceRepository.findBySkillExternalIdOrderBySortOrderAsc(skill.getExternalId());
-                    if (!refs.isEmpty()) {
-                        String refList = refs.stream()
-                                .filter(r -> Boolean.TRUE.equals(r.getLoaded()) || (r.getContentMd() != null && !r.getContentMd().isBlank()))
-                                .map(SkillReferenceItem::getName)
-                                .collect(Collectors.joining("、"));
-                        if (!refList.isBlank()) {
-                            sb.append("可按需调用 `load_skill_reference(skill_id=\"").append(skill.getExternalId())
-                                    .append("\", ref_name=...)` 读取 L3 参考文档：").append(refList).append("\n");
-                        }
-                    }
-                });
+                skillLibraryRepository.findByExternalId(extId)
+                        .filter(skill -> skill.getOwnerId() == null || Objects.equals(skill.getOwnerId(), sessionUid))
+                        .ifPresent(skill -> {
+                            sb.append("\n### 技能：《").append(skill.getName()).append("》 (skill_id=").append(skill.getExternalId()).append(")\n");
+                            String md = skill.getContentMd() != null && !skill.getContentMd().isBlank()
+                                    ? skill.getContentMd()
+                                    : (skill.getPromptFragment() != null ? skill.getPromptFragment() : "");
+                            if (md.length() > MAX_SKILL_MD_CHARS) {
+                                md = md.substring(0, MAX_SKILL_MD_CHARS) + "\n...(技能正文过长已截断)";
+                            }
+                            sb.append(md).append("\n");
+                            List<SkillReferenceItem> refs = skillReferenceRepository.findBySkillExternalIdOrderBySortOrderAsc(skill.getExternalId());
+                            if (!refs.isEmpty()) {
+                                String refList = refs.stream()
+                                        .filter(r -> Boolean.TRUE.equals(r.getLoaded()) || (r.getContentMd() != null && !r.getContentMd().isBlank()))
+                                        .map(SkillReferenceItem::getName)
+                                        .collect(Collectors.joining("、"));
+                                if (!refList.isBlank()) {
+                                    sb.append("可按需调用 `load_skill_reference(skill_id=\"").append(skill.getExternalId())
+                                            .append("\", ref_name=...)` 读取 L3 参考文档：").append(refList).append("\n");
+                                }
+                            }
+                        });
             }
         }
 

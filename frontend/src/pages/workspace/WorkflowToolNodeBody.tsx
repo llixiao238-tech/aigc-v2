@@ -2173,6 +2173,7 @@ export default function WorkflowToolNodeBody({
                 src={node.outputUrl}
                 controls
                 playsInline
+                preload="metadata"
                 style={processPreviewStyle}
                 onClick={(e) => e.stopPropagation()}
                 onLoadedMetadata={(e) => {
@@ -2186,6 +2187,8 @@ export default function WorkflowToolNodeBody({
               <img
                 src={node.outputUrl}
                 alt={node.title}
+                loading="lazy"
+                decoding="async"
                 style={processPreviewStyle}
                 onLoad={(e) => {
                   const im = e.currentTarget
@@ -2204,6 +2207,7 @@ export default function WorkflowToolNodeBody({
                 src={processSourcePreview.outputUrl}
                 controls
                 playsInline
+                preload="metadata"
                 style={processPreviewStyle}
                 onClick={(e) => e.stopPropagation()}
                 onLoadedMetadata={(e) => {
@@ -2217,6 +2221,8 @@ export default function WorkflowToolNodeBody({
               <img
                 src={processSourcePreview.outputUrl}
                 alt={processSourcePreview.title}
+                loading="lazy"
+                decoding="async"
                 style={processPreviewStyle}
                 onLoad={(e) => {
                   const im = e.currentTarget

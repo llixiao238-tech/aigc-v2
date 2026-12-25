@@ -209,7 +209,9 @@ function AnimatedRoutes({ isAuthed }: { isAuthed: boolean }) {
     pathname === '/home' ||
     pathname === '/workshop' ||
     pathname === '/workshop/' ||
-    /^\/workshop\/[^/]+$/.test(pathname)
+    /^\/workshop\/[^/]+$/.test(pathname) ||
+    pathname.startsWith('/library') ||
+    pathname.startsWith('/skills')
 
   const hasRailGutter = !shouldHideNav(pathname, isAuthed) && !isAuthGatedView
   const isCinemaStage = isCinemaRoute(pathname, isAuthed)

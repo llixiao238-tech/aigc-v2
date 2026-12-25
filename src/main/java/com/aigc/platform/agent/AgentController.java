@@ -1,15 +1,11 @@
 package com.aigc.platform.agent;
 
 import com.aigc.platform.account.PlatformModelCatalog;
-import com.aigc.platform.skills.SkillLibraryItem;
-import com.aigc.platform.skills.SkillLibraryRepository;
+import com.aigc.platform.skills.SkillLibraryService;
 import com.aigc.platform.workshop.ProjectAccessGuard;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -21,7 +17,6 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 /**
  * 工作台导演 Agent REST & SSE 控制器
@@ -35,7 +30,7 @@ public class AgentController {
     private final AgentSessionRepository sessionRepository;
     private final AgentSseHub sseHub;
     private final ProjectAccessGuard accessGuard;
-    private final SkillLibraryRepository skillLibraryRepository;
+    private final SkillLibraryService skillLibraryService;
     private final PlatformModelCatalog modelCatalog;
     private final VisualReferenceSearchService visualReferenceSearchService;
 
@@ -258,42 +253,22 @@ public class AgentController {
     }
 
     /**
-     * 前端 / 快捷搜索平台技能库（轻量 L1 目录）
-     * 支持关键词、分类筛选与分页，默认一次 60 条，上限 500 条以便前端滚动加载全量技能
+     * 前端 / 快捷搜索平台技能库（租户隔离：本人私有 + 平台内置，优先展示默认启用与个人技能）
+     * 支持关键词、类型、分类筛选与分页，默认一次 60 条，上限 500 条
      */
     @GetMapping("/skills/quick-search")
     public Map<String, Object> quickSearchSkills(@PathVariable Long projectId,
                                                   @RequestParam(defaultValue = "") String q,
+                                                  @RequestParam(defaultValue = "") String types,
                                                   @RequestParam(defaultValue = "") String category,
                                                   @RequestParam(defaultValue = "0") int page,
                                                   @RequestParam(defaultValue = "60") int size) {
         accessGuard.checkProject(projectId);
-        int safeSize = Math.min(Math.max(size, 1), 500);
-        Page<SkillLibraryItem> result = skillLibraryRepository
-                .search(q.trim(), category.trim(), PageRequest.of(Math.max(page, 0), safeSize, Sort.by(Sort.Direction.ASC, "name")));
-        List<Map<String, Object>> items = result.getContent().stream().map(s -> {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("externalId", s.getExternalId());
-            m.put("name", s.getName());
-            m.put("categoryId", s.getCategoryId());
-            m.put("categoryName", s.getCategoryName());
-            m.put("description", s.getDescription());
-            m.put("inputHint", s.getInputHint());
-            m.put("coverUrl", s.getCoverUrl());
-            m.put("refCount", s.getRefCount() != null ? s.getRefCount() : 0);
-            return m;
-        }).toList();
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("items", items);
-        out.put("total", result.getTotalElements());
-        out.put("page", result.getNumber());
-        out.put("size", result.getSize());
-        out.put("hasMore", result.hasNext());
-        return out;
+        return skillLibraryService.quickSearch(q, types, category, page, size);
     }
 
     /**
-     * 按 externalId 批量解析技能名称与封面（用于还原已挂载技能标签）
+     * 按 externalId 批量解析技能名称与封面（严格租户隔离：仅本人与平台内置）
      */
     @GetMapping("/skills/resolve")
     public List<Map<String, Object>> resolveSkills(@PathVariable Long projectId,
@@ -305,75 +280,32 @@ public class AgentController {
                 .distinct()
                 .toList();
         if (idList.isEmpty()) return List.of();
-        return skillLibraryRepository.findByExternalIdIn(idList).stream().map(s -> {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("externalId", s.getExternalId());
-            m.put("name", s.getName());
-            m.put("categoryId", s.getCategoryId());
-            m.put("categoryName", s.getCategoryName());
-            m.put("coverUrl", s.getCoverUrl());
-            return m;
-        }).toList();
+        return skillLibraryService.resolveVisibleByExternalIds(idList);
     }
 
     /**
-     * 创建或上传本地自定义技能（归入「我的技能」分类）
+     * 创建或上传本地自定义技能（归入当前登录用户「我的技能」，强制标记 ownerId）
      */
     @PostMapping("/skills/custom")
     public Map<String, Object> createCustomSkill(@PathVariable Long projectId,
                                                  @RequestBody CreateCustomSkillRequest body) {
         accessGuard.checkProject(projectId);
-        String name = body.getName() != null ? body.getName().trim() : "";
-        if (name.isEmpty()) {
-            name = "未命名技能";
-        }
-        String contentMd = body.getContentMd() != null ? body.getContentMd() : "";
-        String desc = body.getDescription() != null && !body.getDescription().isBlank()
-                ? body.getDescription().trim()
-                : contentMd.replaceAll("[#*>\\r\\n]+", " ").trim();
-        if (desc.length() > 180) desc = desc.substring(0, 180) + "…";
-
-        String externalId = "custom_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        SkillLibraryItem saved = skillLibraryRepository.save(SkillLibraryItem.builder()
-                .externalId(externalId)
-                .skillKey(externalId)
-                .name(name)
-                .description(desc)
-                .categoryId("cat_custom")
-                .categoryName("我的技能")
-                .authorName("我的技能")
-                .contentMd(contentMd)
-                .refCount(0)
-                .tokenEstimate(Math.max(100, contentMd.length() / 2))
-                .build());
-
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("externalId", saved.getExternalId());
-        m.put("name", saved.getName());
-        m.put("categoryId", saved.getCategoryId());
-        m.put("categoryName", saved.getCategoryName());
-        m.put("description", saved.getDescription());
-        m.put("coverUrl", saved.getCoverUrl());
-        m.put("refCount", 0);
-        return m;
+        SkillLibraryService.UpsertSkillRequest req = new SkillLibraryService.UpsertSkillRequest();
+        String name = body != null && body.getName() != null ? body.getName().trim() : "";
+        req.setName(name.isEmpty() ? "未命名技能" : name);
+        req.setDescription(body != null ? body.getDescription() : null);
+        req.setContentMd(body != null ? body.getContentMd() : "");
+        req.setSkillType("WORKFLOW");
+        return skillLibraryService.create(req);
     }
 
     /**
-     * 技能分类汇总（供输入框技能面板的分类筛选条使用）
+     * 技能分类汇总（仅统计平台内置精选分类，不泄漏用户私有技能）
      */
     @GetMapping("/skills/categories")
     public List<Map<String, Object>> skillCategories(@PathVariable Long projectId) {
         accessGuard.checkProject(projectId);
-        return skillLibraryRepository.countByCategory().stream()
-                .map(row -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("id", row[0]);
-                    m.put("name", row[1] == null ? "" : row[1]);
-                    m.put("count", row[2]);
-                    return m;
-                })
-                .sorted((a, b) -> Long.compare((Long) b.get("count"), (Long) a.get("count")))
-                .toList();
+        return skillLibraryService.categories();
     }
 
     /**

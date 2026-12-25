@@ -103,6 +103,7 @@ public class Generate3DModelJobHandler implements JobHandler {
             // 存入 Asset 实体
             Asset asset = Asset.builder()
                     .scope(Asset.Scope.LIBRARY)
+                    .ownerId(job.getUserId())
                     .category(Asset.Category.THREE_D_MODEL)
                     .name(name)
                     .fileRef(glbFileRef)

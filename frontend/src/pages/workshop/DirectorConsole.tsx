@@ -5,6 +5,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls, Grid, useGLTF, PerspectiveCamera, TransformControls } from '@react-three/drei'
 import * as THREE from 'three'
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js'
+import { resolveMediaUrl } from '../../lib/mediaUrl'
 import {
   ArrowLeft,
   Camera,
@@ -367,7 +368,8 @@ const BONE_MAP = {
 } as const
 
 // Preload the GLB model
-useGLTF.preload('/models/Xbot.glb')
+const XBOT_MODEL_URL = resolveMediaUrl('/models/Xbot.glb')
+useGLTF.preload(XBOT_MODEL_URL)
 
 // === Bone-driven Character (GLB rigged model) ===
 
@@ -383,7 +385,7 @@ function Character({ data, selected, onSelect, onReady, onContext, playingRef, t
   previewJoints?: PreviewJoints | null
 }) {
   const d = data
-  const gltf = useGLTF('/models/Xbot.glb')
+  const gltf = useGLTF(XBOT_MODEL_URL)
   const { scene } = gltf
 
   // Clone the scene so each character instance is independent
@@ -1916,6 +1918,24 @@ function DirectorConsoleInner() {
   const [gen3DImageFile, setGen3DImageFile] = useState<File | null>(null)
   const [gen3DImagePreview, setGen3DImagePreview] = useState<string | null>(null)
   const [gen3DName, setGen3DName] = useState('')
+  const gen3DPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (gen3DImagePreview && gen3DImagePreview.startsWith('blob:')) {
+        URL.revokeObjectURL(gen3DImagePreview)
+      }
+    }
+  }, [gen3DImagePreview])
+
+  useEffect(() => {
+    return () => {
+      if (gen3DPollRef.current) {
+        clearInterval(gen3DPollRef.current)
+        gen3DPollRef.current = null
+      }
+    }
+  }, [])
 
   const glRef = useRef<THREE.WebGLRenderer | null>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)   // 机位相机：运镜轨道驱动
@@ -1975,7 +1995,7 @@ function DirectorConsoleInner() {
   const elementHitRef = useRef<string | null>(null)
 
   // Xbot 内嵌动作剪辑列表（idle/walk/run 等，无需额外素材）
-  const xbotGltf = useGLTF('/models/Xbot.glb')
+  const xbotGltf = useGLTF(XBOT_MODEL_URL)
   const availableClips = useMemo(
     () => ((xbotGltf.animations || []) as THREE.AnimationClip[]).map(c => c.name),
     [xbotGltf],
@@ -2297,11 +2317,16 @@ function DirectorConsoleInner() {
       // 3. 轮询任务状态
       setGen3DStatus('生成中（约1-5分钟）...')
       const jobId = job.id
+      if (gen3DPollRef.current) {
+        clearInterval(gen3DPollRef.current)
+        gen3DPollRef.current = null
+      }
       const pollInterval = setInterval(async () => {
         try {
           const jobStatus = await api<any>(`/api/workshop/jobs/${jobId}`)
           if (jobStatus.status === 'SUCCEEDED') {
             clearInterval(pollInterval)
+            if (gen3DPollRef.current === pollInterval) gen3DPollRef.current = null
             setGen3DStatus('生成完成！')
             await fetchModelLibrary()
             setTimeout(() => {
@@ -2313,6 +2338,7 @@ function DirectorConsoleInner() {
             }, 1500)
           } else if (jobStatus.status === 'FAILED') {
             clearInterval(pollInterval)
+            if (gen3DPollRef.current === pollInterval) gen3DPollRef.current = null
             setGen3DStatus(jobStatus.failureLabel || '生成失败')
             setTimeout(() => {
               setGenerating3D(false)
@@ -2325,6 +2351,7 @@ function DirectorConsoleInner() {
           console.error('Poll error:', err)
         }
       }, 5000)
+      gen3DPollRef.current = pollInterval
     } catch (err) {
       setGen3DStatus('失败: ' + (err instanceof Error ? err.message : '未知错误'))
       setTimeout(() => {
@@ -4289,7 +4316,13 @@ function DirectorConsoleInner() {
                     background: 'var(--bg-card)', display: 'flex', alignItems: 'center', justifyContent: 'center',
                   }}>
                     {model.thumbnailRef ? (
-                      <img src={`/api/files/${model.thumbnailRef}`} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      <img
+                        src={resolveMediaUrl(`/api/files/${model.thumbnailRef}`, { w: 256 })}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      />
                     ) : (
                       <Package size={24} color="var(--text-muted)" />
                     )}

@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { motion } from 'motion/react'
+import { LocateFixed } from 'lucide-react'
 import { resolveMediaUrl } from '../../../lib/mediaUrl'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { SculptChevronIcon, SculptCloseIcon, SculptPlayIcon } from './FlowSculptIcons'
 import VideoInlineScrubber from './VideoInlineScrubber'
+
+const EMPTY_HERO_NODES: ReturnType<typeof useCanvasGraphStore.getState>['nodes'] = []
 
 /**
  * 统一影院审片台（单镜全屏 + 2~4 画面跨区纯净并排对比）：
@@ -19,8 +23,24 @@ export default function HeroPreviewStage() {
     openHeroPreview,
     closeHeroStage,
     setBrightVideoUnderDock,
-  } = useCanvasUiStore()
-  const { nodes } = useCanvasGraphStore()
+  } = useCanvasUiStore(
+    useShallow((s) => ({
+      heroPreviewNodeId: s.heroPreviewNodeId,
+      heroPreviewQueueIds: s.heroPreviewQueueIds,
+      heroCompareNodeIds: s.heroCompareNodeIds,
+      openHeroPreview: s.openHeroPreview,
+      closeHeroStage: s.closeHeroStage,
+      setBrightVideoUnderDock: s.setBrightVideoUnderDock,
+    })),
+  )
+  const heroOpen = Boolean(heroPreviewNodeId) || heroCompareNodeIds.length >= 2
+  const { nodes, setSelectedIds, requestCamera } = useCanvasGraphStore(
+    useShallow((s) => ({
+      nodes: heroOpen ? s.nodes : EMPTY_HERO_NODES,
+      setSelectedIds: s.setSelectedIds,
+      requestCamera: s.requestCamera,
+    })),
+  )
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const compareVideosRef = useRef<Map<string, HTMLVideoElement>>(new Map())
 
@@ -193,6 +213,20 @@ export default function HeroPreviewStage() {
       </div>
 
       <div className="fc-hero-top-acts">
+        <button
+          type="button"
+          className="fc-hero-round-btn"
+          title="定位回画布"
+          aria-label="定位回画布"
+          onClick={() => {
+            const targetId = node.id
+            closeHeroStage()
+            setSelectedIds([targetId])
+            requestCamera({ kind: 'focus', nodeIds: [targetId] })
+          }}
+        >
+          <LocateFixed size={15} strokeWidth={1.9} />
+        </button>
         <button
           type="button"
           className="fc-hero-round-btn"

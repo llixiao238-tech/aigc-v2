@@ -1,5 +1,13 @@
 import { create } from 'zustand'
 import { api, uploadFile } from '../../../api/client'
+import { resolveMediaUrl } from '../../../lib/mediaUrl'
+import {
+  archiveAssetFromRef,
+  fetchLibraryAssets,
+  type ArchiveFromRefRequest,
+  type LibraryAssetDto,
+} from '../../../api/personalization'
+import { usePersonalizationStore } from '../../../stores/personalizationStore'
 import { isAgentsSpecNode, parseNodeDTO } from '../../workspace/types'
 import type {
   SingleNodeRecipeSnapshot,
@@ -67,6 +75,8 @@ interface CanvasVaultState {
     parentId?: number | null
   }) => Promise<WorkspaceNode | null>
   saveVaultNodeToGlobalLibrary: (nodeId: number) => Promise<boolean>
+  archiveRefToPersonalLibrary: (payload: ArchiveFromRefRequest) => Promise<LibraryAssetDto | null>
+  listPersonalLibraryAssets: () => Promise<LibraryAssetDto[]>
 }
 
 export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
@@ -181,7 +191,7 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
     const cached = get().ephemeralUrlCache[localUrl]
     if (cached) return cached
     try {
-      const resp = await fetch(localUrl)
+      const resp = await fetch(resolveMediaUrl(localUrl))
       if (!resp.ok) return null
       const blob = await resp.blob()
       const cleanName = localUrl.split('/').pop()?.split('?')[0] || `insp-${Date.now()}.jpg`
@@ -471,11 +481,34 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
       await api(`/api/workshop/projects/${pid}/workspace/nodes/${nodeId}/save-to-library`, {
         method: 'POST',
       })
-      useCanvasUiStore.getState().showToast('已同步到跨项目个人资产库')
+      void usePersonalizationStore.getState().refreshAssets()
+      useCanvasUiStore.getState().showToast('已收入常驻资产')
       return true
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '同步到资产库失败')
+      useCanvasUiStore.getState().showToast(e?.message || '收入常驻资产失败')
       return false
+    }
+  },
+
+  archiveRefToPersonalLibrary: async (payload) => {
+    if (!payload?.fileRef) return null
+    try {
+      const saved = await archiveAssetFromRef(payload)
+      void usePersonalizationStore.getState().refreshAssets()
+      useCanvasUiStore.getState().showToast('已收入常驻资产')
+      return saved
+    } catch (e: any) {
+      useCanvasUiStore.getState().showToast(e?.message || '收入常驻资产失败')
+      return null
+    }
+  },
+
+  listPersonalLibraryAssets: async () => {
+    try {
+      const list = await fetchLibraryAssets()
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
     }
   },
 }))

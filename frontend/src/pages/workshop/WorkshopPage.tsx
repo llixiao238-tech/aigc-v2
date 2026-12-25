@@ -21,6 +21,7 @@ import {
 import { api } from '../../api/client'
 import { Spinner } from '../../components/motion'
 import { feedback } from '../../components/ui/feedback'
+import { normalizeMediaUrl } from '../../lib/mediaUrl'
 import { clampFixedMenuPos } from '../workspace/menuPosition'
 import './workshop.css'
 
@@ -76,8 +77,8 @@ const STATUS_LABEL: Record<ProjectStatus, string> = {
 function getCover(p: Project): string | undefined {
   const raw = p.coverImage || p.cover || p.thumbnail || p.thumb
   if (!raw) return undefined
-  if (/^(https?:|data:|blob:|mock:|\/)/i.test(raw)) return raw
-  return '/api/files/' + raw
+  const url = normalizeMediaUrl(raw, { w: 640 })
+  return url || undefined
 }
 
 function isVideoRef(ref?: string): boolean {
@@ -1126,19 +1127,44 @@ function ProjectCard({
 }) {
   const cover = getCover(project)
   const isVideo = isVideoRef(cover)
+  const cardRef = useRef<HTMLElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const [coverFailed, setCoverFailed] = useState(false)
   const [videoPlaying, setVideoPlaying] = useState(false)
+  const [videoActivated, setVideoActivated] = useState(false)
+
+  useEffect(() => {
+    if (!isVideo || !cover || videoActivated) return
+    const el = cardRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setVideoActivated(true)
+      return
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVideoActivated(true)
+          io.disconnect()
+        }
+      },
+      { rootMargin: '160px 0px' },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [isVideo, cover, videoActivated])
 
   const status: ProjectStatus = project.status || 'ACTIVE'
   const lastActivity = project.updatedAt || project.createdAt
 
   const handleMouseEnter = () => {
-    if (isVideo && videoRef.current) {
-      videoRef.current
-        .play()
-        .then(() => setVideoPlaying(true))
-        .catch(() => {})
+    if (isVideo) {
+      if (!videoActivated) setVideoActivated(true)
+      if (videoRef.current) {
+        videoRef.current
+          .play()
+          .then(() => setVideoPlaying(true))
+          .catch(() => {})
+      }
     }
   }
 
@@ -1151,6 +1177,7 @@ function ProjectCard({
 
   return (
     <article
+      ref={cardRef}
       className={`wp-card ${selected ? 'is-selected' : ''}`}
       onClick={onClick}
       onMouseEnter={handleMouseEnter}
@@ -1167,11 +1194,11 @@ function ProjectCard({
             isVideo ? (
               <video
                 ref={videoRef}
-                src={`${cover}#t=0.3`}
+                src={videoActivated ? `${cover}#t=0.3` : undefined}
                 muted
                 playsInline
                 loop
-                preload="metadata"
+                preload={videoActivated ? 'metadata' : 'none'}
                 className="wp-cover"
                 onError={() => setCoverFailed(true)}
               />
@@ -1180,6 +1207,7 @@ function ProjectCard({
                 src={cover}
                 alt={project.name}
                 loading="lazy"
+                decoding="async"
                 className="wp-cover"
                 onError={() => setCoverFailed(true)}
               />

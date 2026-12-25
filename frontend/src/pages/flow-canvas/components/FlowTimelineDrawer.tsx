@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Eye, EyeOff, Loader2, Volume2, VolumeX } from 'lucide-react'
+import { ArrowUpRight, Eye, EyeOff, Loader2, Undo2, Volume2, VolumeX } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { resolveMediaUrl } from '../../../lib/mediaUrl'
+import { getModelParamSpec } from '../../workspace/modelCatalog'
 import { getNodeModality, getPrimaryTake } from '../../workspace/types'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { useCanvasVaultStore } from '../stores/canvasVaultStore'
-import type { TimelineClip, TimelineContent, TimelineTrack } from '../types'
+import type { FlowCanvasNode, TimelineClip, TimelineContent, TimelineTrack } from '../types'
 import {
   SculptAudioIcon,
   SculptChevronIcon,
@@ -21,6 +23,14 @@ import {
   SculptTrashIcon,
   SculptVideoIcon,
 } from './FlowSculptIcons'
+
+type FlowTimelineClip = TimelineClip & { wfNodeId?: string; sourceDurationSec?: number }
+
+function isImageClip(clip: TimelineClip): boolean {
+  if (clip.kind === 'IMAGE') return true
+  if (clip.url && /\.(png|jpe?g|webp|gif|bmp)(\?|$)/i.test(clip.url)) return true
+  return false
+}
 
 function fmtTime(sec: number): string {
   const s = Math.max(0, Math.floor(sec))
@@ -38,6 +48,54 @@ function fmtSrt(sec: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(rem).padStart(3, '0')}`
 }
 
+function buildClipFromCanvasNode(
+  n: FlowCanvasNode,
+  startSec: number,
+  idx: number,
+): FlowTimelineClip {
+  const isImg = n.kind === 'IMAGE'
+  const isAudio = n.kind === 'AUDIO'
+  const fullDur = isImg
+    ? 3
+    : n.mediaDurationSec && n.mediaDurationSec > 0
+      ? Number(n.mediaDurationSec.toFixed(2))
+      : n.params?.durationSec || 5
+
+  // 若用户在画布上打过入出点标记，自动带入 clip trimIn/trimOut/durationSec
+  let trimIn = 0
+  let dur = fullDur
+  if (!isImg && n.markInSec != null && n.markOutSec != null && n.markOutSec > n.markInSec) {
+    trimIn = Math.max(0, Math.min(fullDur - 0.5, Number(n.markInSec.toFixed(2))))
+    const maxLen = Math.max(0.5, fullDur - trimIn)
+    dur = Math.max(0.5, Math.min(maxLen, Number((n.markOutSec - n.markInSec).toFixed(2))))
+  } else if (!isImg && n.markInSec != null && n.markInSec < fullDur - 0.5) {
+    trimIn = Math.max(0, Number(n.markInSec.toFixed(2)))
+    dur = Math.max(0.5, Number((fullDur - trimIn).toFixed(2)))
+  }
+
+  return {
+    id: `clip_${Date.now()}_${idx}`,
+    wfNodeId: n.id,
+    title: n.title,
+    fileRef: n.outputFileRef,
+    url: n.outputUrl,
+    kind: isImg ? 'IMAGE' : isAudio ? 'AUDIO' : 'VIDEO',
+    startSec: Number(startSec.toFixed(2)),
+    durationSec: dur,
+    trimIn,
+    trimOut: Number((trimIn + dur).toFixed(2)),
+    ...(isImg ? {} : { sourceDurationSec: fullDur }),
+  }
+}
+
+function computeTimelineDuration(tl: TimelineContent): number {
+  let max = 12
+  for (const t of tl.tracks) {
+    for (const c of t.clips) max = Math.max(max, c.startSec + c.durationSec)
+  }
+  return max
+}
+
 const DEFAULT_TRACKS: TimelineTrack[] = [
   { id: 'track-v1', type: 'VIDEO', name: '视频', muted: false, hidden: false, clips: [] },
   { id: 'track-a1', type: 'AUDIO', name: '配音', muted: false, hidden: false, clips: [] },
@@ -46,25 +104,46 @@ const DEFAULT_TRACKS: TimelineTrack[] = [
 ]
 
 /**
- * 暗房雕塑级多轨剪辑台：
- * - 三段式极简顶栏（图标化剪辑工具 | 居中纯白播控台 | 收敛式导出二级下拉菜单）
- * - 支持标尺 60fps 拖拽 Scrubbing、片段横向拖拽重排与吸附、从素材抽屉直接拖入轨道
+ * 暗房雕塑级多轨剪辑台（L4 静态预演 + 多轨声画装配 + 真实导出）：
+ * - 60fps requestAnimationFrame 精确时钟与 0.15s 漂移校准
+ * - 拖拽与双侧裁切（左 trimIn / 右 durationSec）本地预览态 + mouseup 单次落盘
+ * - 独立局部撤销栈（Ctrl+Z 仅回退剪辑台操作，不误撤销主画布节点）
+ * - 支持图片关键帧 / 视频 / 音频（含 TTS 配音）一键入轨、带入画布 markIn/Out、按模型范围回写时长
  */
 export default function FlowTimelineDrawer() {
-  const { projectId, materials, editNodes, createEditNode, updateVaultNode } = useCanvasVaultStore()
-  const { nodes: canvasNodes } = useCanvasGraphStore()
   const {
     timelineOpen,
     timelineHeight,
     activeEditId,
-    pendingTimelineNodeIds,
-    pendingTimelineSeq,
+    pendingTimelineQueue,
     setTimelineOpen,
     setTimelineHeight,
     setActiveEditId,
-    consumePendingTimelineNodes,
+    consumeTimelineQueue,
     showToast,
-  } = useCanvasUiStore()
+  } = useCanvasUiStore(
+    useShallow((s) => ({
+      timelineOpen: s.timelineOpen,
+      timelineHeight: s.timelineHeight,
+      activeEditId: s.activeEditId,
+      pendingTimelineQueue: s.pendingTimelineQueue,
+      setTimelineOpen: s.setTimelineOpen,
+      setTimelineHeight: s.setTimelineHeight,
+      setActiveEditId: s.setActiveEditId,
+      consumeTimelineQueue: s.consumeTimelineQueue,
+      showToast: s.showToast,
+    })),
+  )
+  const { projectId, materials, editNodes, createEditNode, updateVaultNode } = useCanvasVaultStore(
+    useShallow((s) => ({
+      projectId: s.projectId,
+      materials: s.materials,
+      editNodes: s.editNodes,
+      createEditNode: s.createEditNode,
+      updateVaultNode: s.updateVaultNode,
+    })),
+  )
+  const updateNodeParams = useCanvasGraphStore((s) => s.updateNodeParams)
 
   const activeEdit = useMemo(
     () => editNodes.find((e) => e.id === activeEditId) ?? editNodes[0] ?? null,
@@ -79,10 +158,24 @@ export default function FlowTimelineDrawer() {
   const [subEditorOpen, setSubEditorOpen] = useState(false)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const [exporting, setExporting] = useState<string | null>(null)
+  const [draftTracks, setDraftTracks] = useState<TimelineTrack[] | null>(null)
+  const [tlUndoStack, setTlUndoStack] = useState<TimelineTrack[][]>([])
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const audioRefs = useRef<Map<string, HTMLAudioElement>>(new Map())
   const rulerRef = useRef<HTMLDivElement | null>(null)
   const exportWrapRef = useRef<HTMLDivElement | null>(null)
+  const drawerRef = useRef<HTMLElement | null>(null)
+  const pendingSaveRef = useRef<Promise<unknown> | null>(null)
+  const lastRafRef = useRef<number | null>(null)
+  const queueChainRef = useRef<Promise<void>>(Promise.resolve())
+
+  useEffect(() => {
+    if (!timelineOpen) {
+      setPlaying(false)
+      setDraftTracks(null)
+    }
+  }, [timelineOpen])
 
   useEffect(() => {
     if (!exportMenuOpen) return
@@ -110,7 +203,7 @@ export default function FlowTimelineDrawer() {
     }
   }, [timelineOpen, activeEdit, projectId, createEditNode, setActiveEditId])
 
-  const timeline: TimelineContent = useMemo(() => {
+  const baseTimeline: TimelineContent = useMemo(() => {
     const raw = activeEdit?.content
     return {
       aspectRatio: raw?.aspectRatio === '9:16' ? '9:16' : '16:9',
@@ -119,13 +212,77 @@ export default function FlowTimelineDrawer() {
     }
   }, [activeEdit])
 
-  const totalDuration = useMemo(() => {
-    let max = 12
-    for (const t of timeline.tracks) {
-      for (const c of t.clips) max = Math.max(max, c.startSec + c.durationSec)
+  const timeline: TimelineContent = useMemo(
+    () => (draftTracks ? { ...baseTimeline, tracks: draftTracks } : baseTimeline),
+    [baseTimeline, draftTracks],
+  )
+
+  const latestTimelineRef = useRef<{ editId: number | null; content: TimelineContent }>({
+    editId: activeEdit?.id ?? null,
+    content: baseTimeline,
+  })
+
+  useEffect(() => {
+    const currentEditId = activeEdit?.id ?? null
+    if (!pendingSaveRef.current || latestTimelineRef.current.editId !== currentEditId) {
+      latestTimelineRef.current = { editId: currentEditId, content: baseTimeline }
     }
-    return max
-  }, [timeline])
+  }, [activeEdit?.id, baseTimeline])
+
+  const saveTimeline = useCallback(
+    (next: TimelineContent, opts?: { pushUndo?: boolean; prevTracks?: TimelineTrack[] }) => {
+      if (!activeEdit) return null
+      if (opts?.pushUndo) {
+        const snapshot = structuredClone(opts.prevTracks ?? baseTimeline.tracks)
+        setTlUndoStack((st) => [...st.slice(-24), snapshot])
+      }
+      latestTimelineRef.current = { editId: activeEdit.id, content: next }
+      const p = updateVaultNode(activeEdit.id, { content: next as unknown as Record<string, unknown> })
+      pendingSaveRef.current = p
+      void p.finally(() => {
+        if (pendingSaveRef.current === p) pendingSaveRef.current = null
+      })
+      return p
+    },
+    [activeEdit, baseTimeline.tracks, updateVaultNode],
+  )
+
+  const handleTimelineUndo = useCallback(() => {
+    setTlUndoStack((st) => {
+      if (!st.length) return st
+      const prev = st[st.length - 1]
+      setDraftTracks(null)
+      saveTimeline({ ...baseTimeline, tracks: prev })
+      showToast('已撤销剪辑台操作')
+      return st.slice(0, -1)
+    })
+  }, [baseTimeline, saveTimeline, showToast])
+
+  // 局部 Ctrl+Z 隔离：剪辑台打开且焦在抽屉内时拦截并只撤销剪辑台
+  useEffect(() => {
+    if (!timelineOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || e.shiftKey) return
+      const active = document.activeElement
+      if (active?.closest('input, textarea, select, [contenteditable]')) return
+      if (drawerRef.current?.contains(active) || (selectedClip && tlUndoStack.length > 0)) {
+        if (tlUndoStack.length > 0) {
+          e.preventDefault()
+          e.stopPropagation()
+          handleTimelineUndo()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [timelineOpen, selectedClip, tlUndoStack.length, handleTimelineUndo])
+
+  const totalDuration = useMemo(() => computeTimelineDuration(timeline), [timeline])
+
+  const videoTrack = useMemo(
+    () => timeline.tracks.find((t) => t.type === 'VIDEO') ?? null,
+    [timeline],
+  )
 
   const activeVideoClip = useMemo(() => {
     const vt = timeline.tracks.find((t) => t.type === 'VIDEO' && !t.hidden)
@@ -137,72 +294,162 @@ export default function FlowTimelineDrawer() {
     return st?.clips.find((c) => playhead >= c.startSec && playhead < c.startSec + c.durationSec) ?? null
   }, [timeline, playhead])
 
+  const activeAudioByTrack = useMemo(() => {
+    return timeline.tracks
+      .filter((t) => t.type === 'AUDIO' && !t.muted)
+      .map((t) => ({
+        trackId: t.id,
+        clip: t.clips.find((c) => Boolean(c.url) && playhead >= c.startSec && playhead < c.startSec + c.durationSec) ?? null,
+      }))
+  }, [timeline, playhead])
+
+  const hasLinkedCanvasClips = useMemo(() => {
+    return Boolean(videoTrack?.clips.some((c) => Boolean((c as FlowTimelineClip).wfNodeId)))
+  }, [videoTrack])
+
+  // 60fps requestAnimationFrame 精确时钟
   useEffect(() => {
-    if (!playing) return
-    const timer = window.setInterval(() => {
+    if (!playing) {
+      lastRafRef.current = null
+      return
+    }
+    let rafId = 0
+    const tick = (now: number) => {
+      if (lastRafRef.current == null) lastRafRef.current = now
+      const dt = Math.min(0.1, Math.max(0, (now - lastRafRef.current) / 1000))
+      lastRafRef.current = now
       setPlayhead((cur) => {
-        if (cur + 0.1 >= totalDuration) {
+        const next = cur + dt
+        if (next >= totalDuration) {
           setPlaying(false)
           return 0
         }
-        return Number((cur + 0.1).toFixed(2))
+        return Number(next.toFixed(3))
       })
-    }, 100)
-    return () => window.clearInterval(timer)
+      rafId = window.requestAnimationFrame(tick)
+    }
+    rafId = window.requestAnimationFrame(tick)
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      lastRafRef.current = null
+    }
   }, [playing, totalDuration])
 
+  // 视频预览器同步（0.15s 高精度阈值 + 真实视频轨静音状态）
   useEffect(() => {
     const v = videoRef.current
-    if (!v || !activeVideoClip) return
+    if (!v || !activeVideoClip || isImageClip(activeVideoClip)) return
     const localOffset = Math.max(0, playhead - activeVideoClip.startSec + (activeVideoClip.trimIn || 0))
-    if (Math.abs(v.currentTime - localOffset) > 0.35) {
+    if (Math.abs(v.currentTime - localOffset) > 0.15) {
       v.currentTime = localOffset
     }
+    v.muted = Boolean(videoTrack?.muted)
     if (playing && v.paused) void v.play().catch(() => {})
     if (!playing && !v.paused) v.pause()
-  }, [activeVideoClip, playhead, playing])
+  }, [activeVideoClip, playhead, playing, videoTrack?.muted])
 
-  // 消费来自画布的「送剪辑台」队列
+  // 同步多条音轨播放（0.15s 高精度阈值）
   useEffect(() => {
-    if (!timelineOpen || !activeEdit || !pendingTimelineSeq || !pendingTimelineNodeIds.length) return
-    const idSet = new Set(pendingTimelineNodeIds)
-    const vids = canvasNodes
-      .filter((n) => idSet.has(n.id) && n.kind === 'VIDEO' && n.outputUrl)
-      .sort((a, b) => Math.round(a.y / 260) - Math.round(b.y / 260) || a.x - b.x)
-    consumePendingTimelineNodes()
-    if (!vids.length) return
-    const vTrack = timeline.tracks.find((t) => t.type === 'VIDEO')
-    if (!vTrack) return
-    let cursor = vTrack.clips.reduce((acc, c) => Math.max(acc, c.startSec + c.durationSec), 0)
-    const added: TimelineClip[] = vids.map((n, i) => {
-      const dur = n.params?.durationSec || 5
-      const clip: TimelineClip = {
-        id: `clip_${Date.now()}_${i}`,
-        title: n.title,
-        fileRef: n.outputFileRef,
-        url: n.outputUrl,
-        kind: 'VIDEO',
-        startSec: Number(cursor.toFixed(2)),
-        durationSec: dur,
-        trimIn: 0,
-        trimOut: dur,
+    for (const item of activeAudioByTrack) {
+      const el = audioRefs.current.get(item.trackId)
+      if (!el) continue
+      if (!item.clip) {
+        if (!el.paused) el.pause()
+        continue
       }
-      cursor += dur
-      return clip
-    })
-    const nextTracks = timeline.tracks.map((t) =>
-      t.id === vTrack.id ? { ...t, clips: [...t.clips, ...added] } : t,
-    )
-    void updateVaultNode(activeEdit.id, {
-      content: { ...timeline, tracks: nextTracks } as unknown as Record<string, unknown>,
-    })
-    showToast(`已送入 ${added.length} 段视频`)
-  }, [pendingTimelineSeq, timelineOpen, activeEdit?.id])
+      const localOffset = Math.max(0, playhead - item.clip.startSec + (item.clip.trimIn || 0))
+      if (Math.abs(el.currentTime - localOffset) > 0.15) {
+        el.currentTime = localOffset
+      }
+      if (playing && el.paused) void el.play().catch(() => {})
+      if (!playing && !el.paused) el.pause()
+    }
+  }, [activeAudioByTrack, playhead, playing])
 
-  const saveTimeline = (next: TimelineContent) => {
-    if (!activeEdit) return
-    void updateVaultNode(activeEdit.id, { content: next as unknown as Record<string, unknown> })
-  }
+  const appendCanvasNodesToTracks = useCallback(
+    (selectedList: FlowCanvasNode[], sourceTimeline?: TimelineContent) => {
+      const targetTimeline = sourceTimeline ?? baseTimeline
+      const vTrack = targetTimeline.tracks.find((t) => t.type === 'VIDEO')
+      const audioTracks = targetTimeline.tracks.filter((t) => t.type === 'AUDIO')
+      const voiceTrack = audioTracks.find((t) => t.id === 'track-a1') ?? audioTracks[0] ?? null
+      const bgmTrack =
+        audioTracks.find((t) => t.id === 'track-a2') ??
+        audioTracks.find((t) => t.id !== voiceTrack?.id) ??
+        voiceTrack
+
+      const visuals = selectedList
+        .filter((n) => (n.kind === 'VIDEO' || n.kind === 'IMAGE') && n.outputUrl)
+        .sort((a, b) => Math.round(a.y / 260) - Math.round(b.y / 260) || a.x - b.x)
+      const audios = selectedList
+        .filter((n) => n.kind === 'AUDIO' && n.outputUrl)
+        .sort((a, b) => Math.round(a.y / 260) - Math.round(b.y / 260) || a.x - b.x)
+      if (!visuals.length && !audios.length) {
+        return { vAdded: 0, aAdded: 0, nextTimeline: targetTimeline, savePromise: null as Promise<unknown> | null }
+      }
+
+      const voiceNodes = audios.filter((n) => n.toolId === 'audio.tts')
+      const bgmNodes = audios.filter((n) => n.toolId !== 'audio.tts')
+
+      let vCursor = vTrack ? vTrack.clips.reduce((acc, c) => Math.max(acc, c.startSec + c.durationSec), 0) : 0
+      const addedV: FlowTimelineClip[] = vTrack
+        ? visuals.map((n, i) => {
+            const clip = buildClipFromCanvasNode(n, vCursor, i)
+            vCursor += clip.durationSec
+            return clip
+          })
+        : []
+
+      let voiceCursor = voiceTrack
+        ? voiceTrack.clips.reduce((acc, c) => Math.max(acc, c.startSec + c.durationSec), 0)
+        : 0
+      const addedVoice: FlowTimelineClip[] = voiceTrack
+        ? voiceNodes.map((n, i) => {
+            const clip = buildClipFromCanvasNode(n, voiceCursor, i + 100)
+            voiceCursor += clip.durationSec
+            return clip
+          })
+        : []
+
+      const sameAudioTrack = Boolean(voiceTrack && bgmTrack && voiceTrack.id === bgmTrack.id)
+      let bgmCursor = sameAudioTrack
+        ? voiceCursor
+        : bgmTrack
+          ? bgmTrack.clips.reduce((acc, c) => Math.max(acc, c.startSec + c.durationSec), 0)
+          : 0
+      const addedBgm: FlowTimelineClip[] = bgmTrack
+        ? bgmNodes.map((n, i) => {
+            const clip = buildClipFromCanvasNode(n, bgmCursor, i + 200)
+            bgmCursor += clip.durationSec
+            return clip
+          })
+        : []
+
+      const aAddedCount = addedVoice.length + addedBgm.length
+      if (!addedV.length && !aAddedCount) {
+        return { vAdded: 0, aAdded: 0, nextTimeline: targetTimeline, savePromise: null as Promise<unknown> | null }
+      }
+
+      const nextTracks = targetTimeline.tracks.map((t) => {
+        if (vTrack && t.id === vTrack.id && addedV.length) {
+          return { ...t, clips: [...t.clips, ...addedV] }
+        }
+        if (sameAudioTrack && voiceTrack && t.id === voiceTrack.id && aAddedCount) {
+          return { ...t, clips: [...t.clips, ...addedVoice, ...addedBgm] }
+        }
+        if (voiceTrack && t.id === voiceTrack.id && addedVoice.length) {
+          return { ...t, clips: [...t.clips, ...addedVoice] }
+        }
+        if (bgmTrack && t.id === bgmTrack.id && addedBgm.length) {
+          return { ...t, clips: [...t.clips, ...addedBgm] }
+        }
+        return t
+      })
+      const nextTimeline: TimelineContent = { ...targetTimeline, tracks: nextTracks }
+      const savePromise = saveTimeline(nextTimeline, { pushUndo: true, prevTracks: targetTimeline.tracks })
+      return { vAdded: addedV.length, aAdded: aAddedCount, nextTimeline, savePromise }
+    },
+    [baseTimeline, saveTimeline],
+  )
 
   const handleResize = (e: React.MouseEvent) => {
     e.preventDefault()
@@ -212,9 +459,11 @@ export default function FlowTimelineDrawer() {
     const onUp = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onUp)
   }
 
   const scrubRuler = (clientX: number) => {
@@ -232,9 +481,11 @@ export default function FlowTimelineDrawer() {
     const onUp = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onUp)
   }
 
   const handleClipDragStart = (track: TimelineTrack, clip: TimelineClip, e: React.MouseEvent) => {
@@ -243,7 +494,8 @@ export default function FlowTimelineDrawer() {
     setSelectedClip({ trackId: track.id, clipId: clip.id })
     const startX = e.clientX
     const origStart = clip.startSec
-    let latestStart = origStart
+    const prevTracks = structuredClone(baseTimeline.tracks)
+    let latestTracks: TimelineTrack[] | null = null
 
     const snapTargets = [
       0,
@@ -260,71 +512,227 @@ export default function FlowTimelineDrawer() {
           break
         }
       }
-      latestStart = Number(nextStart.toFixed(2))
-      if (latestStart !== clip.startSec) {
-        const nextTracks = timeline.tracks.map((t) =>
-          t.id === track.id
-            ? { ...t, clips: t.clips.map((c) => (c.id === clip.id ? { ...c, startSec: latestStart } : c)) }
-            : t,
-        )
-        saveTimeline({ ...timeline, tracks: nextTracks })
-      }
+      const rounded = Number(nextStart.toFixed(2))
+      latestTracks = prevTracks.map((t) =>
+        t.id === track.id
+          ? { ...t, clips: t.clips.map((c) => (c.id === clip.id ? { ...c, startSec: rounded } : c)) }
+          : t,
+      )
+      setDraftTracks(latestTracks)
     }
     const onUp = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
+      if (latestTracks) {
+        saveTimeline({ ...baseTimeline, tracks: latestTracks }, { pushUndo: true, prevTracks })
+        setDraftTracks(null)
+      }
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onUp)
   }
 
-  const importCanvasVideos = () => {
-    const vids = canvasNodes.filter((n) => n.kind === 'VIDEO' && n.outputUrl && !n.draft)
-    if (!vids.length) {
-      showToast('画布暂无可用视频')
-      return
+  // 右边缘裁切/拉长（音视频受物理总时长约束；图片可自由设 0.5–30s；mouseup 单次落盘）
+  const handleClipResizeEnd = (track: TimelineTrack, clip: TimelineClip, e: React.MouseEvent) => {
+    e.stopPropagation()
+    e.preventDefault()
+    setSelectedClip({ trackId: track.id, clipId: clip.id })
+    const startX = e.clientX
+    const origDur = clip.durationSec
+    const fc = clip as FlowTimelineClip
+    const maxDur = isImageClip(clip)
+      ? 30
+      : fc.sourceDurationSec && fc.sourceDurationSec > 0
+        ? Math.max(0.5, fc.sourceDurationSec - (clip.trimIn || 0))
+        : 30
+    const prevTracks = structuredClone(baseTimeline.tracks)
+    let latestTracks: TimelineTrack[] | null = null
+
+    const onMove = (ev: MouseEvent) => {
+      const nextDur = Math.max(
+        0.5,
+        Math.min(maxDur, Number((origDur + (ev.clientX - startX) / pxPerSec).toFixed(2))),
+      )
+      latestTracks = prevTracks.map((t) =>
+        t.id === track.id
+          ? {
+              ...t,
+              clips: t.clips.map((c) =>
+                c.id === clip.id ? { ...c, durationSec: nextDur, trimOut: Number((c.trimIn + nextDur).toFixed(2)) } : c,
+              ),
+            }
+          : t,
+      )
+      setDraftTracks(latestTracks)
     }
-    const vTrack = timeline.tracks.find((t) => t.type === 'VIDEO')
-    if (!vTrack) return
-    let cursor = vTrack.clips.reduce((acc, c) => Math.max(acc, c.startSec + c.durationSec), 0)
-    const added: TimelineClip[] = vids.map((n, i) => {
-      const dur = n.params?.durationSec || 5
-      const clip: TimelineClip = {
-        id: `clip_${Date.now()}_${i}`,
-        title: n.title,
-        fileRef: n.outputFileRef,
-        url: n.outputUrl,
-        kind: 'VIDEO',
-        startSec: Number(cursor.toFixed(2)),
-        durationSec: dur,
-        trimIn: 0,
-        trimOut: dur,
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
+      if (latestTracks) {
+        saveTimeline({ ...baseTimeline, tracks: latestTracks }, { pushUndo: true, prevTracks })
+        setDraftTracks(null)
       }
-      cursor += dur
-      return clip
-    })
-    const nextTracks = timeline.tracks.map((t) =>
-      t.id === vTrack.id ? { ...t, clips: [...t.clips, ...added] } : t,
-    )
-    saveTimeline({ ...timeline, tracks: nextTracks })
-    showToast(`已汇入 ${added.length} 段视频`)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onUp)
   }
+
+  // 左边缘 trimIn 裁切（mouseup 单次落盘）
+  const handleClipResizeStart = (track: TimelineTrack, clip: TimelineClip, e: React.MouseEvent) => {
+    e.stopPropagation()
+    e.preventDefault()
+    setSelectedClip({ trackId: track.id, clipId: clip.id })
+    const startX = e.clientX
+    const origStart = clip.startSec
+    const origTrimIn = clip.trimIn || 0
+    const origDur = clip.durationSec
+    const origEnd = origStart + origDur
+    const prevTracks = structuredClone(baseTimeline.tracks)
+    let latestTracks: TimelineTrack[] | null = null
+
+    const onMove = (ev: MouseEvent) => {
+      let delta = (ev.clientX - startX) / pxPerSec
+      if (!isImageClip(clip)) {
+        delta = Math.max(-origTrimIn, delta)
+      } else {
+        delta = Math.max(-origStart, delta)
+      }
+      delta = Math.min(origDur - 0.5, delta)
+      const nextStart = Math.max(0, Number((origStart + delta).toFixed(2)))
+      const appliedDelta = nextStart - origStart
+      const nextDur = Math.max(0.5, Number((origEnd - nextStart).toFixed(2)))
+      const nextTrimIn = isImageClip(clip) ? 0 : Math.max(0, Number((origTrimIn + appliedDelta).toFixed(2)))
+      latestTracks = prevTracks.map((t) =>
+        t.id === track.id
+          ? {
+              ...t,
+              clips: t.clips.map((c) =>
+                c.id === clip.id
+                  ? { ...c, startSec: nextStart, durationSec: nextDur, trimIn: nextTrimIn, trimOut: Number((nextTrimIn + nextDur).toFixed(2)) }
+                  : c,
+              ),
+            }
+          : t,
+      )
+      setDraftTracks(latestTracks)
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
+      if (latestTracks) {
+        saveTimeline({ ...baseTimeline, tracks: latestTracks }, { pushUndo: true, prevTracks })
+        setDraftTracks(null)
+      }
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onUp)
+  }
+
+  /** 汇入画布镜头与音频：优先选中项；否则优先视频 + 音频，无视频时自动汇入全部关键帧图片 */
+  const importCanvasVisuals = useCallback(
+    (overrideTimeline?: TimelineContent) => {
+      const { nodes: latestNodes, selectedIds: latestSelectedIds } = useCanvasGraphStore.getState()
+      const selectedMedia = latestNodes.filter(
+        (n) =>
+          latestSelectedIds.includes(n.id) &&
+          (n.kind === 'VIDEO' || n.kind === 'IMAGE' || n.kind === 'AUDIO') &&
+          n.outputUrl,
+      )
+      const allVids = latestNodes.filter((n) => n.kind === 'VIDEO' && n.outputUrl)
+      const allImgs = latestNodes.filter((n) => n.kind === 'IMAGE' && n.outputUrl)
+      const allAudios = latestNodes.filter((n) => n.kind === 'AUDIO' && n.outputUrl)
+      const picked = selectedMedia.length
+        ? selectedMedia
+        : [...(allVids.length ? allVids : allImgs), ...allAudios]
+
+      if (!picked.length) {
+        showToast('画布暂无可用图片、视频或音频')
+        return {
+          vAdded: 0,
+          aAdded: 0,
+          nextTimeline: overrideTimeline ?? baseTimeline,
+          savePromise: null as Promise<unknown> | null,
+        }
+      }
+      const res = appendCanvasNodesToTracks(picked, overrideTimeline)
+      if (res.vAdded + res.aAdded > 0) {
+        const parts: string[] = []
+        if (res.vAdded > 0) parts.push(`${res.vAdded} 个画面`)
+        if (res.aAdded > 0) parts.push(`${res.aAdded} 段音频`)
+        showToast(`已汇入 ${parts.join(' + ')}`)
+      }
+      return res
+    },
+    [appendCanvasNodesToTracks, baseTimeline, showToast],
+  )
+
+  /** 按目标视频模型真实 minSec/maxSec 将时间轴时长回写到关联视频节点 */
+  const syncDurationsToCanvas = useCallback(
+    (overrideTimeline?: TimelineContent) => {
+      const effectiveTimeline = overrideTimeline ?? baseTimeline
+      const vTrack = effectiveTimeline.tracks.find((t) => t.type === 'VIDEO')
+      if (!vTrack) return
+      const { nodes: latestNodes, edges: latestEdges } = useCanvasGraphStore.getState()
+      const nodeById = new Map(latestNodes.map((n) => [n.id, n]))
+      const clampForModel = (sec: number, modelId?: string) => {
+        const spec = getModelParamSpec(modelId, 'VIDEO')
+        const minS = spec.minSec ?? 4
+        const maxS = spec.maxSec ?? 15
+        return Math.max(minS, Math.min(maxS, Math.round(sec)))
+      }
+      const updated = new Set<string>()
+      for (const raw of vTrack.clips) {
+        const clip = raw as FlowTimelineClip
+        if (!clip.wfNodeId) continue
+        const src = nodeById.get(clip.wfNodeId)
+        if (!src) continue
+        if (src.type === 'tool' && src.kind === 'VIDEO') {
+          updateNodeParams(src.id, { durationSec: clampForModel(clip.durationSec, src.params?.model) })
+          updated.add(src.id)
+        } else {
+          const downstreamVids = latestEdges
+            .filter((e) => e.from === src.id)
+            .map((e) => nodeById.get(e.to))
+            .filter((n): n is NonNullable<typeof n> => Boolean(n && n.type === 'tool' && n.kind === 'VIDEO'))
+          for (const vid of downstreamVids) {
+            updateNodeParams(vid.id, { durationSec: clampForModel(clip.durationSec, vid.params?.model) })
+            updated.add(vid.id)
+          }
+        }
+      }
+      if (updated.size > 0) {
+        showToast(`已回写 ${updated.size} 个视频节点时长`)
+      } else {
+        showToast('未找到关联的视频节点（先将关键帧连线到生视频节点）')
+      }
+    },
+    [baseTimeline, updateNodeParams, showToast],
+  )
 
   const handleAddAudioTrack = () => {
-    const audioCount = timeline.tracks.filter((t) => t.type === 'AUDIO').length
+    const audioCount = baseTimeline.tracks.filter((t) => t.type === 'AUDIO').length
     if (audioCount >= 6) return
-    saveTimeline({
-      ...timeline,
-      tracks: [
-        ...timeline.tracks,
-        { id: `track-a-${Date.now()}`, type: 'AUDIO', name: `音轨 ${audioCount + 1}`, muted: false, hidden: false, clips: [] },
-      ],
-    })
+    saveTimeline(
+      {
+        ...baseTimeline,
+        tracks: [
+          ...baseTimeline.tracks,
+          { id: `track-a-${Date.now()}`, type: 'AUDIO', name: `音轨 ${audioCount + 1}`, muted: false, hidden: false, clips: [] },
+        ],
+      },
+      { pushUndo: true },
+    )
   }
 
   const handleSplit = () => {
     if (!selectedClip) return
-    const nextTracks = timeline.tracks.map((t) => {
+    const nextTracks = baseTimeline.tracks.map((t) => {
       if (t.id !== selectedClip.trackId) return t
       const idx = t.clips.findIndex((c) => c.id === selectedClip.clipId)
       if (idx < 0) return t
@@ -332,31 +740,31 @@ export default function FlowTimelineDrawer() {
       if (playhead <= c.startSec + 0.2 || playhead >= c.startSec + c.durationSec - 0.2) return t
       const leftDur = Number((playhead - c.startSec).toFixed(2))
       const rightDur = Number((c.durationSec - leftDur).toFixed(2))
-      const left: TimelineClip = { ...c, durationSec: leftDur, trimOut: c.trimIn + leftDur }
+      const left: TimelineClip = { ...c, durationSec: leftDur, trimOut: Number((c.trimIn + leftDur).toFixed(2)) }
       const right: TimelineClip = {
         ...c,
         id: `clip_${Date.now()}`,
-        startSec: playhead,
+        startSec: Number(playhead.toFixed(2)),
         durationSec: rightDur,
-        trimIn: c.trimIn + leftDur,
+        trimIn: Number((c.trimIn + leftDur).toFixed(2)),
         trimOut: c.trimOut,
       }
       const nextClips = [...t.clips]
       nextClips.splice(idx, 1, left, right)
       return { ...t, clips: nextClips }
     })
-    saveTimeline({ ...timeline, tracks: nextTracks })
+    saveTimeline({ ...baseTimeline, tracks: nextTracks }, { pushUndo: true })
   }
 
   const handleDeleteClip = () => {
     if (!selectedClip) return
-    const nextTracks = timeline.tracks.map((t) =>
+    const nextTracks = baseTimeline.tracks.map((t) =>
       t.id === selectedClip.trackId
         ? { ...t, clips: t.clips.filter((c) => c.id !== selectedClip.clipId) }
         : t,
     )
     setSelectedClip(null)
-    saveTimeline({ ...timeline, tracks: nextTracks })
+    saveTimeline({ ...baseTimeline, tracks: nextTracks }, { pushUndo: true })
   }
 
   const handleAddSubtitle = () => {
@@ -364,7 +772,7 @@ export default function FlowTimelineDrawer() {
     setSubEditorOpen(false)
     setSubDraft('')
     if (!txt) return
-    const subTrack = timeline.tracks.find((t) => t.type === 'SUBTITLE')
+    const subTrack = baseTimeline.tracks.find((t) => t.type === 'SUBTITLE')
     if (!subTrack) return
     const clip: TimelineClip = {
       id: `sub_${Date.now()}`,
@@ -376,10 +784,10 @@ export default function FlowTimelineDrawer() {
       trimOut: 3,
       text: txt,
     }
-    const nextTracks = timeline.tracks.map((t) =>
+    const nextTracks = baseTimeline.tracks.map((t) =>
       t.id === subTrack.id ? { ...t, clips: [...t.clips, clip] } : t,
     )
-    saveTimeline({ ...timeline, tracks: nextTracks })
+    saveTimeline({ ...baseTimeline, tracks: nextTracks }, { pushUndo: true })
   }
 
   const handleTrackDrop = (track: TimelineTrack, e: React.DragEvent<HTMLDivElement>) => {
@@ -396,78 +804,184 @@ export default function FlowTimelineDrawer() {
     e.preventDefault()
     const rect = e.currentTarget.getBoundingClientRect()
     const startSec = Number(Math.max(0, (e.clientX - rect.left) / pxPerSec).toFixed(2))
-    const dur = take.durationSec || 5
-    const clip: TimelineClip = {
+    const dur = kind === 'IMAGE' ? 3 : take.durationSec || 5
+    const clip: FlowTimelineClip = {
       id: `clip_${Date.now()}`,
       title: mat.title,
       fileRef: take.fileRef,
       url: take.url,
-      kind: track.type,
+      kind: kind === 'IMAGE' ? 'IMAGE' : track.type,
       startSec,
       durationSec: dur,
       trimIn: 0,
       trimOut: dur,
+      ...(kind === 'IMAGE' ? {} : { sourceDurationSec: dur }),
     }
-    const nextTracks = timeline.tracks.map((t) =>
+    const nextTracks = baseTimeline.tracks.map((t) =>
       t.id === track.id ? { ...t, clips: [...t.clips, clip] } : t,
     )
-    saveTimeline({ ...timeline, tracks: nextTracks })
+    saveTimeline({ ...baseTimeline, tracks: nextTracks }, { pushUndo: true })
   }
 
-  const handleExport = async (kind: 'mp4' | 'jianying' | 'srt') => {
-    setExportMenuOpen(false)
-    if (!projectId || !activeEdit) return
-    if (kind === 'srt') {
-      const subs = timeline.tracks
-        .filter((t) => t.type === 'SUBTITLE')
-        .flatMap((t) => t.clips)
-        .sort((a, b) => a.startSec - b.startSec)
-      const srt = subs
-        .map(
-          (c, i) =>
-            `${i + 1}\n${fmtSrt(c.startSec)} --> ${fmtSrt(c.startSec + c.durationSec)}\n${c.text || c.title}\n`,
-        )
-        .join('\n')
-      const blob = new Blob([srt || ''], { type: 'text/plain;charset=utf-8' })
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = `${activeEdit.title}.srt`
-      a.click()
-      return
-    }
-    setExporting(kind)
-    try {
-      const token = localStorage.getItem('token') || ''
-      const endpoint =
-        kind === 'mp4'
-          ? `/api/workshop/projects/${projectId}/workspace/edits/${activeEdit.id}/export-video`
-          : `/api/workshop/projects/${projectId}/workspace/edits/${activeEdit.id}/export-jianying`
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+  const handleExport = useCallback(
+    async (kind: 'mp4' | 'jianying' | 'srt', overrideTimeline?: TimelineContent) => {
+      setExportMenuOpen(false)
+      if (!projectId || !activeEdit) return
+      // 导出前等待最新剪辑变更落盘，避免导出旧版本或空工程
+      while (pendingSaveRef.current) {
+        const pending = pendingSaveRef.current
+        await pending.catch(() => {})
+        if (pendingSaveRef.current === pending) break
+      }
+      const effectiveTimeline = overrideTimeline ?? baseTimeline
+      if (kind === 'srt') {
+        const subs = effectiveTimeline.tracks
+          .filter((t) => t.type === 'SUBTITLE')
+          .flatMap((t) => t.clips)
+          .sort((a, b) => a.startSec - b.startSec)
+        const srt = subs
+          .map(
+            (c, i) =>
+              `${i + 1}\n${fmtSrt(c.startSec)} --> ${fmtSrt(c.startSec + c.durationSec)}\n${c.text || c.title}\n`,
+          )
+          .join('\n')
+        const blob = new Blob([srt || ''], { type: 'text/plain;charset=utf-8' })
+        const blobUrl = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = blobUrl
+        a.download = `${activeEdit.title}.srt`
+        a.click()
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2000)
+        return
+      }
+      setExporting(kind)
+      try {
+        const token = localStorage.getItem('token') || ''
+        const endpoint =
+          kind === 'mp4'
+            ? `/api/workshop/projects/${projectId}/workspace/edits/${activeEdit.id}/export-video`
+            : `/api/workshop/projects/${projectId}/workspace/edits/${activeEdit.id}/export-jianying`
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        })
+        if (!resp.ok) {
+          let errMsg = `导出失败 (${resp.status})`
+          try {
+            const ct = resp.headers.get('content-type') || ''
+            if (ct.includes('json')) {
+              const j = await resp.json()
+              errMsg = j?.message || j?.error || errMsg
+            } else {
+              const txt = (await resp.text()).trim()
+              if (txt && txt.length < 180) errMsg = txt
+            }
+          } catch {
+            // keep default errMsg
+          }
+          throw new Error(errMsg)
+        }
+        const blob = await resp.blob()
+        const blobUrl = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = blobUrl
+        a.download = kind === 'mp4' ? `${activeEdit.title}.mp4` : `${activeEdit.title}_jianying.zip`
+        a.click()
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5000)
+        showToast(kind === 'mp4' ? 'MP4 导出完成' : '剪映草稿已导出')
+      } catch (e: any) {
+        showToast(e?.message || '导出失败')
+      } finally {
+        setExporting(null)
+      }
+    },
+    [projectId, activeEdit, baseTimeline, showToast],
+  )
+
+  // 统一顺序异步消费画布送轨 + 语音 Agent 剪辑台 FIFO 队列（彻底消灭首次打开导入与导出/回写竞态）
+  useEffect(() => {
+    if (!timelineOpen || !activeEdit || pendingTimelineQueue.length === 0) return
+    const ops = consumeTimelineQueue()
+    if (!ops.length) return
+    const targetEditId = activeEdit.id
+
+    queueChainRef.current = queueChainRef.current
+      .catch(() => {})
+      .then(async () => {
+        while (pendingSaveRef.current) {
+          const pending = pendingSaveRef.current
+          await pending.catch(() => {})
+          if (pendingSaveRef.current === pending) break
+        }
+        let currentTimeline: TimelineContent =
+          latestTimelineRef.current.editId === targetEditId
+            ? latestTimelineRef.current.content
+            : baseTimeline
+
+        for (const op of ops) {
+          if (op.kind === 'import_nodes') {
+            const idSet = new Set(op.nodeIds)
+            const latestNodes = useCanvasGraphStore.getState().nodes
+            const picked = latestNodes.filter(
+              (n) =>
+                idSet.has(n.id) &&
+                (n.kind === 'VIDEO' || n.kind === 'IMAGE' || n.kind === 'AUDIO') &&
+                n.outputUrl,
+            )
+            const res = appendCanvasNodesToTracks(picked, currentTimeline)
+            currentTimeline = res.nextTimeline
+            if (res.vAdded + res.aAdded > 0) {
+              const parts: string[] = []
+              if (res.vAdded > 0) parts.push(`${res.vAdded} 个画面`)
+              if (res.aAdded > 0) parts.push(`${res.aAdded} 段音频`)
+              showToast(`已送入 ${parts.join(' + ')}`)
+            }
+            if (res.savePromise) {
+              await res.savePromise.catch(() => {})
+            }
+          } else if (op.kind === 'import_all') {
+            const res = importCanvasVisuals(currentTimeline)
+            currentTimeline = res.nextTimeline
+            if (res.savePromise) {
+              await res.savePromise.catch(() => {})
+            }
+          } else if (op.kind === 'sync_durations') {
+            syncDurationsToCanvas(currentTimeline)
+          } else if (op.kind === 'seek' && op.sec != null) {
+            const dur = computeTimelineDuration(currentTimeline)
+            setPlayhead(Math.max(0, Math.min(dur, op.sec)))
+          } else if (op.kind === 'export_mp4') {
+            await handleExport('mp4', currentTimeline)
+          } else if (op.kind === 'export_jianying') {
+            await handleExport('jianying', currentTimeline)
+          } else if (op.kind === 'export_srt') {
+            await handleExport('srt', currentTimeline)
+          }
+        }
       })
-      if (!resp.ok) throw new Error(`导出失败 (${resp.status})`)
-      const blob = await resp.blob()
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = kind === 'mp4' ? `${activeEdit.title}.mp4` : `${activeEdit.title}_jianying.zip`
-      a.click()
-      showToast(kind === 'mp4' ? 'MP4 导出完成' : '剪映草稿已导出')
-    } catch (e: any) {
-      showToast(e?.message || '导出失败')
-    } finally {
-      setExporting(null)
-    }
-  }
+  }, [
+    pendingTimelineQueue,
+    timelineOpen,
+    activeEdit,
+    baseTimeline,
+    consumeTimelineQueue,
+    appendCanvasNodesToTracks,
+    importCanvasVisuals,
+    syncDurationsToCanvas,
+    handleExport,
+    showToast,
+  ])
 
   return (
     <AnimatePresence>
       {timelineOpen && (
         <motion.section
+          ref={drawerRef}
           key="fc-timeline-drawer"
           className="fc-timeline-drawer"
           style={{ height: timelineHeight }}
           aria-label="剪辑台"
+          tabIndex={-1}
           initial={{ y: 42, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: 36, opacity: 0 }}
@@ -480,7 +994,6 @@ export default function FlowTimelineDrawer() {
 
           {/* 三段式极简顶栏 */}
           <div className="fc-tl-bar">
-            {/* 左：剪辑原子图标工具 */}
             <div className="fc-tl-group">
               <span className="fc-tl-brand">
                 <SculptTimelineIcon size={15} active />
@@ -489,9 +1002,24 @@ export default function FlowTimelineDrawer() {
 
               <span className="fc-hdr-sep" aria-hidden="true" />
 
-              <button type="button" className="fc-tl-icon-btn" title="汇入画布视频" onClick={importCanvasVideos}>
+              <button
+                type="button"
+                className="fc-tl-icon-btn"
+                title="汇入画布关键帧、视频与音频（支持先选节点）"
+                onClick={() => void importCanvasVisuals()}
+              >
                 <SculptPlusIcon size={14} />
               </button>
+              {hasLinkedCanvasClips && (
+                <button
+                  type="button"
+                  className="fc-tl-icon-btn"
+                  title="将调整后的时长回写到画布视频节点"
+                  onClick={() => syncDurationsToCanvas()}
+                >
+                  <ArrowUpRight size={14} strokeWidth={2} />
+                </button>
+              )}
               <button
                 type="button"
                 className={`fc-tl-icon-btn ${subEditorOpen ? 'is-on' : ''}`}
@@ -514,6 +1042,15 @@ export default function FlowTimelineDrawer() {
               </button>
               <button
                 type="button"
+                className="fc-tl-icon-btn"
+                title="撤销剪辑操作 (Ctrl+Z)"
+                disabled={!tlUndoStack.length}
+                onClick={handleTimelineUndo}
+              >
+                <Undo2 size={13} />
+              </button>
+              <button
+                type="button"
                 className="fc-tl-icon-btn is-danger"
                 title="删除片段"
                 disabled={!selectedClip}
@@ -523,7 +1060,6 @@ export default function FlowTimelineDrawer() {
               </button>
             </div>
 
-            {/* 中：雕塑播控台 */}
             <div className="fc-tl-transport">
               <button
                 type="button"
@@ -549,7 +1085,6 @@ export default function FlowTimelineDrawer() {
               />
             </div>
 
-            {/* 右：收敛式导出二级菜单 + 关闭 */}
             <div className="fc-tl-group">
               <div ref={exportWrapRef} className="fc-tl-export-wrap">
                 <button
@@ -599,7 +1134,6 @@ export default function FlowTimelineDrawer() {
             </div>
           </div>
 
-          {/* 可展开字幕输入条 */}
           <AnimatePresence>
             {subEditorOpen && (
               <motion.div
@@ -632,13 +1166,22 @@ export default function FlowTimelineDrawer() {
             <div className="fc-tl-monitor-pane">
               <div className="fc-tl-monitor">
                 {activeVideoClip?.url ? (
-                  <video
-                    ref={videoRef}
-                    src={resolveMediaUrl(activeVideoClip.url)}
-                    muted
-                    playsInline
-                    className="fc-tl-monitor-vid"
-                  />
+                  isImageClip(activeVideoClip) ? (
+                    <img
+                      src={resolveMediaUrl(activeVideoClip.url)}
+                      alt={activeVideoClip.title}
+                      className="fc-tl-monitor-vid"
+                    />
+                  ) : (
+                    <video
+                      ref={videoRef}
+                      src={resolveMediaUrl(activeVideoClip.url)}
+                      muted={Boolean(videoTrack?.muted)}
+                      playsInline
+                      preload="metadata"
+                      className="fc-tl-monitor-vid"
+                    />
+                  )
                 ) : (
                   <span className="fc-tl-monitor-idle" aria-hidden="true" />
                 )}
@@ -646,6 +1189,20 @@ export default function FlowTimelineDrawer() {
                   <div className="fc-tl-sub-overlay">{activeSubClip.text || activeSubClip.title}</div>
                 )}
               </div>
+              {activeAudioByTrack.map((item) =>
+                item.clip?.url ? (
+                  <audio
+                    key={item.trackId}
+                    ref={(el) => {
+                      if (el) audioRefs.current.set(item.trackId, el)
+                      else audioRefs.current.delete(item.trackId)
+                    }}
+                    src={resolveMediaUrl(item.clip.url)}
+                    preload="metadata"
+                    style={{ display: 'none' }}
+                  />
+                ) : null,
+              )}
             </div>
 
             <div className="fc-tl-tracks-scroll">
@@ -653,7 +1210,6 @@ export default function FlowTimelineDrawer() {
                 className="fc-tl-tracks-inner"
                 style={{ minWidth: Math.max(640, Math.round(totalDuration * pxPerSec) + 140) }}
               >
-                {/* 60fps 可拖拽标尺 */}
                 <div ref={rulerRef} className="fc-tl-ruler" onMouseDown={handleRulerMouseDown}>
                   {Array.from({ length: Math.ceil(totalDuration) + 1 }, (_, sec) => (
                     <span
@@ -682,18 +1238,33 @@ export default function FlowTimelineDrawer() {
                         )}
                       </span>
                       <span className="fc-tl-track-name">{tr.name}</span>
+                      {tr.type === 'VIDEO' && (
+                        <button
+                          type="button"
+                          className={`fc-tl-mute-btn ${tr.muted ? 'is-off' : ''}`}
+                          title={tr.muted ? '开启原声' : '静音原声'}
+                          onClick={() => {
+                            const next = baseTimeline.tracks.map((x) =>
+                              x.id === tr.id ? { ...x, muted: !x.muted } : x,
+                            )
+                            saveTimeline({ ...baseTimeline, tracks: next })
+                          }}
+                        >
+                          {tr.muted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className={`fc-tl-mute-btn ${tr.muted || tr.hidden ? 'is-off' : ''}`}
                         onClick={() => {
-                          const next = timeline.tracks.map((x) =>
+                          const next = baseTimeline.tracks.map((x) =>
                             x.id === tr.id
                               ? tr.type === 'AUDIO'
                                 ? { ...x, muted: !x.muted }
                                 : { ...x, hidden: !x.hidden }
                               : x,
                           )
-                          saveTimeline({ ...timeline, tracks: next })
+                          saveTimeline({ ...baseTimeline, tracks: next })
                         }}
                       >
                         {tr.type === 'AUDIO' ? (
@@ -725,7 +1296,20 @@ export default function FlowTimelineDrawer() {
                             }}
                             onMouseDown={(e) => handleClipDragStart(tr, c, e)}
                           >
-                            <span>{c.text || c.title}</span>
+                            <span
+                              className="fc-tl-clip-resize-left"
+                              title="拖动裁切入点"
+                              onMouseDown={(e) => handleClipResizeStart(tr, c, e)}
+                            />
+                            <span>
+                              {c.text || c.title}
+                              {tr.type !== 'SUBTITLE' ? ` · ${c.durationSec}s` : ''}
+                            </span>
+                            <span
+                              className="fc-tl-clip-resize"
+                              title="拖动调节时长"
+                              onMouseDown={(e) => handleClipResizeEnd(tr, c, e)}
+                            />
                           </div>
                         )
                       })}

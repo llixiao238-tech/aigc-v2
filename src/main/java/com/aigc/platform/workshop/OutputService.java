@@ -1,6 +1,8 @@
 package com.aigc.platform.workshop;
 
 import com.aigc.platform.shared.common.BusinessException;
+import com.aigc.platform.shared.common.FileController;
+import com.aigc.platform.shared.common.MediaStreamingHelper;
 import com.aigc.platform.shared.storage.AssetStorage;
 import com.aigc.platform.shared.context.UserContext;
 import com.aigc.platform.shared.task.GenerationJob;
@@ -10,8 +12,11 @@ import com.aigc.platform.shared.task.JobStatus;
 import com.aigc.platform.shared.task.JobType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -252,6 +257,24 @@ public class OutputService {
     public InputStream downloadOutput(Long outputId) {
         Output output = getOutput(outputId);
         return assetStorage.get(output.getFileRef());
+    }
+
+    /**
+     * 流式返回成品（支持 HTTP Byte-Range 206、Content-Length、ETag 与准确 MIME 类型）
+     */
+    public ResponseEntity<?> serveOutput(Output output, HttpServletRequest request, String contentDisposition) {
+        String fileRef = output.getFileRef();
+        if (fileRef == null || fileRef.isBlank() || !assetStorage.exists(fileRef)) {
+            return ResponseEntity.notFound().build();
+        }
+        MediaType guessed = FileController.guessMediaType(fileRef);
+        MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM.equals(guessed)
+                ? MediaType.parseMediaType(output.getType() == Output.Type.FRAME ? "image/png" : "video/mp4")
+                : guessed;
+        boolean immutable = MediaStreamingHelper.isImmutableUuidFilename(fileRef);
+        return MediaStreamingHelper.serveStoredFile(
+                assetStorage, fileRef, mediaType, contentDisposition, immutable, request
+        );
     }
 
     /**

@@ -117,9 +117,8 @@ public class ScriptService {
     }
 
     /**
-     * 触发 AI 剧本化（创建 Job）
+     * 触发 AI 剧本化（创建 Job；不加外层 @Transactional，避免持 DB 事务等锁与 BUSY_SNAPSHOT）
      */
-    @Transactional
     public GenerationJob triggerAiScriptize(Long projectId, String prompt, String fileContent,
                                             Integer episodeCount, Integer startEpisodeNo, String wordCountRange,
                                             Boolean syncEpisodes) {
@@ -151,11 +150,10 @@ public class ScriptService {
                     .userId(UserContext.get())
                     .input(input)
                     .build();
-            jobSubmissionGuard.assertSubmittable(job);
-            job = jobRepository.save(job);
+            GenerationJob saved = jobSubmissionGuard.checkAndSubmit(job, () -> jobRepository.save(job));
             log.info("Scriptize job created for project {} (episodes={}, wordRange={})",
                     projectId, episodeCount, wordCountRange);
-            return job;
+            return saved;
         } catch (BusinessException be) {
             throw be;
         } catch (Exception e) {
@@ -164,9 +162,8 @@ public class ScriptService {
     }
 
     /**
-     * 触发 AI 续写（创建 Job）
+     * 触发 AI 续写（创建 Job；不加外层 @Transactional，避免持 DB 事务等锁与 BUSY_SNAPSHOT）
      */
-    @Transactional
     public GenerationJob triggerAiContinue(Long scriptId, String prompt) {
         // 校验剧本存在
         getScript(scriptId);
@@ -181,10 +178,9 @@ public class ScriptService {
                     .userId(UserContext.get())
                     .input(input)
                     .build();
-            jobSubmissionGuard.assertSubmittable(job);
-            job = jobRepository.save(job);
+            GenerationJob saved = jobSubmissionGuard.checkAndSubmit(job, () -> jobRepository.save(job));
             log.info("Continue script job created for script {}", scriptId);
-            return job;
+            return saved;
         } catch (BusinessException be) {
             throw be;
         } catch (Exception e) {

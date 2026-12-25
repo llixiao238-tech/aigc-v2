@@ -17,6 +17,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -121,9 +122,8 @@ public class AssetService {
     }
 
     /**
-     * AI 生成素材（创建 Job）
+     * AI 生成素材（创建 Job；不加外层 @Transactional，避免持 DB 事务等锁与 BUSY_SNAPSHOT）
      */
-    @Transactional
     public GenerationJob generateAsset(Long projectId, String prompt, Asset.Category category,
                                        Long settingId, String model) {
         try {
@@ -151,10 +151,9 @@ public class AssetService {
                     .userId(UserContext.get())
                     .input(input)
                     .build();
-            jobSubmissionGuard.assertSubmittable(job);
-            job = jobRepository.save(job);
+            GenerationJob saved = jobSubmissionGuard.checkAndSubmit(job, () -> jobRepository.save(job));
             log.info("Generate asset job created for project {}", projectId);
-            return job;
+            return saved;
         } catch (BusinessException be) {
             throw be;
         } catch (Exception e) {
@@ -169,6 +168,10 @@ public class AssetService {
     public Asset importFromLibrary(Long projectId, Long libraryAssetId) {
         Asset source = assetRepository.findById(libraryAssetId)
                 .orElseThrow(() -> new BusinessException("NOT_FOUND", "素材库素材不存在: " + libraryAssetId));
+        Long uid = UserContext.get();
+        if (source.getOwnerId() != null && (uid == null || !Objects.equals(source.getOwnerId(), uid))) {
+            throw new BusinessException("FORBIDDEN", "无权导入他人的个人素材");
+        }
 
         // 逻辑复制：fileRef 共享同一个文件引用，sourceLibraryAssetId 记源
         Asset copy = Asset.builder()

@@ -1,6 +1,7 @@
 package com.aigc.platform.workshop;
 
 import com.aigc.platform.shared.common.BusinessException;
+import com.aigc.platform.shared.common.MediaStreamingHelper;
 import com.aigc.platform.shared.storage.AssetStorage;
 import com.aigc.platform.shared.context.UserContext;
 import com.aigc.platform.shared.task.GenerationJob;
@@ -9,14 +10,13 @@ import com.aigc.platform.shared.task.JobSubmissionGuard;
 import com.aigc.platform.shared.task.JobStatus;
 import com.aigc.platform.shared.task.JobType;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -224,10 +224,11 @@ public class EpisodeController {
                     .userId(UserContext.get())
                     .input(objectMapper.writeValueAsString(input))
                     .build();
-            jobSubmissionGuard.assertSubmittable(job);
-            job = jobRepository.save(job);
+            GenerationJob saved = jobSubmissionGuard.checkAndSubmit(job, () -> jobRepository.save(job));
 
-            return ResponseEntity.ok(Map.of("jobId", job.getId(), "status", job.getStatus().name()));
+            return ResponseEntity.ok(Map.of("jobId", saved.getId(), "status", saved.getStatus().name()));
+        } catch (BusinessException be) {
+            throw be;
         } catch (Exception e) {
             log.error("Failed to compose episode {}: {}", eid, e.getMessage(), e);
             return ResponseEntity.internalServerError().body(Map.of("error", e.getMessage()));
@@ -254,10 +255,10 @@ public class EpisodeController {
     }
 
     /**
-     * 下载合成后的剧集视频
+     * 下载合成后的剧集视频（流式输出 + HTTP Range 断点续传，不把成片读入 JVM 堆）
      */
     @GetMapping("/api/workshop/episodes/{eid}/download-composed")
-    public ResponseEntity<?> downloadComposed(@PathVariable Long eid) {
+    public ResponseEntity<?> downloadComposed(@PathVariable Long eid, HttpServletRequest request) {
         guard.checkEpisode(eid);
         List<GenerationJob> jobs = jobRepository.findByTargetTypeAndTargetIdOrderByCreatedAtDesc("EPISODE", eid);
         if (jobs.isEmpty() || jobs.get(0).getStatus() != JobStatus.SUCCEEDED || jobs.get(0).getResult() == null) {
@@ -269,19 +270,19 @@ public class EpisodeController {
             // JSON 列表模式，返回每个视频的下载链接
             return ResponseEntity.ok(Map.of("type", "list", "videos", result));
         }
-        // 文件引用模式，返回文件流
-        try {
-            InputStream in = assetStorage.get(result);
-            if (in == null) {
-                return ResponseEntity.badRequest().body(Map.of("error", "合成文件不存在"));
-            }
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"episode-" + eid + "-composed.mp4\"")
-                    .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                    .body(in.readAllBytes());
-        } catch (Exception e) {
-            return ResponseEntity.internalServerError().body(Map.of("error", e.getMessage()));
+        if (!assetStorage.exists(result)) {
+            return ResponseEntity.badRequest().body(Map.of("error", "合成文件不存在"));
         }
+        String disposition = "attachment; filename=\"episode-" + eid + "-composed.mp4\"";
+        boolean immutable = MediaStreamingHelper.isImmutableUuidFilename(result);
+        return MediaStreamingHelper.serveStoredFile(
+                assetStorage,
+                result,
+                MediaType.parseMediaType("video/mp4"),
+                disposition,
+                immutable,
+                request
+        );
     }
 
     /**

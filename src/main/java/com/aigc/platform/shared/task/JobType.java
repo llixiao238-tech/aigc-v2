@@ -92,5 +92,8 @@ public enum JobType {
     WORKSPACE_GENERATE_IMAGE,
 
     /** 统一工作台：节点生视频（Agent 或工作台直接发起，结果回写 WorkspaceNode.takes） */
-    WORKSPACE_GENERATE_VIDEO
+    WORKSPACE_GENERATE_VIDEO,
+
+    /** 统一工作台：节点语音合成（画布 audio.tts 直接发起，结果通过 SSE 回写画布节点） */
+    WORKSPACE_GENERATE_AUDIO
 }

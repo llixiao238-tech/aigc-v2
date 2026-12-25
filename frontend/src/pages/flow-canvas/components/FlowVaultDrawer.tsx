@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Link } from 'react-router-dom'
+import { useShallow } from 'zustand/react/shallow'
 import { AnimatePresence, motion } from 'motion/react'
-import { api } from '../../../api/client'
+import { fetchLibraryAssets, type LibraryAssetDto } from '../../../api/personalization'
 import { resolveMediaUrl } from '../../../lib/mediaUrl'
+import { usePersonalizationStore } from '../../../stores/personalizationStore'
 import { ModelBrandIcon, findModelCatalogItem } from '../../workspace/modelCatalog'
 import {
   getNodeModality,
@@ -49,11 +52,35 @@ interface VaultCtxState {
   flyout?: 'new' | 'move' | null
 }
 
-interface LibraryAssetItem {
-  id: number
-  name: string
-  category: string
-  fileRef: string
+const IP_KIND_LABEL: Record<string, string> = {
+  CHARACTER: '角色',
+  STYLE: '风格',
+  SCENE: '场景',
+  PROP: '道具',
+  VOICE: '声音',
+}
+
+function resolvePersonalAssetModality(asset: LibraryAssetDto): 'IMAGE' | 'VIDEO' | 'AUDIO' {
+  const ipk = String(asset.ipKind || '').toUpperCase()
+  const cat = String(asset.category || '').toUpperCase()
+  const ct = String(asset.contentType || '').toLowerCase()
+  const ref = String(asset.fileRef || '')
+  if (ipk === 'VOICE' || cat === 'AUDIO' || ct.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(ref)) {
+    return 'AUDIO'
+  }
+  if (ct.startsWith('video/') || /\.(mp4|mov|webm|mkv|m4v)$/i.test(ref)) {
+    return 'VIDEO'
+  }
+  return 'IMAGE'
+}
+
+function personalAssetMediaUrl(asset: LibraryAssetDto): string {
+  const ref = (asset.fileRef || '').trim()
+  if (!ref) return ''
+  if (ref.startsWith('http://') || ref.startsWith('https://') || ref.startsWith('/')) {
+    return resolveMediaUrl(ref)
+  }
+  return resolveMediaUrl(`/api/files/${ref}`)
 }
 
 function docExcerpt(node: WorkspaceNode): string {
@@ -74,21 +101,9 @@ function docExcerpt(node: WorkspaceNode): string {
  * - 右键并排二级浮层（新建子分组/文档 · 移动到容器 · 喜欢 · 副本 · 资产库双向同步 · 规格气泡）
  * - 单击即暗房预览 / 文档就地编辑，双击即投放画布，Ctrl/Cmd 多选批量操作，支持桌面拖入上传
  */
+const EMPTY_CANVAS_NODES: ReturnType<typeof useCanvasGraphStore.getState>['nodes'] = []
+
 export default function FlowVaultDrawer() {
-  const {
-    projectId,
-    materials,
-    uploadToVault,
-    createVaultFolder,
-    createVaultDoc,
-    updateVaultNode,
-    duplicateVaultNode,
-    deleteVaultNode,
-    batchDeleteVaultNodes,
-    importLibraryAssets,
-    saveVaultNodeToGlobalLibrary,
-  } = useCanvasVaultStore()
-  const { addSourceFromMaterial, rebuildRecipeOnCanvas, nodes, requestCamera } = useCanvasGraphStore()
   const {
     vaultDrawerOpen,
     setVaultDrawerOpen,
@@ -101,13 +116,69 @@ export default function FlowVaultDrawer() {
     openConfirm,
     sendNodesToTimeline,
     showToast,
-  } = useCanvasUiStore()
+  } = useCanvasUiStore(
+    useShallow((s) => ({
+      vaultDrawerOpen: s.vaultDrawerOpen,
+      setVaultDrawerOpen: s.setVaultDrawerOpen,
+      vaultLayout: s.vaultLayout,
+      setVaultLayout: s.setVaultLayout,
+      vaultSearch: s.vaultSearch,
+      setVaultSearch: s.setVaultSearch,
+      vaultHighlightId: s.vaultHighlightId,
+      openWebcamCapture: s.openWebcamCapture,
+      openConfirm: s.openConfirm,
+      sendNodesToTimeline: s.sendNodesToTimeline,
+      showToast: s.showToast,
+    })),
+  )
+  const {
+    projectId,
+    materials,
+    uploadToVault,
+    createVaultFolder,
+    createVaultDoc,
+    updateVaultNode,
+    duplicateVaultNode,
+    deleteVaultNode,
+    batchDeleteVaultNodes,
+    importLibraryAssets,
+    saveVaultNodeToGlobalLibrary,
+  } = useCanvasVaultStore(
+    useShallow((s) => ({
+      projectId: s.projectId,
+      materials: s.materials,
+      uploadToVault: s.uploadToVault,
+      createVaultFolder: s.createVaultFolder,
+      createVaultDoc: s.createVaultDoc,
+      updateVaultNode: s.updateVaultNode,
+      duplicateVaultNode: s.duplicateVaultNode,
+      deleteVaultNode: s.deleteVaultNode,
+      batchDeleteVaultNodes: s.batchDeleteVaultNodes,
+      importLibraryAssets: s.importLibraryAssets,
+      saveVaultNodeToGlobalLibrary: s.saveVaultNodeToGlobalLibrary,
+    })),
+  )
+  const { addSourceFromMaterial, addSourceFromLibraryAsset, rebuildRecipeOnCanvas, nodes, requestCamera } =
+    useCanvasGraphStore(
+      useShallow((s) => ({
+        addSourceFromMaterial: s.addSourceFromMaterial,
+        addSourceFromLibraryAsset: s.addSourceFromLibraryAsset,
+        rebuildRecipeOnCanvas: s.rebuildRecipeOnCanvas,
+        nodes: vaultDrawerOpen ? s.nodes : EMPTY_CANVAS_NODES,
+        requestCamera: s.requestCamera,
+      })),
+    )
+  const personalAssets = usePersonalizationStore((s) => s.personalAssets)
+  const personalLoaded = usePersonalizationStore((s) => s.loaded)
+  const ensurePersonalLoaded = usePersonalizationStore((s) => s.ensureLoaded)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadParentRef = useRef<number | null>(null)
   const addMenuWrapRef = useRef<HTMLDivElement>(null)
   const clickTimerRef = useRef<number | null>(null)
 
+  const [vaultScope, setVaultScope] = useState<'project' | 'personal'>('project')
+  const [previewPersonalAsset, setPreviewPersonalAsset] = useState<LibraryAssetDto | null>(null)
   const [collapsedIds, setCollapsedIds] = useState<Record<number, boolean>>({})
   const [recentFolderIds, setRecentFolderIds] = useState<number[]>([])
   const [recentOpen, setRecentOpen] = useState(false)
@@ -128,7 +199,7 @@ export default function FlowVaultDrawer() {
   >(null)
   const [libModal, setLibModal] = useState<{
     parentId: number | null
-    items: LibraryAssetItem[]
+    items: LibraryAssetDto[]
     loading: boolean
     picked: number[]
   } | null>(null)
@@ -145,6 +216,12 @@ export default function FlowVaultDrawer() {
     if (!previewNode || previewNode.nodeType !== 'DOCUMENT') return
     setDocDraft(typeof previewNode.content?.markdown === 'string' ? previewNode.content.markdown : previewNode.description || '')
   }, [previewNode?.id])
+
+  useEffect(() => {
+    if (vaultDrawerOpen && vaultScope === 'personal') {
+      void ensurePersonalLoaded()
+    }
+  }, [vaultDrawerOpen, vaultScope, ensurePersonalLoaded])
 
   // 高亮定位素材：自动展开所有祖先分组并滚动居中
   useEffect(() => {
@@ -187,7 +264,8 @@ export default function FlowVaultDrawer() {
         setInfoPop(null)
         setAddMenuOpen(false)
         setNameModal(null)
-        if (previewNodeId != null) setPreviewNodeId(null)
+        if (previewPersonalAsset) setPreviewPersonalAsset(null)
+        else if (previewNodeId != null) setPreviewNodeId(null)
         else if (libModal) setLibModal(null)
       }
     }
@@ -199,7 +277,7 @@ export default function FlowVaultDrawer() {
       window.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey)
     }
-  }, [addMenuOpen, previewNodeId, libModal])
+  }, [addMenuOpen, previewNodeId, previewPersonalAsset, libModal])
 
   // 树形映射
   const childrenMap = useMemo(() => {
@@ -246,6 +324,19 @@ export default function FlowVaultDrawer() {
     }
     return false
   }
+
+  const filteredPersonalAssets = useMemo(() => {
+    if (!qLower) return personalAssets
+    return personalAssets.filter((a) => {
+      if ((a.name || '').toLowerCase().includes(qLower)) return true
+      if ((a.description || '').toLowerCase().includes(qLower)) return true
+      const roleLbl = a.ipKind ? IP_KIND_LABEL[String(a.ipKind).toUpperCase()] || '' : ''
+      if (roleLbl && roleLbl.includes(qLower)) return true
+      if (Array.isArray(a.tags) && a.tags.some((t) => String(t).toLowerCase().includes(qLower))) return true
+      if (typeof a.tags === 'string' && a.tags.toLowerCase().includes(qLower)) return true
+      return false
+    })
+  }, [personalAssets, qLower])
 
   const allMatchingLeaves = useMemo(() => {
     const out: WorkspaceNode[] = []
@@ -294,7 +385,7 @@ export default function FlowVaultDrawer() {
   const openLibraryPicker = async (parentId: number | null) => {
     setLibModal({ parentId, items: [], loading: true, picked: [] })
     try {
-      const assets = await api<LibraryAssetItem[]>('/api/library/assets')
+      const assets = await fetchLibraryAssets()
       setLibModal({ parentId, items: Array.isArray(assets) ? assets : [], loading: false, picked: [] })
     } catch {
       setLibModal({ parentId, items: [], loading: false, picked: [] })
@@ -383,6 +474,78 @@ export default function FlowVaultDrawer() {
     return <SculptImageIcon size={size} />
   }
 
+  const summonPersonalAsset = (asset: LibraryAssetDto) => {
+    const id = addSourceFromLibraryAsset(asset)
+    requestCamera({ kind: 'focus', nodeIds: [id], restrained: true })
+    showToast(`已放到画布：${asset.name}`)
+  }
+
+  const renderPersonalAssetCard = (asset: LibraryAssetDto) => {
+    const kind = resolvePersonalAssetModality(asset)
+    const url = personalAssetMediaUrl(asset)
+    const roleLabel = asset.ipKind ? IP_KIND_LABEL[String(asset.ipKind).toUpperCase()] || '' : ''
+    return (
+      <div
+        key={asset.id}
+        className="fc-vault-card"
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData('application/x-flow-library-asset', String(asset.id))
+          e.dataTransfer.effectAllowed = 'copy'
+        }}
+        onClick={(e) => {
+          e.stopPropagation()
+          if (clickTimerRef.current) window.clearTimeout(clickTimerRef.current)
+          clickTimerRef.current = window.setTimeout(() => {
+            setPreviewPersonalAsset(asset)
+          }, 170)
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation()
+          if (clickTimerRef.current) {
+            window.clearTimeout(clickTimerRef.current)
+            clickTimerRef.current = null
+          }
+          summonPersonalAsset(asset)
+        }}
+      >
+        <div className="fc-vault-thumb">
+          {url && kind === 'VIDEO' ? (
+            <video src={url} muted playsInline preload="metadata" />
+          ) : url && kind === 'IMAGE' ? (
+            <img src={resolveMediaUrl(url, { w: 320, kind: 'image' })} alt={asset.name} loading="lazy" decoding="async" />
+          ) : (
+            <span className="fc-vault-thumb-empty">{renderModalityGlyph(kind, 22)}</span>
+          )}
+
+          {Boolean(asset.pinned) && <span className="fc-v-corner-dot" title="已置顶" />}
+
+          <div className="fc-vault-hover-acts">
+            <button
+              type="button"
+              className="fc-vault-act-btn is-solid"
+              title="放入画布"
+              aria-label="放入画布"
+              onClick={(e) => {
+                e.stopPropagation()
+                summonPersonalAsset(asset)
+              }}
+            >
+              <SculptPlusIcon size={12} />
+            </button>
+          </div>
+        </div>
+
+        <div className="fc-vpersonal-foot">
+          <div className="fc-vault-cap" title={asset.name}>
+            {asset.name}
+          </div>
+          {roleLabel && <span className="fc-vpersonal-role">{roleLabel}</span>}
+        </div>
+      </div>
+    )
+  }
+
   const renderLeafCard = (mat: WorkspaceNode, compactList = false) => {
     const take = getPrimaryTake(mat)
     const kind = getNodeModality(mat)
@@ -433,7 +596,7 @@ export default function FlowVaultDrawer() {
           {take?.url && kind === 'VIDEO' ? (
             <video src={resolveMediaUrl(take.url)} muted playsInline preload="metadata" />
           ) : take?.url && kind === 'IMAGE' ? (
-            <img src={resolveMediaUrl(take.url)} alt={mat.title} loading="lazy" />
+            <img src={resolveMediaUrl(take.url, { w: 320, kind: 'image' })} alt={mat.title} loading="lazy" decoding="async" />
           ) : (
             <span className="fc-vault-thumb-empty">{renderModalityGlyph(kind, 22)}</span>
           )}
@@ -593,14 +756,14 @@ export default function FlowVaultDrawer() {
             exit={{ opacity: 0, x: 20, scale: 0.985 }}
             transition={{ type: 'spring', stiffness: 420, damping: 34, mass: 0.78 }}
             onDragOver={(e) => {
-              if (e.dataTransfer?.types?.includes('Files')) {
+              if (vaultScope === 'project' && e.dataTransfer?.types?.includes('Files')) {
                 e.preventDefault()
                 setDragOverFile(true)
               }
             }}
             onDragLeave={() => setDragOverFile(false)}
             onDrop={async (e) => {
-              if (!e.dataTransfer?.files?.length) return
+              if (vaultScope !== 'project' || !e.dataTransfer?.files?.length) return
               e.preventDefault()
               setDragOverFile(false)
               for (const f of Array.from(e.dataTransfer.files)) {
@@ -608,139 +771,169 @@ export default function FlowVaultDrawer() {
               }
             }}
           >
-            {/* 极简顶栏：标题 + 数字 | 列表/宫格滑动开关 + 添加菜单 + 关闭 */}
+            {/* 极简顶栏：本项目 | 常驻资产 2 段切换 + 数字 | 视图与添加菜单 + 关闭 */}
             <div className="fc-drawer-head">
               <div className="fc-drawer-head-left">
-                <span className="fc-drawer-title">素材</span>
-                <span className="fc-drawer-cnt tabular">{leafCount}</span>
+                <div className="fc-vault-scope-seg" role="tablist" aria-label="素材范围">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={vaultScope === 'project'}
+                    className={`fc-vault-scope-btn ${vaultScope === 'project' ? 'is-active' : ''}`}
+                    onClick={() => setVaultScope('project')}
+                  >
+                    本项目
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={vaultScope === 'personal'}
+                    className={`fc-vault-scope-btn ${vaultScope === 'personal' ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setVaultScope('personal')
+                      setSelectedIds([])
+                      setRecentOpen(false)
+                      setDragOverFile(false)
+                    }}
+                  >
+                    常驻资产
+                  </button>
+                </div>
+                <span className="fc-drawer-cnt tabular">
+                  {vaultScope === 'project' ? leafCount : filteredPersonalAssets.length}
+                </span>
               </div>
 
               <div className="fc-drawer-head-right">
-                {/* 列表 ↔ 宫格 滑动开关 */}
-                <div className="fc-seg-icon" role="tablist" aria-label="视图切换">
-                  <motion.span
-                    className="fc-seg-icon-thumb"
-                    aria-hidden="true"
-                    initial={false}
-                    animate={{ x: vaultLayout === 'list' ? 0 : 28 }}
-                    transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                  />
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={vaultLayout === 'list'}
-                    title="分组列表"
-                    onClick={() => setVaultLayout('list')}
-                  >
-                    <SculptListIcon size={13} active={vaultLayout === 'list'} />
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={vaultLayout === 'grid'}
-                    title="视觉宫格"
-                    onClick={() => setVaultLayout('grid')}
-                  >
-                    <SculptGridIcon size={13} active={vaultLayout === 'grid'} />
-                  </button>
-                </div>
-
-                {/* 收敛式 + 操作二级浮层 */}
-                <div ref={addMenuWrapRef} className="fc-vault-add-wrap">
-                  <button
-                    type="button"
-                    className={`fc-drawer-icon-btn is-accent ${addMenuOpen ? 'is-open' : ''}`}
-                    title="添加或导入"
-                    aria-label="添加或导入"
-                    aria-expanded={addMenuOpen}
-                    onClick={() => setAddMenuOpen((v) => !v)}
-                  >
-                    <SculptPlusIcon size={14} />
-                  </button>
-
-                  <AnimatePresence>
-                    {addMenuOpen && (
-                      <motion.div
-                        className="fc-vault-add-menu"
-                        role="menu"
-                        initial={{ opacity: 0, y: -6, scale: 0.95 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: -4, scale: 0.96 }}
-                        transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
+                {vaultScope === 'project' && (
+                  <>
+                    {/* 列表 ↔ 宫格 滑动开关 */}
+                    <div className="fc-seg-icon" role="tablist" aria-label="视图切换">
+                      <motion.span
+                        className="fc-seg-icon-thumb"
+                        aria-hidden="true"
+                        initial={false}
+                        animate={{ x: vaultLayout === 'list' ? 0 : 28 }}
+                        transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                      />
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={vaultLayout === 'list'}
+                        title="分组列表"
+                        onClick={() => setVaultLayout('list')}
                       >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="fc-ctx-item"
-                          onClick={() => {
-                            setAddMenuOpen(false)
-                            triggerUpload(null)
-                          }}
-                        >
-                          <span className="fc-ctx-left"><SculptUploadIcon size={14} /><span>上传本地</span></span>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="fc-ctx-item"
-                          onClick={() => {
-                            setAddMenuOpen(false)
-                            openWebcamCapture(null, 'vault')
-                          }}
-                        >
-                          <span className="fc-ctx-left"><SculptCameraIcon size={14} /><span>录制视频</span></span>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="fc-ctx-item"
-                          onClick={() => {
-                            setAddMenuOpen(false)
-                            void openLibraryPicker(null)
-                          }}
-                        >
-                          <span className="fc-ctx-left"><SculptLibraryIcon size={14} /><span>从资产库导入</span></span>
-                        </button>
-                        <div className="fc-ctx-sep" />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="fc-ctx-item"
-                          onClick={() => {
-                            setAddMenuOpen(false)
-                            setNameModal({ kind: 'new-folder', parentId: null, value: '' })
-                          }}
-                        >
-                          <span className="fc-ctx-left"><SculptFolderIcon size={14} /><span>新建分组</span></span>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="fc-ctx-item"
-                          onClick={async () => {
-                            setAddMenuOpen(false)
-                            const created = await createVaultDoc('未命名文档', null, '')
-                            if (created) setPreviewNodeId(created.id)
-                          }}
-                        >
-                          <span className="fc-ctx-left"><SculptTextIcon size={14} /><span>新建文档</span></span>
-                        </button>
-                        <div className="fc-ctx-sep" />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="fc-ctx-item"
-                          onClick={() => {
-                            setAddMenuOpen(false)
-                            handleExportZip()
-                          }}
-                        >
-                          <span className="fc-ctx-left"><SculptDownloadIcon size={14} /><span>导出打包 ZIP</span></span>
-                        </button>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
+                        <SculptListIcon size={13} active={vaultLayout === 'list'} />
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={vaultLayout === 'grid'}
+                        title="视觉宫格"
+                        onClick={() => setVaultLayout('grid')}
+                      >
+                        <SculptGridIcon size={13} active={vaultLayout === 'grid'} />
+                      </button>
+                    </div>
+
+                    {/* 收敛式 + 操作二级浮层 */}
+                    <div ref={addMenuWrapRef} className="fc-vault-add-wrap">
+                      <button
+                        type="button"
+                        className={`fc-drawer-icon-btn is-accent ${addMenuOpen ? 'is-open' : ''}`}
+                        title="添加或导入"
+                        aria-label="添加或导入"
+                        aria-expanded={addMenuOpen}
+                        onClick={() => setAddMenuOpen((v) => !v)}
+                      >
+                        <SculptPlusIcon size={14} />
+                      </button>
+
+                      <AnimatePresence>
+                        {addMenuOpen && (
+                          <motion.div
+                            className="fc-vault-add-menu"
+                            role="menu"
+                            initial={{ opacity: 0, y: -6, scale: 0.95 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: -4, scale: 0.96 }}
+                            transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="fc-ctx-item"
+                              onClick={() => {
+                                setAddMenuOpen(false)
+                                triggerUpload(null)
+                              }}
+                            >
+                              <span className="fc-ctx-left"><SculptUploadIcon size={14} /><span>上传本地</span></span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="fc-ctx-item"
+                              onClick={() => {
+                                setAddMenuOpen(false)
+                                openWebcamCapture(null, 'vault')
+                              }}
+                            >
+                              <span className="fc-ctx-left"><SculptCameraIcon size={14} /><span>录制视频</span></span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="fc-ctx-item"
+                              onClick={() => {
+                                setAddMenuOpen(false)
+                                void openLibraryPicker(null)
+                              }}
+                            >
+                              <span className="fc-ctx-left"><SculptLibraryIcon size={14} /><span>导入到本项目</span></span>
+                            </button>
+                            <div className="fc-ctx-sep" />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="fc-ctx-item"
+                              onClick={() => {
+                                setAddMenuOpen(false)
+                                setNameModal({ kind: 'new-folder', parentId: null, value: '' })
+                              }}
+                            >
+                              <span className="fc-ctx-left"><SculptFolderIcon size={14} /><span>新建分组</span></span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="fc-ctx-item"
+                              onClick={async () => {
+                                setAddMenuOpen(false)
+                                const created = await createVaultDoc('未命名文档', null, '')
+                                if (created) setPreviewNodeId(created.id)
+                              }}
+                            >
+                              <span className="fc-ctx-left"><SculptTextIcon size={14} /><span>新建文档</span></span>
+                            </button>
+                            <div className="fc-ctx-sep" />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="fc-ctx-item"
+                              onClick={() => {
+                                setAddMenuOpen(false)
+                                handleExportZip()
+                              }}
+                            >
+                              <span className="fc-ctx-left"><SculptDownloadIcon size={14} /><span>导出打包 ZIP</span></span>
+                            </button>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  </>
+                )}
 
                 <button
                   type="button"
@@ -762,7 +955,9 @@ export default function FlowVaultDrawer() {
                   placeholder="搜索…"
                   value={vaultSearch}
                   onFocus={() => {
-                    if (!vaultSearch.trim() && recentFolders.length > 0) setRecentOpen(true)
+                    if (vaultScope === 'project' && !vaultSearch.trim() && recentFolders.length > 0) {
+                      setRecentOpen(true)
+                    }
                   }}
                   onBlur={() => window.setTimeout(() => setRecentOpen(false), 160)}
                   onChange={(e) => {
@@ -782,7 +977,7 @@ export default function FlowVaultDrawer() {
                 )}
 
                 <AnimatePresence>
-                  {recentOpen && !vaultSearch.trim() && recentFolders.length > 0 && (
+                  {vaultScope === 'project' && recentOpen && !vaultSearch.trim() && recentFolders.length > 0 && (
                     <motion.div
                       className="fc-vrecent-pop"
                       initial={{ opacity: 0, y: -4, scale: 0.97 }}
@@ -818,7 +1013,7 @@ export default function FlowVaultDrawer() {
                 </AnimatePresence>
               </div>
 
-              {vaultLayout === 'list' && allContainers.length > 0 && (
+              {vaultScope === 'project' && vaultLayout === 'list' && allContainers.length > 0 && (
                 <button
                   type="button"
                   className="fc-drawer-icon-btn"
@@ -841,7 +1036,7 @@ export default function FlowVaultDrawer() {
 
             {/* 多选批量操作条 */}
             <AnimatePresence>
-              {selectedIds.length > 1 && (
+              {vaultScope === 'project' && selectedIds.length > 1 && (
                 <motion.div
                   className="fc-vbulk-bar"
                   initial={{ height: 0, opacity: 0 }}
@@ -903,11 +1098,35 @@ export default function FlowVaultDrawer() {
               }}
               onMouseLeave={() => setShowZoom(false)}
               onContextMenu={(e) => {
+                if (vaultScope !== 'project') return
                 if ((e.target as HTMLElement).closest('.fc-vault-card, .fc-vdoc-row, .fc-vfolder-head')) return
                 openCtx(e, 'blank')
               }}
             >
-              {allMatchingLeaves.length === 0 && rootFolders.length === 0 ? (
+              {vaultScope === 'personal' ? (
+                !personalLoaded && personalAssets.length === 0 ? (
+                  <div className="fc-vault-empty">
+                    <span className="fc-vpersonal-empty-text">载入中…</span>
+                  </div>
+                ) : filteredPersonalAssets.length === 0 ? (
+                  <div className="fc-vault-empty">
+                    <SculptLibraryIcon size={26} />
+                    <span className="fc-vpersonal-empty-text">
+                      {qLower ? '未找到匹配常驻资产' : '还没有常驻资产'}
+                    </span>
+                    <Link to="/library?tab=assets" className="fc-vpersonal-link">
+                      <span>管理常驻资产 ↗</span>
+                    </Link>
+                  </div>
+                ) : (
+                  <div
+                    className="fc-vault-grid"
+                    style={{ ['--fc-vcol-min' as string]: `${Math.round(134 * mediaScale)}px` }}
+                  >
+                    {filteredPersonalAssets.map((a) => renderPersonalAssetCard(a))}
+                  </div>
+                )
+              ) : allMatchingLeaves.length === 0 && rootFolders.length === 0 ? (
                 <div className="fc-vault-empty">
                   <SculptFolderIcon size={28} />
                   <div className="fc-vault-empty-acts">
@@ -915,9 +1134,9 @@ export default function FlowVaultDrawer() {
                       <SculptUploadIcon size={13} />
                       <span>上传</span>
                     </button>
-                    <button type="button" className="fc-empty-chip" onClick={() => void openLibraryPicker(null)}>
+                    <button type="button" className="fc-empty-chip" onClick={() => setVaultScope('personal')}>
                       <SculptLibraryIcon size={13} />
-                      <span>资产库</span>
+                      <span>常驻资产</span>
                     </button>
                   </div>
                 </div>
@@ -1333,8 +1552,8 @@ export default function FlowVaultDrawer() {
                 ) : (
                   libModal.items.map((item) => {
                     const picked = libModal.picked.includes(item.id)
-                    const isVid = item.category === 'VIDEO' || item.category === 'WORK'
-                    const url = item.fileRef ? resolveMediaUrl(`/api/files/${item.fileRef}`) : ''
+                    const kind = resolvePersonalAssetModality(item)
+                    const url = personalAssetMediaUrl(item)
                     return (
                       <button
                         key={item.id}
@@ -1354,7 +1573,13 @@ export default function FlowVaultDrawer() {
                         }
                       >
                         <span className="fc-lib-thumb">
-                          {url && !isVid ? <img src={url} alt="" /> : renderModalityGlyph(isVid ? 'VIDEO' : 'IMAGE', 16)}
+                          {url && kind === 'IMAGE' ? (
+                            <img src={resolveMediaUrl(url, { w: 256, kind: 'image' })} alt="" loading="lazy" decoding="async" />
+                          ) : url && kind === 'VIDEO' ? (
+                            <video src={url} muted playsInline preload="metadata" />
+                          ) : (
+                            renderModalityGlyph(kind, 16)
+                          )}
                         </span>
                         <span className="fc-lib-name">{item.name}</span>
                         {picked && <SculptCheckIcon size={13} className="fc-lib-chk" />}
@@ -1471,6 +1696,61 @@ export default function FlowVaultDrawer() {
                   }
                   if (take?.url && kind === 'AUDIO') {
                     return <audio src={resolveMediaUrl(take.url)} controls style={{ width: '80%' }} />
+                  }
+                  return <div className="fc-lib-empty">{renderModalityGlyph(kind, 32)}</div>
+                })()}
+              </div>
+            </motion.div>
+          </div>,
+          document.body,
+        )}
+      {/* 常驻资产单击暗房预览模态 */}
+      {previewPersonalAsset &&
+        createPortal(
+          <div className="fc-backdrop" onClick={() => setPreviewPersonalAsset(null)}>
+            <motion.div
+              className="fc-modal fc-vpreview-modal"
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="fc-modal-head">
+                <strong>{previewPersonalAsset.name}</strong>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="fc-hdr-pill"
+                    style={{ height: 30, padding: '0 12px', fontSize: 12 }}
+                    onClick={() => {
+                      summonPersonalAsset(previewPersonalAsset)
+                      setPreviewPersonalAsset(null)
+                    }}
+                  >
+                    <SculptPlusIcon size={12} />
+                    <span>放入画布</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="fc-drawer-icon-btn"
+                    onClick={() => setPreviewPersonalAsset(null)}
+                  >
+                    <SculptCloseIcon size={13} />
+                  </button>
+                </div>
+              </div>
+              <div className="fc-vpreview-body">
+                {(() => {
+                  const kind = resolvePersonalAssetModality(previewPersonalAsset)
+                  const url = personalAssetMediaUrl(previewPersonalAsset)
+                  if (url && kind === 'VIDEO') {
+                    return <video className="fc-vpreview-media" src={url} controls autoPlay loop playsInline />
+                  }
+                  if (url && kind === 'IMAGE') {
+                    return <img className="fc-vpreview-media" src={url} alt={previewPersonalAsset.name} />
+                  }
+                  if (url && kind === 'AUDIO') {
+                    return <audio src={url} controls style={{ width: '80%' }} />
                   }
                   return <div className="fc-lib-empty">{renderModalityGlyph(kind, 32)}</div>
                 })()}

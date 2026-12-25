@@ -1,27 +1,39 @@
 package com.aigc.platform.shared;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 启动时数据库 Schema 迁移入口。
  * SQLite 不支持修改既有 CHECK 约束等 DDL，历史遗留结构问题在此统一修复。
  */
 @Component
+@Order(1)
 public class DatabaseMigrationRunner implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DatabaseMigrationRunner.class);
+    private static final DateTimeFormatter SQLITE_TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
+    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 
     private final DataSource dataSource;
 
@@ -48,6 +60,8 @@ public class DatabaseMigrationRunner implements ApplicationRunner {
         migrateUserModelConfigToCustom();
         stripSeedanceBrandPrefix();
         ensureFlowCanvasColumns();
+        ensurePersonalizationAndLibraryColumns();
+        migrateLegacyWorkshopSkillsToLibrary();
     }
 
     /** 展示名统一：去掉 Seedance 模型前的 Doubao 前缀（含历史自定义模型） */
@@ -551,6 +565,201 @@ public class DatabaseMigrationRunner implements ApplicationRunner {
         } catch (Exception e) {
             log.warn("Schema 迁移: Flow 画布版本/并行任务索引补齐失败 - {}", e.getMessage());
         }
+    }
+
+    /**
+     * 个性化模块（Personal Skills + Personal Assets/IP）增量列与索引补齐（100% 可空、零 CHECK 修改、幂等）
+     * 注意：绝不在持有外层 Connection 时嵌套调用 ensureColumnExists，防止单连接 SQLite 连接池死锁。
+     */
+    private void ensurePersonalizationAndLibraryColumns() {
+        try {
+            if (tableExists("skill_library_item")) {
+                ensureColumnExists("skill_library_item", "owner_id", "BIGINT");
+                ensureColumnExists("skill_library_item", "skill_type", "VARCHAR(24)");
+                ensureColumnExists("skill_library_item", "prompt_fragment", "TEXT");
+                ensureColumnExists("skill_library_item", "ref_assets_json", "TEXT");
+                ensureColumnExists("skill_library_item", "default_params_json", "TEXT");
+                ensureColumnExists("skill_library_item", "forked_from_id", "BIGINT");
+                try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+                    s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_skill_library_owner ON skill_library_item (owner_id)");
+                }
+            }
+            if (tableExists("asset")) {
+                ensureColumnExists("asset", "owner_id", "BIGINT");
+                ensureColumnExists("asset", "ip_kind", "VARCHAR(24)");
+                ensureColumnExists("asset", "description", "VARCHAR(240)");
+                ensureColumnExists("asset", "pinned", "INTEGER");
+                ensureColumnExists("asset", "source_project_id", "BIGINT");
+                ensureColumnExists("asset", "meta_json", "TEXT");
+                try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+                    s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_asset_scope_owner_kind ON asset (scope, owner_id, ip_kind)");
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Schema 迁移: 个性化模块列/索引补齐失败 - {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 一次性幂等迁移：将旧版 workshop `skill` 表中用户自建的风格预设复制到统一 `skill_library_item` 表（skill_type='STYLE'）。
+     * 仅在 `skill` 与 `skill_library_item` 均存在且对应 `external_id` 尚未写入时执行。
+     */
+    private void migrateLegacyWorkshopSkillsToLibrary() {
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            if (!tableExists(c, "skill") || !tableExists(c, "skill_library_item")) {
+                return;
+            }
+            Set<String> existingExtIds = new HashSet<>();
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT external_id FROM skill_library_item WHERE external_id LIKE 'usr_%_legacy_%'")) {
+                while (rs.next()) {
+                    existingExtIds.add(rs.getString(1));
+                }
+            }
+
+            List<Object[]> legacyRows = new ArrayList<>();
+            String selectSql = "SELECT id, owner_id, name, description, prompt_fragment, "
+                    + "default_model, default_resolution, default_duration, applies_to, preview_ref, "
+                    + "created_at, updated_at "
+                    + "FROM skill WHERE owner_id IS NOT NULL AND (is_system = 0 OR is_system IS NULL)";
+            try (ResultSet rs = s.executeQuery(selectSql)) {
+                while (rs.next()) {
+                    legacyRows.add(new Object[]{
+                            rs.getLong("id"),
+                            rs.getLong("owner_id"),
+                            rs.getString("name"),
+                            rs.getString("description"),
+                            rs.getString("prompt_fragment"),
+                            rs.getString("default_model"),
+                            rs.getString("default_resolution"),
+                            rs.getObject("default_duration"),
+                            rs.getString("applies_to"),
+                            rs.getString("preview_ref"),
+                            rs.getString("created_at"),
+                            rs.getString("updated_at")
+                    });
+                }
+            }
+            if (legacyRows.isEmpty()) {
+                return;
+            }
+
+            String now = LocalDateTime.now().format(SQLITE_TS_FMT);
+            String insertSql = "INSERT INTO skill_library_item ("
+                    + "external_id, name, description, cover_url, content_md, ref_count, token_estimate, "
+                    + "owner_id, skill_type, prompt_fragment, default_params_json, created_at, updated_at"
+                    + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)";
+
+            int inserted = 0;
+            c.setAutoCommit(false);
+            try (PreparedStatement ps = c.prepareStatement(insertSql)) {
+                for (Object[] row : legacyRows) {
+                    long id = (Long) row[0];
+                    long ownerId = (Long) row[1];
+                    String externalId = "usr_" + ownerId + "_legacy_" + id;
+                    if (existingExtIds.contains(externalId)) {
+                        continue;
+                    }
+                    String name = row[2] != null && !((String) row[2]).isBlank()
+                            ? ((String) row[2]).trim()
+                            : ("个人风格 #" + id);
+                    String description = (String) row[3];
+                    String promptFragment = (String) row[4];
+                    String defaultModel = (String) row[5];
+                    String defaultResolution = (String) row[6];
+                    Integer defaultDuration = row[7] instanceof Number n ? n.intValue() : null;
+                    String appliesTo = (String) row[8];
+                    String previewRef = (String) row[9];
+                    String createdAt = normalizeSqliteTimestamp((String) row[10], now);
+                    String updatedAt = normalizeSqliteTimestamp((String) row[11], createdAt);
+
+                    String coverUrl = null;
+                    if (previewRef != null && !previewRef.isBlank()) {
+                        String p = previewRef.trim();
+                        if (p.startsWith("http://") || p.startsWith("https://") || p.startsWith("/api/files/")) {
+                            coverUrl = p;
+                        } else {
+                            coverUrl = "/api/files/" + p;
+                        }
+                    }
+
+                    String defaultParamsJson = null;
+                    Map<String, Object> params = new LinkedHashMap<>();
+                    if (defaultModel != null && !defaultModel.isBlank()) params.put("model", defaultModel.trim());
+                    if (defaultResolution != null && !defaultResolution.isBlank()) params.put("resolution", defaultResolution.trim());
+                    if (defaultDuration != null) params.put("durationSec", defaultDuration);
+                    if (appliesTo != null && !appliesTo.isBlank()) params.put("appliesTo", appliesTo.trim());
+                    if (!params.isEmpty()) {
+                        defaultParamsJson = JSON_MAPPER.writeValueAsString(params);
+                    }
+
+                    ps.setString(1, externalId);
+                    ps.setString(2, name.length() > 200 ? name.substring(0, 200) : name);
+                    ps.setString(3, description);
+                    ps.setString(4, coverUrl);
+                    ps.setString(5, null);
+                    ps.setInt(6, 0);
+                    ps.setInt(7, 0);
+                    ps.setLong(8, ownerId);
+                    ps.setString(9, "STYLE");
+                    ps.setString(10, promptFragment);
+                    ps.setString(11, defaultParamsJson);
+                    ps.setString(12, createdAt);
+                    ps.setString(13, updatedAt);
+                    ps.addBatch();
+                    existingExtIds.add(externalId);
+                    inserted++;
+                }
+                if (inserted > 0) {
+                    ps.executeBatch();
+                }
+                c.commit();
+                if (inserted > 0) {
+                    log.warn("Schema 迁移: 旧版用户风格预设迁移至 skill_library_item {} 条", inserted);
+                }
+            } catch (Exception e) {
+                c.rollback();
+                throw e;
+            } finally {
+                c.setAutoCommit(true);
+            }
+        } catch (Exception e) {
+            log.warn("Schema 迁移: 旧版用户风格预设迁移跳过或失败 - {}", e.getMessage());
+        }
+    }
+
+    private boolean tableExists(String tableName) {
+        try (Connection c = dataSource.getConnection()) {
+            return tableExists(c, tableName);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean tableExists(Connection c, String tableName) {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name=?")) {
+            ps.setString(1, tableName);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String normalizeSqliteTimestamp(String raw, String fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String s = raw.trim().replace('T', ' ');
+        if (s.length() == 19) {
+            return s + ".000";
+        }
+        if (s.length() > 23) {
+            return s.substring(0, 23);
+        }
+        return s;
     }
 
     private void ensureColumnExists(String table, String column, String type) {

@@ -5,7 +5,7 @@ export const loadWorkshopPage = () => import('./pages/workshop/WorkshopPage')
 export const loadFlowCanvasPage = () => import('./pages/flow-canvas/FlowCanvasPage')
 export const loadProjectWorkspacePage = () => import('./pages/workspace/ProjectWorkspacePage')
 export const loadDirectorConsole = () => import('./pages/workshop/DirectorConsole')
-export const loadLibraryPage = () => import('./pages/LibraryPage')
+export const loadLibraryPage = () => import('./pages/library/LibraryPage')
 export const loadAccountPage = () => import('./pages/AccountPage')
 export const loadMyCoursesPanel = () => import('./pages/account/MyCoursesPanel')
 export const loadAdminPage = () => import('./pages/AdminPage')
@@ -53,7 +53,7 @@ export function shouldHideNav(pathname: string, isAuthed: boolean): boolean {
   )
 }
 
-/** 纯黑影院暗房路由（未登录态全站、/home、/workshop、新版 Flow 画布 /workshop/:id、/login、/register） */
+/** 纯黑影院暗房路由（未登录态全站、/home、/workshop、新版 Flow 画布 /workshop/:id、/library、/skills、/login、/register） */
 export function isCinemaRoute(pathname: string, isAuthed: boolean): boolean {
   return (
     !isAuthed ||
@@ -62,6 +62,8 @@ export function isCinemaRoute(pathname: string, isAuthed: boolean): boolean {
     pathname === '/workshop' ||
     pathname === '/workshop/' ||
     (/^\/workshop\/[^/]+$/.test(pathname)) ||
+    pathname.startsWith('/library') ||
+    pathname.startsWith('/skills') ||
     pathname === '/login' ||
     pathname === '/register'
   )

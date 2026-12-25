@@ -121,8 +121,23 @@ export function normalizeModelToken(raw: string): string {
     .replace(/[（()）【】\[\]「」『』"'`·,，。！？、:：;；/\\_\-\s]+/g, '')
 }
 
+const PROCESS_TOOL_CANDIDATE_MAP: Record<string, string[]> = {
+  'image.process': ['image.generate', 'image.edit'],
+  'video.process': ['video.generate', 'video.edit'],
+}
+
 function getCandidates(toolId?: string | null, kind?: string | null): ModelCatalogItem[] {
   if (toolId) {
+    const mappedToolIds = PROCESS_TOOL_CANDIDATE_MAP[toolId]
+    if (mappedToolIds) {
+      const matched = MODEL_CATALOG.filter((m) =>
+        m.toolIds.some((tid) => mappedToolIds.includes(tid)),
+      )
+      if (matched.length > 0) {
+        const ready = matched.filter((m) => m.backendReady)
+        return ready.length > 0 ? ready : matched
+      }
+    }
     const byTool = MODEL_CATALOG.filter((m) => m.toolIds.includes(toolId))
     if (byTool.length > 0) return byTool
   }

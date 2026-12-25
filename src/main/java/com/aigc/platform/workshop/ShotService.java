@@ -262,10 +262,9 @@ public class ShotService {
     }
 
     /**
-     * AI 拆分分镜（创建 SPLIT_STORYBOARD Job，可附带用户确认的 plan）
+     * AI 拆分分镜（创建 SPLIT_STORYBOARD Job，可附带用户确认的 plan；不加外层 @Transactional，避免持 DB 事务等锁与 BUSY_SNAPSHOT）
      * Phase 4（PB1）：sourceText 由前端直传（文本节点正文），随 job input 交给 Handler。
      */
-    @Transactional
     public GenerationJob aiSplitStoryboard(Long episodeId, Map<String, Object> body) {
         try {
             Map<String, Object> input = new HashMap<>();
@@ -287,12 +286,11 @@ public class ShotService {
                     .userId(UserContext.get())
                     .input(inputJson)
                     .build();
-            jobSubmissionGuard.assertSubmittable(job);
-            job = jobRepository.save(job);
+            GenerationJob saved = jobSubmissionGuard.checkAndSubmit(job, () -> jobRepository.save(job));
             log.info("Split storyboard job created for episode {} (plan={}, sourceText={})",
                     episodeId, body != null && body.containsKey("plan"),
                     input.containsKey("sourceText"));
-            return job;
+            return saved;
         } catch (BusinessException be) {
             throw be;
         } catch (Exception e) {

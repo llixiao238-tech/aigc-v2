@@ -5,8 +5,6 @@ import com.aigc.platform.workshop.ProjectAccessGuard;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.io.InputStreamResource;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -14,7 +12,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.io.InputStream;
+import java.util.Locale;
 
 /**
  * 文件预览控制器
@@ -36,7 +34,7 @@ public class FileController {
      * fileRef 路径中的 / 会被 Spring 当作多级路径，用 ** 通配匹配
      */
     @GetMapping("/**")
-    public ResponseEntity<InputStreamResource> getFile(HttpServletRequest request) {
+    public ResponseEntity<?> getFile(HttpServletRequest request) {
         // 从请求 URI 中提取 fileRef（去掉 /api/files/ 前缀）
         String uri = request.getRequestURI();
         String fileRef = uri.substring("/api/files/".length());
@@ -58,24 +56,25 @@ public class FileController {
             return ResponseEntity.notFound().build();
         }
 
-        InputStream stream = assetStorage.get(fileRef);
         MediaType mediaType = guessMediaType(fileRef);
-
-        return ResponseEntity.ok()
-                .contentType(mediaType)
-                .header(HttpHeaders.CACHE_CONTROL, "private, max-age=3600")
-                .body(new InputStreamResource(stream));
+        boolean immutable = MediaStreamingHelper.isImmutableUuidFilename(fileRef);
+        return MediaStreamingHelper.serveStoredFile(
+                assetStorage, fileRef, mediaType, null, immutable, request
+        );
     }
 
     /**
      * 按 fileRef 的 scope/ownerKey 校验归属（默认拒绝）：
      * - project/{projectId}、workspace/{projectId}、voice/{projectId}、subtitle/{projectId} 走项目隔离守卫；
      * - episode/{episodeId}、generated/{jobId} 走剧集/任务隔离守卫；
-     * - canvas/{userId} 仅本人可读；library/* 为平台公共素材（登录即可读）；
+     * - personal/{userId}、canvas/{userId} 仅本人可读；library/* 为平台历史公共素材（登录即可读）；
      * - 其余未知前缀一律拒绝，防止跨租户目录枚举。
      */
     public boolean canAccess(String fileRef, Long userId) {
-        if (fileRef == null || fileRef.isBlank() || fileRef.contains("..")) {
+        if (fileRef == null || fileRef.isBlank()
+                || fileRef.contains("..")
+                || fileRef.contains("\\")
+                || fileRef.startsWith("/")) {
             return false;
         }
         String[] parts = fileRef.split("/");
@@ -104,6 +103,7 @@ public class FileController {
                     projectAccessGuard.checkJob(jid);
                     yield true;
                 }
+                case "personal" -> userId != null && String.valueOf(userId).equals(owner);
                 case "canvas" -> userId != null && String.valueOf(userId).equals(owner);
                 case "library" -> true;
                 default -> false;
@@ -122,18 +122,33 @@ public class FileController {
     }
 
     /**
-     * 根据文件扩展名推断 MIME 类型
+     * 根据文件扩展名推断 MIME 类型（刻意不包含 .svg，防止用户上传内联 SVG 触发 XSS）
      */
-    private MediaType guessMediaType(String fileRef) {
-        String lower = fileRef.toLowerCase();
+    public static MediaType guessMediaType(String fileRef) {
+        if (fileRef == null) {
+            return MediaType.APPLICATION_OCTET_STREAM;
+        }
+        String lower = fileRef.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".png")) return MediaType.IMAGE_PNG;
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return MediaType.IMAGE_JPEG;
         if (lower.endsWith(".gif")) return MediaType.IMAGE_GIF;
         if (lower.endsWith(".webp")) return MediaType.parseMediaType("image/webp");
+        if (lower.endsWith(".avif")) return MediaType.parseMediaType("image/avif");
         if (lower.endsWith(".mp4")) return MediaType.parseMediaType("video/mp4");
         if (lower.endsWith(".webm")) return MediaType.parseMediaType("video/webm");
+        if (lower.endsWith(".mov")) return MediaType.parseMediaType("video/quicktime");
+        if (lower.endsWith(".m4v")) return MediaType.parseMediaType("video/x-m4v");
         if (lower.endsWith(".mp3")) return MediaType.parseMediaType("audio/mpeg");
         if (lower.endsWith(".wav")) return MediaType.parseMediaType("audio/wav");
+        if (lower.endsWith(".m4a")) return MediaType.parseMediaType("audio/mp4");
+        if (lower.endsWith(".aac")) return MediaType.parseMediaType("audio/aac");
+        if (lower.endsWith(".ogg")) return MediaType.parseMediaType("audio/ogg");
+        if (lower.endsWith(".flac")) return MediaType.parseMediaType("audio/flac");
+        if (lower.endsWith(".glb")) return MediaType.parseMediaType("model/gltf-binary");
+        if (lower.endsWith(".gltf")) return MediaType.parseMediaType("model/gltf+json");
+        if (lower.endsWith(".obj")) return MediaType.parseMediaType("model/obj");
+        if (lower.endsWith(".srt")) return MediaType.parseMediaType("application/x-subrip");
+        if (lower.endsWith(".vtt")) return MediaType.parseMediaType("text/vtt");
         if (lower.endsWith(".json")) return MediaType.APPLICATION_JSON;
         if (lower.endsWith(".txt")) return MediaType.TEXT_PLAIN;
         return MediaType.APPLICATION_OCTET_STREAM;

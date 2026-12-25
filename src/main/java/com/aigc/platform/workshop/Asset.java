@@ -10,7 +10,9 @@ import java.time.LocalDateTime;
  * 统一实体，通过 scope 区分归属（项目内 / 素材库）
  */
 @Entity
-@Table(name = "asset")
+@Table(name = "asset", indexes = {
+        @Index(name = "idx_asset_scope_owner_kind", columnList = "scope, owner_id, ip_kind")
+})
 @Getter
 @Setter
 @NoArgsConstructor
@@ -60,6 +62,30 @@ public class Asset {
     /** 缩略图文件引用（3D模型预览图等） */
     @Column(name = "thumbnail_ref")
     private String thumbnailRef;
+
+    /** 归属用户 ID（个人资产库租户隔离；历史公开/系统资产可为 null） */
+    @Column(name = "owner_id")
+    private Long ownerId;
+
+    /** 个人常驻 IP 类别（CHARACTER | STYLE | SCENE | PROP | VOICE；plain VARCHAR 避免 SQLite CHECK 锁死） */
+    @Column(name = "ip_kind", length = 24)
+    private String ipKind;
+
+    /** 简短一致性特征备注（<=240 字符） */
+    @Column(name = "description", length = 240)
+    private String description;
+
+    /** 是否置顶（null 视为 false） */
+    @Column(name = "pinned")
+    private Boolean pinned;
+
+    /** Copy-on-Archive 来源项目 ID（弱引用，不建外键） */
+    @Column(name = "source_project_id")
+    private Long sourceProjectId;
+
+    /** 扩展元数据 JSON（如来源弱指针、音色绑定等） */
+    @Column(name = "meta_json", columnDefinition = "TEXT")
+    private String metaJson;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     @Builder.Default

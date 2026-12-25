@@ -69,6 +69,7 @@ public class WorkspaceGenerateVideoJobHandler implements JobHandler {
             String resolution = input.path("resolution").asText("768P");
             int rawDur = input.path("durationSec").asInt(5);
             int durationSec = rawDur == -1 ? -1 : Math.max(2, Math.min(45, rawDur));
+            boolean audioOn = input.path("audioOn").asBoolean(true);
 
             List<AssetRef> references = new ArrayList<>();
             List<String> referenceLabels = new ArrayList<>();
@@ -94,6 +95,7 @@ public class WorkspaceGenerateVideoJobHandler implements JobHandler {
             params.put("aspectRatio", aspectRatio);
             params.put("resolution", resolution);
             params.put("duration", durationSec);
+            params.put("audioOn", audioOn);
             params.put("referenceLabels", referenceLabels);
 
             ModelAdapter adapter = resolveVideoAdapter(model);

@@ -2,14 +2,11 @@ package com.aigc.platform.workshop;
 
 import com.aigc.platform.shared.common.SqliteBusyRetry;
 import com.aigc.platform.shared.task.GenerationJob;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
-import org.springframework.core.io.InputStreamResource;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.io.InputStream;
 import java.util.List;
 
 /**
@@ -187,19 +184,18 @@ public class OutputController {
     }
 
     /**
-     * 下载成品
+     * 下载成品（流式输出 + Content-Length + HTTP Byte-Range 断点续传）
      */
     @GetMapping("/api/workshop/outputs/{id}/download")
-    public ResponseEntity<InputStreamResource> downloadOutput(@PathVariable Long id) {
+    public ResponseEntity<?> downloadOutput(@PathVariable Long id, HttpServletRequest request) {
         guard.checkOutput(id);
         Output output = outputService.getOutput(id);
-        InputStream stream = outputService.downloadOutput(id);
-        String contentType = output.getType() == Output.Type.FRAME ? "image/png" : "video/mp4";
-        String filename = "output-" + id + (output.getType() == Output.Type.FRAME ? ".png" : ".mp4");
-        return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(contentType))
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
-                .body(new InputStreamResource(stream));
+        String fileRef = output.getFileRef();
+        String ext = (fileRef != null && fileRef.contains("."))
+                ? fileRef.substring(fileRef.lastIndexOf('.'))
+                : (output.getType() == Output.Type.FRAME ? ".png" : ".mp4");
+        String filename = "output-" + id + ext;
+        return outputService.serveOutput(output, request, "attachment; filename=\"" + filename + "\"");
     }
 
     /**

@@ -11,8 +11,12 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 
@@ -103,36 +107,47 @@ public class WorkspaceNodeController {
     }
 
     @PostMapping("/edits/{editId}/export-video")
-    public ResponseEntity<byte[]> exportEditVideo(@PathVariable Long projectId, @PathVariable Long editId) {
+    public ResponseEntity<StreamingResponseBody> exportEditVideo(@PathVariable Long projectId, @PathVariable Long editId) {
         guard.checkProject(projectId);
-        byte[] mp4 = workspaceNodeService.exportEditVideoMp4(projectId, editId);
+        WorkspaceNodeService.TempExportFile exported = workspaceNodeService.exportEditVideoMp4File(projectId, editId);
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType("video/mp4"));
         headers.setContentDisposition(ContentDisposition.attachment()
                 .filename("export_" + projectId + "_" + editId + ".mp4", StandardCharsets.UTF_8).build());
-        return ResponseEntity.ok().headers(headers).body(mp4);
+        try {
+            headers.setContentLength(exported.size());
+        } catch (IOException e) {
+            exported.close();
+            throw new com.aigc.platform.shared.common.BusinessException("EXPORT_FAILED", "读取导出成片大小失败: " + e.getMessage());
+        }
+        StreamingResponseBody body = out -> {
+            try (exported; InputStream is = Files.newInputStream(exported.file())) {
+                is.transferTo(out);
+            }
+        };
+        return ResponseEntity.ok().headers(headers).body(body);
     }
 
     @PostMapping("/edits/{editId}/export-jianying")
-    public ResponseEntity<byte[]> exportEditJianying(@PathVariable Long projectId, @PathVariable Long editId) {
+    public ResponseEntity<StreamingResponseBody> exportEditJianying(@PathVariable Long projectId, @PathVariable Long editId) {
         guard.checkProject(projectId);
-        byte[] zip = workspaceNodeService.exportJianyingDraftZip(projectId, editId);
+        StreamingResponseBody body = workspaceNodeService.prepareJianyingDraftExport(projectId, editId);
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType("application/zip"));
         headers.setContentDisposition(ContentDisposition.attachment()
                 .filename("jianying_draft_" + projectId + "_" + editId + ".zip", StandardCharsets.UTF_8).build());
-        return ResponseEntity.ok().headers(headers).body(zip);
+        return ResponseEntity.ok().headers(headers).body(body);
     }
 
     @GetMapping("/export-project")
-    public ResponseEntity<byte[]> exportProjectFiles(@PathVariable Long projectId) {
+    public ResponseEntity<StreamingResponseBody> exportProjectFiles(@PathVariable Long projectId) {
         guard.checkProject(projectId);
-        byte[] zip = workspaceNodeService.exportProjectFilesZip(projectId);
+        StreamingResponseBody body = workspaceNodeService.prepareProjectFilesExport(projectId);
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType("application/zip"));
         headers.setContentDisposition(ContentDisposition.attachment()
                 .filename("project_" + projectId + "_files.zip", StandardCharsets.UTF_8).build());
-        return ResponseEntity.ok().headers(headers).body(zip);
+        return ResponseEntity.ok().headers(headers).body(body);
     }
 
     @GetMapping("/workflow")
@@ -192,14 +207,14 @@ public class WorkspaceNodeController {
     @PostMapping("/nodes/{nodeId}/save-to-library")
     public Asset saveNodeToLibrary(@PathVariable Long projectId, @PathVariable Long nodeId) {
         guard.checkProject(projectId);
-        return workspaceWorkflowService.saveNodeToPersonalLibrary(projectId, nodeId);
+        return workspaceWorkflowService.saveNodeToPersonalLibrary(projectId, guard.requireUserId(), nodeId);
     }
 
     @PostMapping("/import-library")
     public List<WorkspaceNode> importFromLibrary(@PathVariable Long projectId,
                                                  @RequestBody ImportLibraryRequest req) {
         guard.checkProject(projectId);
-        return workspaceWorkflowService.importFromPersonalLibrary(projectId, req.getParentId(), req.getAssetIds());
+        return workspaceWorkflowService.importFromPersonalLibrary(projectId, guard.requireUserId(), req.getParentId(), req.getAssetIds());
     }
 
     // --- DTOs ---
@@ -285,6 +300,7 @@ public class WorkspaceNodeController {
         private String aspectRatio;
         private String resolution;
         private Integer durationSec;
+        private Boolean audioOn;
         private String mode;
         /** 可选：前端已确定性解析的槽位提示，避免后端重复调 LLM 猜模式 */
         private Boolean hasStartFrame;
@@ -295,6 +311,10 @@ public class WorkspaceNodeController {
         private List<String> referenceLabels;
         /** 用户通过 / 挂载的技能 externalId，后端运行前预载技能正文 */
         private List<String> skillIds;
+        /** 可选：本画布会话静音个性化注入（品味 DNA 与默认技能） */
+        private Boolean personalizationMuted;
+        /** 可选：显式跳过个人默认激活技能 */
+        private Boolean skipDefaultSkills;
     }
 
     @Data

@@ -18,16 +18,7 @@
     <meta name="description" content="flow — 全双工语音共场画布与确定性创作流引擎" />
     <meta name="theme-color" content="#060606" />
     <title>flow · 语音共场创作画布</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <!-- Google Fonts 异步加载（不阻塞首屏渲染） -->
-    <link
-      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,200..800&family=Fraunces:ital,opsz,wght@0,9..144,300..900;1,9..144,300..900&family=Google+Sans+Code:wght@400;500;600&family=Outfit:wght@400;500;600;700&family=Syne:wght@600;700;800&display=swap"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,200..800&family=Fraunces:ital,opsz,wght@0,9..144,300..900;1,9..144,300..900&family=Google+Sans+Code:wght@400;500;600&family=Outfit:wght@400;500;600;700&family=Syne:wght@600;700;800&display=swap" /></noscript>
+    <!-- 字体完全走本地系统与 CSS 回退，避免国内访问 Google Fonts 产生连接超时或首屏抖动 -->
   </head>
   <body>
     <div id="root"></div>

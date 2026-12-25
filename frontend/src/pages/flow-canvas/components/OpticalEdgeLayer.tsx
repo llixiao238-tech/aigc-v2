@@ -1,16 +1,20 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { estimateFlowNodeBox, useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import type { FlowCanvasNode } from '../types'
 import { computeZoomLod } from '../utils/cameraFraming'
-import {
-  computeNodeOutDegree,
-  getFlowToolInputParams,
-  resolveFlowInputBindings,
-} from '../utils/nodeDerivation'
+import { computeNodeOutDegree } from '../utils/nodeDerivation'
 
 interface Props {
   draftWire: { x1: number; y1: number; x2: number; y2: number; snapped?: boolean } | null
+}
+
+interface PortOffsetEntry {
+  outDx?: number
+  outDy?: number
+  inDx?: number
+  inDy?: number
 }
 
 function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
@@ -40,6 +44,36 @@ export function measurePortWorldPos(
   }
 }
 
+function measureLocalPortOffsets(nodeEl: HTMLElement): PortOffsetEntry | null {
+  if (nodeEl.offsetWidth <= 0 || nodeEl.offsetHeight <= 0) return null
+  const nr = nodeEl.getBoundingClientRect()
+  const sx = nr.width / nodeEl.offsetWidth
+  const sy = nr.height / nodeEl.offsetHeight
+  if (sx <= 0.01 || sy <= 0.01) return null
+
+  const entry: PortOffsetEntry = {}
+  const outPort = nodeEl.querySelector<HTMLElement>('[data-port="out"]')
+  if (outPort) {
+    const pr = outPort.getBoundingClientRect()
+    if (pr.width > 0 || pr.height > 0) {
+      entry.outDx = (pr.left + pr.width / 2 - nr.left) / sx
+      entry.outDy = (pr.top + pr.height / 2 - nr.top) / sy
+    }
+  }
+  const inPort = nodeEl.querySelector<HTMLElement>('[data-port="in"]')
+  if (inPort) {
+    const pr = inPort.getBoundingClientRect()
+    if (pr.width > 0 || pr.height > 0) {
+      entry.inDx = (pr.left + pr.width / 2 - nr.left) / sx
+      entry.inDy = (pr.top + pr.height / 2 - nr.top) / sy
+    }
+  } else {
+    entry.inDx = 0
+    entry.inDy = Math.round(nodeEl.offsetHeight / 2)
+  }
+  return entry
+}
+
 function fallbackViewportHeight(n: FlowCanvasNode, w: number): number {
   if (n.kind === 'DOCUMENT') return 224
   if (n.params?.ratio === '1:1') return w
@@ -47,12 +81,14 @@ function fallbackViewportHeight(n: FlowCanvasNode, w: number): number {
   return Math.round((w * 9) / 16)
 }
 
-function getOutAnchor(n: FlowCanvasNode, expanded: boolean): { x: number; y: number } {
-  if (typeof document !== 'undefined') {
-    const nodeEl = document.getElementById(`fcnode_${n.id}`)
-    const portEl = nodeEl?.querySelector<HTMLElement>('[data-port="out"]') || null
-    const measured = measurePortWorldPos(n, portEl)
-    if (measured) return measured
+function getOutAnchor(
+  n: FlowCanvasNode,
+  expanded: boolean,
+  offsets: Map<string, PortOffsetEntry>,
+): { x: number; y: number } {
+  const cached = offsets.get(n.id)
+  if (cached && cached.outDx != null && cached.outDy != null) {
+    return { x: n.x + cached.outDx, y: n.y + cached.outDy }
   }
   const b = estimateFlowNodeBox(n, expanded)
   const vpH = fallbackViewportHeight(n, b.w)
@@ -61,76 +97,109 @@ function getOutAnchor(n: FlowCanvasNode, expanded: boolean): { x: number; y: num
 
 function getInAnchor(
   toNode: FlowCanvasNode,
-  fromNodeId: string,
-  allNodes: FlowCanvasNode[],
-  edges: Array<{ from: string; to: string }>,
-  inputOpen: boolean,
+  offsets: Map<string, PortOffsetEntry>,
 ): { x: number; y: number } {
-  const upstream = edges
-    .filter((e) => e.to === toNode.id)
-    .map((e) => allNodes.find((n) => n.id === e.from))
-    .filter((n): n is FlowCanvasNode => Boolean(n))
-  const bindings = resolveFlowInputBindings(toNode, upstream)
-  const matchedBinding = bindings.find((bItem) => bItem.nodes.some((u) => u.id === fromNodeId))
-
-  if (typeof document !== 'undefined') {
-    const nodeEl = document.getElementById(`fcnode_${toNode.id}`)
-    if (nodeEl) {
-      let portEl: HTMLElement | null = null
-      if (inputOpen && matchedBinding) {
-        portEl = nodeEl.querySelector<HTMLElement>(
-          `[data-port="in"][data-slot="${matchedBinding.param.key}"]`,
-        )
-      }
-      if (!portEl) {
-        portEl = nodeEl.querySelector<HTMLElement>('[data-port="in"]')
-      }
-      const measured = measurePortWorldPos(toNode, portEl)
-      if (measured) return measured
-      if (nodeEl.offsetHeight > 0) {
-        return { x: toNode.x, y: toNode.y + Math.round(nodeEl.offsetHeight / 2) }
-      }
-    }
+  const cached = offsets.get(toNode.id)
+  if (cached && cached.inDx != null && cached.inDy != null) {
+    return { x: toNode.x + cached.inDx, y: toNode.y + cached.inDy }
   }
-
   const b = estimateFlowNodeBox(toNode)
   const vpH = fallbackViewportHeight(toNode, b.w)
-  if (!inputOpen) return { x: toNode.x, y: toNode.y + vpH + 19 }
-  const params = getFlowToolInputParams(toNode)
-  let rowIdx = matchedBinding
-    ? bindings.findIndex((bItem) => bItem.param.key === matchedBinding.param.key)
-    : -1
-  if (rowIdx < 0) rowIdx = Math.max(0, params.length - 1)
-  return { x: toNode.x, y: toNode.y + vpH + 38 + rowIdx * 40 + 20 }
+  return { x: toNode.x, y: toNode.y + Math.round(vpH / 2) }
 }
 
-export default function OpticalEdgeLayer({ draftWire }: Props) {
-  const { nodes, edges, cam, selectedIds, expandedIds, inputPanelOpen, deleteEdge } =
-    useCanvasGraphStore()
+function OpticalEdgeLayer({ draftWire }: Props) {
+  const { nodes, edges, groups, collapsedGroups, lod, selectedIds, expandedIds, inputPanelOpen, deleteEdge } =
+    useCanvasGraphStore(
+      useShallow((s) => ({
+        nodes: s.nodes,
+        edges: s.edges,
+        groups: s.groups,
+        collapsedGroups: s.collapsedGroups,
+        lod: computeZoomLod(s.cam.scale),
+        selectedIds: s.selectedIds,
+        expandedIds: s.expandedIds,
+        inputPanelOpen: s.inputPanelOpen,
+        deleteEdge: s.deleteEdge,
+      })),
+    )
   const hoveredNodeId = useCanvasUiStore((s) => s.hoveredNodeId)
   const showToast = useCanvasUiStore((s) => s.showToast)
 
+  const portOffsetsRef = useRef<Map<string, PortOffsetEntry>>(new Map())
   const [, setLayoutTick] = useState(0)
-  const lod = computeZoomLod(cam.scale)
+  const hiddenByCollapse = useMemo(() => {
+    const set = new Set<string>()
+    for (const g of groups) {
+      if (collapsedGroups[g.id]) {
+        for (const id of g.nodeIds) set.add(id)
+      }
+    }
+    return set
+  }, [groups, collapsedGroups])
+  const collapseKey = useMemo(
+    () => groups.map((g) => `${g.id}:${collapsedGroups[g.id] ? 1 : 0}`).join(','),
+    [groups, collapsedGroups],
+  )
   const nodeIdsKey = useMemo(
-    () => nodes.map((n) => `${n.id}:${n.params?.ratio || ''}`).join(','),
+    () => nodes.map((n) => `${n.id}:${n.params?.ratio || ''}:${n.w || ''}:${n.h || ''}`).join(','),
     [nodes],
   )
 
+  const remeasurePorts = () => {
+    if (typeof document === 'undefined') return
+    const nextMap = portOffsetsRef.current
+    const activeIds = new Set<string>()
+    for (const n of nodes) {
+      if (hiddenByCollapse.has(n.id)) continue
+      activeIds.add(n.id)
+      const el = document.getElementById(`fcnode_${n.id}`)
+      if (!el) continue
+      const measured = measureLocalPortOffsets(el)
+      if (measured) nextMap.set(n.id, measured)
+    }
+    for (const id of Array.from(nextMap.keys())) {
+      if (!activeIds.has(id)) nextMap.delete(id)
+    }
+  }
+
   useLayoutEffect(() => {
-    const raf = window.requestAnimationFrame(() => setLayoutTick((t) => t + 1))
+    const raf = window.requestAnimationFrame(() => {
+      remeasurePorts()
+      setLayoutTick((t) => t + 1)
+    })
     return () => window.cancelAnimationFrame(raf)
-  }, [nodeIdsKey, edges.length, expandedIds, inputPanelOpen, lod])
+  }, [nodeIdsKey, collapseKey, edges.length, expandedIds, inputPanelOpen, lod])
 
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => setLayoutTick((t) => t + 1))
+    let rafId = 0
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement
+        if (el.id.startsWith('fcnode_')) {
+          const id = el.id.slice('fcnode_'.length)
+          const measured = measureLocalPortOffsets(el)
+          if (measured) portOffsetsRef.current.set(id, measured)
+        }
+      }
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0
+          setLayoutTick((t) => t + 1)
+        })
+      }
+    })
     for (const n of nodes) {
+      if (hiddenByCollapse.has(n.id)) continue
       const el = document.getElementById(`fcnode_${n.id}`)
       if (el) ro.observe(el)
     }
-    return () => ro.disconnect()
-  }, [nodeIdsKey])
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId)
+      ro.disconnect()
+    }
+  }, [nodeIdsKey, collapseKey, hiddenByCollapse])
 
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
   const expandedSet = useMemo(() => new Set(expandedIds), [expandedIds])
@@ -140,11 +209,12 @@ export default function OpticalEdgeLayer({ draftWire }: Props) {
   return (
     <svg className="fc-edges-svg" aria-hidden="true">
       {edges.map((e) => {
+        if (hiddenByCollapse.has(e.from) || hiddenByCollapse.has(e.to)) return null
         const from = nodeMap.get(e.from)
         const to = nodeMap.get(e.to)
         if (!from || !to) return null
-        const p1 = getOutAnchor(from, expandedSet.has(from.id))
-        const p2 = getInAnchor(to, from.id, nodes, edges, Boolean(inputPanelOpen[to.id]))
+        const p1 = getOutAnchor(from, expandedSet.has(from.id), portOffsetsRef.current)
+        const p2 = getInAnchor(to, portOffsetsRef.current)
         const d = bezierPath(p1.x, p1.y, p2.x, p2.y)
         const mx = (p1.x + p2.x) / 2
         const my = (p1.y + p2.y) / 2
@@ -211,3 +281,5 @@ export default function OpticalEdgeLayer({ draftWire }: Props) {
     </svg>
   )
 }
+
+export default memo(OpticalEdgeLayer)

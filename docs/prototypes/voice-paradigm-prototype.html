@@ -85,7 +85,9 @@ button {
 
 .app-root {
   position: relative;
-  width: 100vw; height: 100dvh;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
   overflow-x: hidden;
   overflow-y: auto;
   scroll-snap-type: y mandatory;
@@ -107,7 +109,9 @@ button {
 
 .chapter-deck {
   position: relative;
-  width: 100%; height: 100dvh;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
   scroll-snap-align: start;
   scroll-snap-stop: always;
   overflow: hidden;
@@ -1055,6 +1059,7 @@ button {
 }
 .hero-frame {
   position: relative;
+  width: min(calc(100vw - 88px), calc((100vh - 64px) * 16 / 9));
   width: min(calc(100vw - 88px), calc((100dvh - 64px) * 16 / 9));
   aspect-ratio: 16 / 9;
   border-radius: 16px;
@@ -1912,6 +1917,7 @@ button {
 /* 第二篇章「素材」容器目录树（镶嵌在顶栏素材抽屉内） */
 .vault-drawer.is-p2 {
   width: 332px;
+  max-height: calc(100vh - 150px);
   max-height: calc(100dvh - 150px);
   display: flex; flex-direction: column;
 }
@@ -2066,6 +2072,7 @@ button {
 }
 .p3-full-screen {
   position: relative;
+  width: min(calc(100vw - 96px), calc((100vh - 72px) * 16 / 9), 1620px);
   width: min(calc(100vw - 96px), calc((100dvh - 72px) * 16 / 9), 1620px);
   aspect-ratio: 16 / 9;
   border-radius: 16px;
@@ -2566,7 +2573,7 @@ button {
       <!-- 第三篇章开场与终稿影院微留白舞台（纯视频本身；标记出现前才浮现无框底部进度条） -->
       <div class="p3-full-stage" id="p3FullStage">
         <div class="p3-full-screen" id="p3FullScreen">
-          <video class="p3-full-video" id="p3FullVideo" src="assets/voice-paradigm-p3/P3_V1_DOG_ORIG.mp4" poster="assets/voice-paradigm-p3/P3_REF_DOG_START.png" muted playsinline preload="none"></video>
+          <video class="p3-full-video" id="p3FullVideo" data-raw-src="assets/voice-paradigm-p3/P3_V1_DOG_ORIG.mp4" poster="assets/voice-paradigm-p3/P3_REF_DOG_START.png" muted playsinline preload="none"></video>
           <div class="chapter-end-card is-p3" id="p3EndCard" aria-hidden="true">
             <div class="p3-deepmind-wrap" id="p3DeepmindWrap">
               <div class="p3-deepmind-aura" id="p3DeepmindAura" aria-hidden="true"></div>
@@ -2624,7 +2631,7 @@ button {
       <!-- Step 2：纯净卧室摄像头录制视口（仅视频画面本身，完成后直接接入原分镜） -->
       <div class="p3-webcam-stage" id="p3WebcamStage" aria-hidden="true">
         <div class="p3-webcam-shell">
-          <video class="p3-webcam-video" id="p3WebcamVideo" src="assets/voice-paradigm-p3/P3_V2_WEBCAM_DEMO.mp4" poster="assets/voice-paradigm-p3/P3_REF_WEBCAM_USER.png" muted playsinline preload="none"></video>
+          <video class="p3-webcam-video" id="p3WebcamVideo" data-raw-src="assets/voice-paradigm-p3/P3_V2_WEBCAM_DEMO.mp4" poster="assets/voice-paradigm-p3/P3_REF_WEBCAM_USER.png" muted playsinline preload="none"></video>
         </div>
       </div>
     </div>
@@ -4651,7 +4658,9 @@ const P2_CHAR_NODE = makeP2CharGenNode();
 const p2LegacyVideos = [];
 const warmedVideoUrls = new Set();
 const videoBlobCache = new Map();
+const videoBlobPromises = new Map();
 let videoWarmChain = Promise.resolve();
+let p3VideosWarmed = false;
 function resolveVideoSrc(rawUrl) {
   if (!rawUrl) return '';
   return videoBlobCache.get(rawUrl) || rawUrl;
@@ -4668,20 +4677,36 @@ function applyVideoSrc(vid, rawUrl) {
 function isUsingBlobSrc(vid) {
   return Boolean(vid && (vid.getAttribute('src') || '').startsWith('blob:'));
 }
+function fetchVideoBlobOnce(url) {
+  if (!url) return Promise.resolve(null);
+  if (videoBlobCache.has(url)) return Promise.resolve(videoBlobCache.get(url));
+  if (videoBlobPromises.has(url)) return videoBlobPromises.get(url);
+  const p = fetch(url, { credentials: 'same-origin' })
+    .then((r) => (r.ok ? r.blob() : null))
+    .then((blob) => {
+      if (blob && blob.size > 0) {
+        const bUrl = URL.createObjectURL(blob);
+        videoBlobCache.set(url, bUrl);
+        return bUrl;
+      }
+      videoBlobPromises.delete(url);
+      return null;
+    })
+    .catch(() => {
+      videoBlobPromises.delete(url);
+      return null;
+    });
+  videoBlobPromises.set(url, p);
+  return p;
+}
 function warmVideoQueue(urls, onEachDone) {
   (urls || []).forEach((url) => {
     if (!url || warmedVideoUrls.has(url)) return;
     warmedVideoUrls.add(url);
     videoWarmChain = videoWarmChain.then(() =>
-      fetch(url, { credentials: 'same-origin' })
-        .then((r) => (r.ok ? r.blob() : null))
-        .then((blob) => {
-          if (blob && blob.size > 0 && !videoBlobCache.has(url)) {
-            videoBlobCache.set(url, URL.createObjectURL(blob));
-          }
-          if (typeof onEachDone === 'function') onEachDone(url);
-        })
-        .catch(() => null)
+      fetchVideoBlobOnce(url).then((bUrl) => {
+        if (typeof onEachDone === 'function') onEachDone(url, bUrl);
+      })
     );
   });
 }
@@ -4692,14 +4717,21 @@ function warmP2OpeningVideos() {
   }
 }
 function warmP3KeyVideos() {
-  warmVideoQueue([P3_ASSETS.V_ORIG, P3_ASSETS.V_WEBCAM, P3_ASSETS.V_EDITED]);
+  if (p3VideosWarmed) return;
+  p3VideosWarmed = true;
+  warmVideoQueue([P3_ASSETS.V_ORIG, P3_ASSETS.V_EDITED, P3_ASSETS.V_WEBCAM], () => {
+    if (videoBlobCache.has(P3_ASSETS.V_ORIG) && videoBlobCache.has(P3_ASSETS.V_EDITED) && videoBlobCache.has(P3_ASSETS.V_WEBCAM)) {
+      if (typeof ensureP4FrameLoaded === 'function') ensureP4FrameLoaded();
+    }
+  });
 }
 function warmP3AndRestVideos() {
+  warmP3KeyVideos();
   const rest = [];
   P2_HERO_SHOTS.forEach((s) => {
     if (s.no !== 3) rest.push(s.oldVid, s.newVid);
   });
-  warmVideoQueue([P3_ASSETS.V_ORIG, P3_ASSETS.V_WEBCAM, P3_ASSETS.V_EDITED, ...rest]);
+  warmVideoQueue(rest);
 }
 
 function attachLegacyVideoSrc(vid) {
@@ -4862,6 +4894,21 @@ function setP2VideoPlay(shotNo, version /* 'old' | 'new' | null */, withLaserWip
   if (needSwap) {
     vid.classList.remove('is-live');
     vid.preload = 'auto';
+    if (!videoBlobCache.has(targetSrc) && videoBlobPromises.has(targetSrc)) {
+      videoBlobPromises.get(targetSrc).then(() => {
+        if (vid._playTok !== tok || vid.dataset.wantLive !== '1') return;
+        applyVideoSrc(vid, targetSrc);
+        vid.currentTime = 0;
+        vid.addEventListener('loadeddata', revealLive, { once: true });
+        vid.addEventListener('playing', revealLive, { once: true });
+        vid.addEventListener('canplay', revealLive, { once: true });
+        if (activeChapter === 2) {
+          const pp = vid.play();
+          if (pp && typeof pp.catch === 'function') pp.catch(() => {});
+        }
+      });
+      return;
+    }
     applyVideoSrc(vid, targetSrc);
     vid.currentTime = 0;
     vid.addEventListener('loadeddata', revealLive, { once: true });
@@ -5842,7 +5889,7 @@ function makeP3ShotNode() {
     </div>
     <div class="krea-viewport" data-role="viewport">
       <img class="vp-base" src="${P3_ASSETS.IMG_DOG}" alt="" data-role="img" />
-      <video class="vp-video" src="${P3_ASSETS.V_ORIG}" poster="${P3_ASSETS.IMG_DOG}" muted playsinline preload="none" data-role="video" onloadeddata="this.classList.add('is-live')" oncanplay="this.classList.add('is-live')"></video>
+      <video class="vp-video" data-raw-src="${P3_ASSETS.V_ORIG}" poster="${P3_ASSETS.IMG_DOG}" muted playsinline preload="none" data-role="video" onloadeddata="this.classList.add('is-live')" oncanplay="this.classList.add('is-live')"></video>
       <div class="vp-laser-curtain" data-role="curtain"></div>
       <div class="extract-scan-line" data-role="scan"></div>
       <div class="krea-running" data-role="overlay">
@@ -5913,7 +5960,7 @@ function makeP3MotionNode() {
     <span class="port-out"></span>
     <div class="krea-viewport" data-role="viewport">
       <img class="vp-base" src="${P3_ASSETS.IMG_WEBCAM}" alt="" data-role="img" />
-      <video class="vp-video" src="${P3_ASSETS.V_WEBCAM}" poster="${P3_ASSETS.IMG_WEBCAM}" muted loop playsinline preload="none" data-role="video" onloadeddata="this.classList.add('is-live')" oncanplay="this.classList.add('is-live')"></video>
+      <video class="vp-video" data-raw-src="${P3_ASSETS.V_WEBCAM}" poster="${P3_ASSETS.IMG_WEBCAM}" muted loop playsinline preload="none" data-role="video" onloadeddata="this.classList.add('is-live')" oncanplay="this.classList.add('is-live')"></video>
     </div>
   `;
   wfNodesLayerP3.appendChild(el);
@@ -6126,8 +6173,19 @@ function setP3ShotSource(src, seekTo = 0, play = true) {
     }
   };
 
-  if (curSrc !== src || needUpgrade) {
+  if (curSrc !== src || (needUpgrade && p3ShotVid.paused)) {
     p3ShotVid.pause();
+    if (!videoBlobCache.has(src) && videoBlobPromises.has(src)) {
+      videoBlobPromises.get(src).then(() => {
+        if (tok !== p3ShotSrcToken) return;
+        applyVideoSrc(p3ShotVid, src);
+        p3ShotVid.preload = 'auto';
+        p3ShotMetaFn = () => { clearP3ShotListeners(); applySeekThenPlay(); };
+        p3ShotVid.addEventListener('loadedmetadata', p3ShotMetaFn, { once: true });
+        p3ShotVid.load();
+      });
+      return;
+    }
     applyVideoSrc(p3ShotVid, src);
     p3ShotVid.preload = 'auto';
     p3ShotMetaFn = () => { clearP3ShotListeners(); applySeekThenPlay(); };
@@ -6190,35 +6248,45 @@ function openP3Webcam(open, startPlay = true, collapseLeft = false) {
   if (open) {
     p3WebcamStage.classList.add('is-open');
     p3WebcamStage.setAttribute('aria-hidden', 'false');
-    if (videoBlobCache.has(P3_ASSETS.V_WEBCAM) && !isUsingBlobSrc(p3WebcamVideo)) {
-      applyVideoSrc(p3WebcamVideo, P3_ASSETS.V_WEBCAM);
-      p3WebcamVideo.load();
-    }
-    p3WebcamVideo.preload = 'auto';
-    const beginPlay = () => {
+    const mountWebcamAndPlay = () => {
       if (tok !== p3WebcamToken) return;
-      p3WebcamSeekPending = false;
-      if (startPlay && activeChapter === 3) {
-        const p = p3WebcamVideo.play();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
+      if (!isUsingBlobSrc(p3WebcamVideo) || getRawVideoSrc(p3WebcamVideo) !== P3_ASSETS.V_WEBCAM) {
+        if (!p3WebcamVideo.getAttribute('src') || videoBlobCache.has(P3_ASSETS.V_WEBCAM)) {
+          applyVideoSrc(p3WebcamVideo, P3_ASSETS.V_WEBCAM);
+          p3WebcamVideo.load();
+        }
+      }
+      p3WebcamVideo.preload = 'auto';
+      const beginPlay = () => {
+        if (tok !== p3WebcamToken) return;
+        p3WebcamSeekPending = false;
+        if (startPlay && activeChapter === 3) {
+          const p = p3WebcamVideo.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      };
+      if (p3WebcamVideo.readyState >= 1 && Math.abs((p3WebcamVideo.currentTime || 0) - 0) > 0.08) {
+        p3WebcamSeekPending = true;
+        let settled = false;
+        const done = () => {
+          if (settled || tok !== p3WebcamToken) return;
+          settled = true;
+          clearP3WebcamListeners();
+          beginPlay();
+        };
+        p3WebcamSeekedFn = done;
+        p3WebcamVideo.addEventListener('seeked', done, { once: true });
+        try { p3WebcamVideo.currentTime = 0; } catch { done(); return; }
+        setTimeout(done, 240);
+      } else {
+        try { p3WebcamVideo.currentTime = 0; } catch {}
+        beginPlay();
       }
     };
-    if (p3WebcamVideo.readyState >= 1 && Math.abs((p3WebcamVideo.currentTime || 0) - 0) > 0.08) {
-      p3WebcamSeekPending = true;
-      let settled = false;
-      const done = () => {
-        if (settled || tok !== p3WebcamToken) return;
-        settled = true;
-        clearP3WebcamListeners();
-        beginPlay();
-      };
-      p3WebcamSeekedFn = done;
-      p3WebcamVideo.addEventListener('seeked', done, { once: true });
-      try { p3WebcamVideo.currentTime = 0; } catch { done(); return; }
-      setTimeout(done, 240);
+    if (!videoBlobCache.has(P3_ASSETS.V_WEBCAM) && videoBlobPromises.has(P3_ASSETS.V_WEBCAM)) {
+      videoBlobPromises.get(P3_ASSETS.V_WEBCAM).then(mountWebcamAndPlay);
     } else {
-      try { p3WebcamVideo.currentTime = 0; } catch {}
-      beginPlay();
+      mountWebcamAndPlay();
     }
   } else if (collapseLeft && p3WebcamStage.classList.contains('is-open')) {
     p3WebcamStage.classList.add('is-collapsing-left');
@@ -6284,8 +6352,20 @@ function setP3FullVideoSource(src, seekTo = 0, play = true, onReady = null) {
     }
   };
 
-  if (curSrc !== src || needUpgrade) {
+  const hasActualSrc = Boolean(p3FullVideo.getAttribute('src'));
+  if (!hasActualSrc || curSrc !== src || (needUpgrade && p3FullVideo.paused)) {
     p3FullVideo.pause();
+    if (!videoBlobCache.has(src) && videoBlobPromises.has(src)) {
+      videoBlobPromises.get(src).then(() => {
+        if (tok !== p3FullSrcToken) return;
+        applyVideoSrc(p3FullVideo, src);
+        p3FullVideo.preload = 'auto';
+        p3FullMetaFn = () => { clearP3FullListeners(); applySeekThenFinish(); };
+        p3FullVideo.addEventListener('loadedmetadata', p3FullMetaFn, { once: true });
+        p3FullVideo.load();
+      });
+      return;
+    }
     applyVideoSrc(p3FullVideo, src);
     p3FullVideo.preload = 'auto';
     p3FullMetaFn = () => { clearP3FullListeners(); applySeekThenFinish(); };
@@ -6976,13 +7056,20 @@ function goToP3Step(stepNum, instant = false) {
       setNodeState(P3_MOTION_NODE, 'visible');
       P3_MOTION_NODE.classList.add('show-port-out');
       pulseNode(P3_MOTION_NODE);
-      if (videoBlobCache.has(P3_ASSETS.V_WEBCAM) && !isUsingBlobSrc(p3MotionVid)) {
-        applyVideoSrc(p3MotionVid, P3_ASSETS.V_WEBCAM);
-        p3MotionVid.load();
+      const startMotionVid = () => {
+        if (!p3MotionVid.getAttribute('src') || (videoBlobCache.has(P3_ASSETS.V_WEBCAM) && !isUsingBlobSrc(p3MotionVid))) {
+          applyVideoSrc(p3MotionVid, P3_ASSETS.V_WEBCAM);
+          p3MotionVid.load();
+        }
+        p3MotionVid.currentTime = 0;
+        const pm = p3MotionVid.play();
+        if (pm && typeof pm.catch === 'function') pm.catch(() => {});
+      };
+      if (!videoBlobCache.has(P3_ASSETS.V_WEBCAM) && videoBlobPromises.has(P3_ASSETS.V_WEBCAM)) {
+        videoBlobPromises.get(P3_ASSETS.V_WEBCAM).then(startMotionVid);
+      } else {
+        startMotionVid();
       }
-      p3MotionVid.currentTime = 0;
-      const pm = p3MotionVid.play();
-      if (pm && typeof pm.catch === 'function') pm.catch(() => {});
 
       // 2) 右侧原分镜节点展开三层视频编辑工具态
       setNodePos(P3_SHOT_NODE, L3.shotX, L3.shotY, L3.shotW);
@@ -7308,9 +7395,10 @@ function syncHeaderAndDockForChapter() {
     if (typeof syncP2WaterEngine === 'function') {
       syncP2WaterEngine(p2EndCard.classList.contains('is-visible'));
     }
-    // 进入第二章后单路串行 Blob 预热第三章与其余 P2 视频，避免 HTTP 206 竞速
+    // 进入第二章后单路串行 Blob 预热第三章与其余 P2 视频，并提前懒挂载第 4 章 iframe
     setTimeout(() => {
       if (typeof warmP3AndRestVideos === 'function') warmP3AndRestVideos();
+      if (typeof ensureP4FrameLoaded === 'function') ensureP4FrameLoaded();
     }, 300);
   } else if (activeChapter === 3) {
     setVaultOpen(false);
@@ -7325,9 +7413,6 @@ function syncHeaderAndDockForChapter() {
       p3LandingCurtain.classList.remove('is-dismissed');
       voiceDock.classList.add('is-step0');
       snapP3ToEndOf(0);
-      if (!videoBlobCache.has(P3_ASSETS.V_ORIG)) {
-        p3FullVideo.preload = 'auto';
-      }
       showInstantUserBubble('');
       setAgentOrb('idle');
       scheduleChapterAutoStart(3, 450);
@@ -7415,7 +7500,16 @@ function postToParadigmFrame(msg) {
   } catch (_) { /* ignore */ }
 }
 
+function ensureP4FrameLoaded() {
+  if (!p4ParadigmFrame) return;
+  if (!p4ParadigmFrame.getAttribute('src')) {
+    const ds = p4ParadigmFrame.getAttribute('data-src');
+    if (ds) p4ParadigmFrame.setAttribute('src', ds);
+  }
+}
+
 function triggerP4ParadigmPlay() {
+  ensureP4FrameLoaded();
   if (p4PlayedSinceEnter) return;
   p4PlayedSinceEnter = true;
   if (p4FrameReady) {
@@ -8723,13 +8817,11 @@ function syncP2WaterEngine(on) {
 goToStep(0, true);
 goToP2Step(0, true);
 goToP3Step(0, true);
-// 首屏空闲后立刻按章节顺序 Blob 预热核心 S 档视频（V03 → P3 三段），彻底跳过 HTTP 206 握手实现 0ms 秒播
-window.addEventListener('load', () => {
-  setTimeout(() => {
-    if (typeof warmP2OpeningVideos === 'function') warmP2OpeningVideos();
-    if (typeof warmP3KeyVideos === 'function') warmP3KeyVideos();
-  }, 500);
-}, { once: true });
+// 首屏解析完 800ms 即刻启动单飞 Blob 预热（不再死等 window.load 与 59 张图片/iframe），提前备好 P2 主镜 + P3 全部三段视频！
+setTimeout(() => {
+  if (typeof warmP2OpeningVideos === 'function') warmP2OpeningVideos();
+  if (typeof warmP3KeyVideos === 'function') warmP3KeyVideos();
+}, 800);
 </script>
 </body>
 </html>

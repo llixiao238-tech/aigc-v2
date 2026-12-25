@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, Check, Copy, Eye, EyeOff, Loader2 } from 'lucide-react'
 import { useAuth } from '../stores/auth'
+import { resolveMediaUrl } from '../lib/mediaUrl'
 import './LoginPage.css'
 
 type AuthMode = 'login' | 'register'
@@ -520,9 +521,10 @@ export default function LoginPage({ initialMode = 'login', redirectTo }: LoginPa
       {/* 等距纯黑外框包裹的圆角电影作品画板 */}
       <div className="fd-canvas">
         <img
-          src="/home-showcase/p1-crimson-final.jpg"
+          src={resolveMediaUrl('/home-showcase/p1-crimson-final.jpg')}
           alt=""
           aria-hidden="true"
+          decoding="async"
           className="fd-backdrop-img"
         />
         <div className="fd-scrim" aria-hidden="true" />

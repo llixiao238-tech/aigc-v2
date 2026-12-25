@@ -1,22 +1,48 @@
-import { isProcessTool } from '../../workspace/atomicTools'
+import type { FlowCanvasNode, WorkflowCamera } from '../types'
 import {
-  PROC_PANEL_GAP,
-  PROC_PANEL_WIDTH,
-  PROC_RAIL_GAP,
-  PROC_RAIL_WIDTH,
-  SIDE_PARAMS_GAP,
-  SIDE_PARAMS_WIDTH,
-  isPortraitSideParams,
-} from '../../workspace/mediaRatios'
-import { estimateFlowNodeBox } from '../stores/canvasGraphStore'
-import type { FlowCanvasGroup, FlowCanvasNode, WorkflowCamera } from '../types'
+  HEADER_BAR_H,
+  measureNodeWorldBox,
+  type WorldBox,
+} from './worldGeometry'
 
-export interface WorldBox {
-  minX: number
-  minY: number
-  maxX: number
-  maxY: number
-}
+export {
+  BOARD_BAND_GAP,
+  GROUP_BAR_OVERHANG_H,
+  GROUP_BOLD_PAD_BOT,
+  GROUP_BOLD_PAD_TOP_BASE,
+  GROUP_BOLD_PAD_TOP_SUBTITLE,
+  GROUP_BOLD_PAD_X,
+  GROUP_BOLD_RULE_OVERHANG_H,
+  GROUP_INLINE_DIVIDER_OVERHANG_H,
+  GROUP_PAD_BOT,
+  GROUP_PAD_TOP,
+  GROUP_PAD_X,
+  HEADER_BAR_H,
+  MAX_AUTO_TEXT_CARD_H,
+  NODE_CAPTION_H,
+  NODE_EXTERNAL_HEAD_H,
+  VIDEO_SCRUBBER_H,
+  computeBoardAutoDivider,
+  computeGroupFrameRect,
+  estimateNodeBox,
+  estimateTextCardSize,
+  getGroupHeaderOverhang,
+  getMaxAutoTextCardHeight,
+  measureAnnotationWorldBox,
+  measureGroupWorldBox,
+  measureNodeWorldBox,
+  measureNodesWorldBox,
+  measureSceneWorldBox,
+} from './worldGeometry'
+export type {
+  BoardAutoDivider,
+  GroupFrameMeta,
+  GroupFrameRect,
+  MeasureNodeWorldBoxOptions,
+  NodeBoxEstimate,
+  NodeBoxInput,
+  WorldBox,
+} from './worldGeometry'
 
 export interface SafeViewportInsets {
   left: number
@@ -31,13 +57,7 @@ export interface UiLayoutSnapshot {
   timelineHeight: number
 }
 
-export const NODE_EXTERNAL_HEAD_H = 28
-export const GROUP_PAD_X = 28
-export const GROUP_PAD_TOP = 48
-export const GROUP_PAD_BOT = 28
-export const GROUP_BAR_OVERHANG_H = 18
-
-export const MIN_CAM_SCALE = 0.2
+export const MIN_CAM_SCALE = 0.16
 export const MAX_CAM_SCALE = 3.2
 
 export type ZoomLodLevel = 'macro' | 'mid' | 'detail'
@@ -110,123 +130,9 @@ export function getSafeViewportInsets(
   return {
     left: 68 + basePad,
     right: rightDrawerW + basePad,
-    top: 56 + basePad,
+    top: HEADER_BAR_H + basePad,
     bottom: bottomDockH + basePad,
   }
-}
-
-/** 测量单个节点在世界坐标系中的真实包围盒（优先读真实 DOM 宽高，含外部上侧标题栏） */
-export function measureNodeWorldBox(
-  node: FlowCanvasNode,
-  expanded: boolean,
-  includeExternalHeader = true,
-): WorldBox {
-  const est = estimateFlowNodeBox(node, expanded)
-  let w = est.w
-  let h = est.h
-  if (typeof document !== 'undefined') {
-    const el = document.getElementById(`fcnode_${node.id}`)
-    if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
-      w = el.offsetWidth
-      h = el.offsetHeight
-    }
-  }
-  let extraLeft = 0
-  let extraRight = 0
-  let extraBottom = 0
-  if (expanded && node.type === 'tool') {
-    if (isProcessTool(node.toolId)) {
-      extraLeft = PROC_RAIL_WIDTH + PROC_RAIL_GAP
-      extraRight = PROC_PANEL_WIDTH + PROC_PANEL_GAP + 4
-      extraBottom = 56
-    } else if (isPortraitSideParams(node.toolId, node.params?.ratio)) {
-      extraRight = SIDE_PARAMS_WIDTH + SIDE_PARAMS_GAP
-    }
-  }
-  return {
-    minX: node.x - extraLeft,
-    minY: node.y - (includeExternalHeader ? NODE_EXTERNAL_HEAD_H : 0),
-    maxX: node.x + w + extraRight,
-    maxY: node.y + h + extraBottom,
-  }
-}
-
-/** 计算自由分组或对比分支框在世界坐标系中的精确外框（用于渲染与双击命中测试，单一数据源） */
-export function computeGroupFrameRect(
-  nodeIds: string[],
-  nodes: FlowCanvasNode[],
-  expandedIds: string[],
-): { x: number; y: number; w: number; h: number; count: number } | null {
-  const members = nodes.filter((n) => nodeIds.includes(n.id))
-  if (!members.length) return null
-  let minX = Infinity
-  let minY = Infinity
-  let maxX = -Infinity
-  let maxY = -Infinity
-  for (const m of members) {
-    const box = measureNodeWorldBox(m, expandedIds.includes(m.id), true)
-    minX = Math.min(minX, box.minX)
-    minY = Math.min(minY, box.minY)
-    maxX = Math.max(maxX, box.maxX)
-    maxY = Math.max(maxY, box.maxY)
-  }
-  return {
-    x: minX - GROUP_PAD_X,
-    y: minY - (GROUP_PAD_TOP - NODE_EXTERNAL_HEAD_H),
-    w: maxX - minX + GROUP_PAD_X * 2,
-    h: maxY - minY + (GROUP_PAD_TOP - NODE_EXTERNAL_HEAD_H) + GROUP_PAD_BOT,
-    count: members.length,
-  }
-}
-
-/** 计算分组聚焦包围盒（包含顶部悬浮 .fc-group-bar 胶囊） */
-export function measureGroupWorldBox(
-  group: FlowCanvasGroup,
-  nodes: FlowCanvasNode[],
-  expandedIds: string[],
-): WorldBox | null {
-  const rect = computeGroupFrameRect(group.nodeIds, nodes, expandedIds)
-  if (!rect) return null
-  return {
-    minX: rect.x,
-    minY: rect.y - GROUP_BAR_OVERHANG_H,
-    maxX: rect.x + rect.w,
-    maxY: rect.y + rect.h,
-  }
-}
-
-/** 合并一组可见节点（及已折叠分组胶囊）的世界包围盒 */
-export function measureNodesWorldBox(
-  targets: FlowCanvasNode[],
-  expandedIds: string[],
-  collapsedGroups?: Array<{ group: FlowCanvasGroup; allNodes: FlowCanvasNode[] }>,
-): WorldBox | null {
-  let minX = Infinity
-  let minY = Infinity
-  let maxX = -Infinity
-  let maxY = -Infinity
-
-  for (const n of targets) {
-    const box = measureNodeWorldBox(n, expandedIds.includes(n.id), true)
-    minX = Math.min(minX, box.minX)
-    minY = Math.min(minY, box.minY)
-    maxX = Math.max(maxX, box.maxX)
-    maxY = Math.max(maxY, box.maxY)
-  }
-
-  if (collapsedGroups?.length) {
-    for (const item of collapsedGroups) {
-      const rect = computeGroupFrameRect(item.group.nodeIds, item.allNodes, expandedIds)
-      if (!rect) continue
-      minX = Math.min(minX, rect.x)
-      minY = Math.min(minY, rect.y)
-      maxX = Math.max(maxX, rect.x + 220)
-      maxY = Math.max(maxY, rect.y + 46)
-    }
-  }
-
-  if (!Number.isFinite(minX)) return null
-  return { minX, minY, maxX, maxY }
 }
 
 /** 根据目标世界包围盒与动态安全区，计算居中适配的目标相机 */
@@ -242,7 +148,7 @@ export function computeFittedCamera(
   const bw = Math.max(120, box.maxX - box.minX)
   const bh = Math.max(90, box.maxY - box.minY)
   const fill = opts?.fillRatio ?? 0.92
-  const minScale = opts?.minScale ?? 0.22
+  const minScale = opts?.minScale ?? MIN_CAM_SCALE
   const maxScale = opts?.maxScale ?? 1.0
 
   const rawScale = Math.min((availW * fill) / bw, (availH * fill) / bh)

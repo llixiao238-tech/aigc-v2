@@ -10,4 +10,6 @@ public interface SkillReferenceRepository extends JpaRepository<SkillReferenceIt
     List<SkillReferenceItem> findBySkillExternalIdOrderBySortOrderAsc(String skillExternalId);
 
     Optional<SkillReferenceItem> findBySkillExternalIdAndName(String skillExternalId, String name);
+
+    void deleteBySkillExternalId(String skillExternalId);
 }

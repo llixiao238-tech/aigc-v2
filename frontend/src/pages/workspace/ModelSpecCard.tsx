@@ -1,5 +1,6 @@
 import React from 'react'
 import { Clock, Coins, Gem, Images, LayoutPanelLeft } from 'lucide-react'
+import { resolveMediaUrl } from '../../lib/mediaUrl'
 import { MODALITY_COLOR, MODALITY_LABEL } from './atomicTools'
 import { ModelBrandIcon, type ModelCatalogItem } from './modelCatalog'
 
@@ -78,7 +79,7 @@ export default function ModelSpecCard({
       <div className="msc-samples">
         {model.samples.map((src, idx) => (
           <div key={idx} className="msc-sample-thumb">
-            <img src={src} alt="" loading="lazy" />
+            <img src={resolveMediaUrl(src, { w: 320 })} alt="" loading="lazy" decoding="async" />
           </div>
         ))}
       </div>

@@ -91,7 +91,9 @@ import type { FlowCanvasNode } from '../types'
 import { resolveFlowInputBindings } from '../utils/nodeDerivation'
 import { FlowModelPicker } from './FlowNodePopovers'
 import { FlowRelightInspectorControls } from './FlowRelightStudio'
+import { SculptPlayIcon } from './FlowSculptIcons'
 import FlowToolComposer, { type FlowRefPickItem } from './FlowToolComposer'
+import FlowUnifiedInputStrip from './FlowUnifiedInputStrip'
 
 export {
   ANNOTATION_COLORS,
@@ -1529,141 +1531,6 @@ function FlowToggleRow({
   )
 }
 
-function FlowSyncedInputSlot({
-  node,
-  paramKey,
-  label,
-  modality,
-  boundNodes,
-  onBindMaterial,
-  onBindCanvasNode,
-  onUnbind,
-}: {
-  node: FlowCanvasNode
-  paramKey: string
-  label: string
-  modality: ModalityKind
-  boundNodes: FlowCanvasNode[]
-  onBindMaterial: (key: string, material: WorkspaceNode) => void
-  onBindCanvasNode: (key: string, srcNodeId: string) => void
-  onUnbind: (key: string, srcNodeId: string) => void
-}) {
-  const [picking, setPicking] = useState(false)
-  const fileRef = useRef<HTMLInputElement>(null)
-  const materials = useCanvasVaultStore((s) => s.materials)
-  const uploadEphemeralBlob = useCanvasVaultStore((s) => s.uploadEphemeralBlob)
-  const addEphemeralSourceNode = useCanvasGraphStore((s) => s.addEphemeralSourceNode)
-
-  const candidates = useMemo(
-    () => materials.filter((n) => materialMatchesModalities(n, [modality])),
-    [materials, modality],
-  )
-
-  const bound = boundNodes[0]
-  const accept = modality === 'AUDIO' ? 'audio/*' : modality === 'VIDEO' ? 'video/*' : 'image/*'
-  const EmptyIcon = modality === 'AUDIO' ? AudioLines : modality === 'VIDEO' ? Video : ImagePlus
-
-  const handleUpload = async (file: File) => {
-    const up = await uploadEphemeralBlob(file, file.name)
-    if (!up) return
-    const srcId = addEphemeralSourceNode({
-      title: file.name.replace(/\.[^.]+$/, '') || label,
-      kind: modality,
-      fileRef: up.fileRef,
-      url: up.url,
-      pos: { x: Math.round(node.x - 420), y: Math.round(node.y) },
-    })
-    onBindCanvasNode(paramKey, srcId)
-  }
-
-  return (
-    <div className="fc-proc-ref-slot">
-      <div className="fc-proc-ref-head">
-        <span>{label}</span>
-        {bound && (
-          <button type="button" className="fc-proc-ref-clear" onClick={() => onUnbind(paramKey, bound.id)}>
-            移除
-          </button>
-        )}
-      </div>
-
-      {bound ? (
-        <div className="fc-proc-ref-bound">
-          {bound.outputUrl && modality === 'IMAGE' ? (
-            <img src={resolveMediaUrl(bound.outputUrl)} alt={bound.title} className="fc-proc-ref-thumb" />
-          ) : (
-            <span className="fc-proc-ref-ico">
-              <EmptyIcon size={14} strokeWidth={1.85} />
-            </span>
-          )}
-          <div className="fc-proc-ref-meta">
-            <strong>{bound.title}</strong>
-            <span>已接入 · 同步连线</span>
-          </div>
-        </div>
-      ) : (
-        <div className="fc-proc-ref-empty">
-          <EmptyIcon size={17} strokeWidth={1.65} />
-          <strong>接入{label}</strong>
-          <div className="fc-proc-ref-actions">
-            <button type="button" className="fc-proc-mini-btn" onClick={() => setPicking((v) => !v)}>
-              素材库
-            </button>
-            <button type="button" className="fc-proc-mini-btn" onClick={() => fileRef.current?.click()}>
-              <Upload size={11} />
-              上传
-            </button>
-          </div>
-        </div>
-      )}
-
-      {picking && (
-        <div className="fc-proc-ref-picker">
-          {candidates.length === 0 ? (
-            <div className="fc-proc-ref-picker-empty">暂无可用{label}，可直接上传</div>
-          ) : (
-            candidates.slice(0, 8).map((mat) => {
-              const thumbUrl = getPrimaryTake(mat)?.url
-              return (
-                <button
-                  key={mat.id}
-                  type="button"
-                  className="fc-proc-ref-pick-item"
-                  onClick={() => {
-                    onBindMaterial(paramKey, mat)
-                    setPicking(false)
-                  }}
-                >
-                  {modality === 'IMAGE' && thumbUrl ? (
-                    <img src={resolveMediaUrl(thumbUrl)} alt={mat.title} />
-                  ) : (
-                    <span className="fc-proc-ref-pick-ph">
-                      <EmptyIcon size={11} strokeWidth={1.85} />
-                    </span>
-                  )}
-                  <span>{mat.title}</span>
-                </button>
-              )
-            })
-          )}
-        </div>
-      )}
-
-      <input
-        ref={fileRef}
-        type="file"
-        accept={accept}
-        style={{ display: 'none' }}
-        onChange={(e) => {
-          const f = e.target.files?.[0]
-          e.target.value = ''
-          if (f) void handleUpload(f)
-        }}
-      />
-    </div>
-  )
-}
-
 /* ==================== 5. 左侧竖向工具选择细栏 ==================== */
 
 export function FlowProcessToolRail({
@@ -1754,53 +1621,32 @@ export function FlowProcessToolRail({
   )
 }
 
-/* ==================== 6. 主卡片底部外侧居中浮栏（绘制选项条 / 执行按钮互斥） ==================== */
+/* ==================== 6. 主卡片底部外侧居中浮栏（仅在原位绘制模式呈现涂鸦选项条） ==================== */
 
 export function FlowProcessBottomDock({
-  node,
-  subTool,
   drawTool,
   brushSize,
   annotationCount,
   areaAnnotationCount,
   invertMask,
-  outpaintInfo,
-  cropInfo,
   onSetDrawTool,
   onSetBrushSize,
   onToggleInvertMask,
   onUndoAnnotation,
   onClearAnnotations,
-  onResetOutpaint,
-  onResetCrop,
-  onRun,
 }: {
-  node: FlowCanvasNode
-  subTool: ProcessSubToolDef
   drawTool: DrawToolKind
   brushSize: number
   annotationCount: number
   areaAnnotationCount: number
   invertMask: boolean
-  outpaintInfo?: {
-    isDefault: boolean
-    hasExpansion: boolean
-    expandAreaPct: number
-    scaleFactor: number
-  } | null
-  cropInfo?: {
-    isDefault: boolean
-    outPx: OutpaintSize
-  } | null
   onSetDrawTool: (t: DrawToolKind) => void
   onSetBrushSize: (sz: number) => void
   onToggleInvertMask: () => void
   onUndoAnnotation: () => void
   onClearAnnotations: () => void
-  onResetOutpaint?: () => void
-  onResetCrop?: () => void
-  onRun: () => void
 }) {
+  if (!drawTool) return null
   const modeLabel =
     drawTool === 'brush' ? '涂抹' : drawTool === 'box' ? '框选' : drawTool === 'point' ? '标点' : ''
   const supportsInvert = drawTool === 'brush' || drawTool === 'box'
@@ -1813,138 +1659,85 @@ export function FlowProcessBottomDock({
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
     >
-      {drawTool ? (
-        <div className="fc-draw-bar">
-          <span className="fc-draw-mode-tag">{modeLabel}</span>
-          {drawTool === 'brush' && (
-            <>
-              <span className="fc-draw-sep" />
-              <div className="fc-draw-sizes" title="笔刷粗细">
-                {[
-                  { sz: 3, dot: 6, label: '细笔刷' },
-                  { sz: 5.5, dot: 9, label: '中笔刷' },
-                  { sz: 9, dot: 12, label: '粗笔刷' },
-                ].map((opt) => (
-                  <button
-                    key={opt.sz}
-                    type="button"
-                    title={opt.label}
-                    className={`fc-draw-sz-btn ${Math.abs(brushSize - opt.sz) < 0.6 ? 'is-active' : ''}`}
-                    onClick={() => onSetBrushSize(opt.sz)}
-                  >
-                    <span style={{ width: opt.dot, height: opt.dot }} />
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          {supportsInvert && (
-            <>
-              <span className="fc-draw-sep" />
-              <button
-                type="button"
-                className={`fc-draw-act ${invertActive ? 'is-active' : ''}`}
-                disabled={areaAnnotationCount === 0}
-                onClick={onToggleInvertMask}
-                title={
-                  areaAnnotationCount === 0
-                    ? '先涂抹或框选区域后即可反选'
-                    : invertActive
-                      ? '已反选：点击恢复选中涂鸦区域'
-                      : '反选：选中涂鸦以外的所有区域'
-                }
-              >
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path
-                    fillRule="evenodd"
-                    clipRule="evenodd"
-                    d="M3 2h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm2.2 3.2v5.6h5.6V5.2H5.2Z"
-                    fill="currentColor"
-                  />
-                </svg>
-                <span>反选</span>
-              </button>
-            </>
-          )}
-          <span className="fc-draw-sep" />
-          <button
-            type="button"
-            className="fc-draw-act"
-            disabled={annotationCount === 0}
-            onClick={onUndoAnnotation}
-            title="撤销上一条标注"
-          >
-            <Undo2 size={12} />
-            <span>撤销</span>
-          </button>
-          <button
-            type="button"
-            className="fc-draw-act"
-            disabled={annotationCount === 0}
-            onClick={onClearAnnotations}
-            title="清空全部标注"
-          >
-            <Trash2 size={12} />
-            <span>清空</span>
-          </button>
-          <span className="fc-draw-sep" />
-          <button type="button" className="fc-draw-done" onClick={() => onSetDrawTool(null)}>
-            <Check size={12} />
-            <span>完成</span>
-          </button>
-        </div>
-      ) : (
-        <div className="fc-proc-dock-row">
-          <button
-            type="button"
-            className="fc-proc-ext-run"
-            title={subTool.actionLabel}
-            disabled={node.status === 'running'}
-            onClick={onRun}
-          >
-            <span className="fc-proc-run-tri" aria-hidden="true" />
-            <span>{node.status === 'running' ? '处理中…' : subTool.actionLabel}</span>
-          </button>
-
-          {outpaintInfo && onResetOutpaint && (
-            <div className="fc-proc-stat-bar">
-              <span className={`fc-proc-stat-val tabular ${outpaintInfo.hasExpansion ? '' : 'is-warn'}`}>
-                {outpaintInfo.hasExpansion ? `扩展 ${outpaintInfo.expandAreaPct}%` : '无扩展'}
-              </span>
-              <span className="fc-draw-sep" />
-              <button
-                type="button"
-                className="fc-proc-reset-btn"
-                disabled={outpaintInfo.isDefault}
-                onClick={onResetOutpaint}
-                title="重置取景框为原图居中"
-              >
-                <RotateCcw size={11} strokeWidth={2.1} />
-                <span>重置</span>
-              </button>
+      <div className="fc-draw-bar">
+        <span className="fc-draw-mode-tag">{modeLabel}</span>
+        {drawTool === 'brush' && (
+          <>
+            <span className="fc-draw-sep" />
+            <div className="fc-draw-sizes" title="笔刷粗细">
+              {[
+                { sz: 3, dot: 6, label: '细笔刷' },
+                { sz: 5.5, dot: 9, label: '中笔刷' },
+                { sz: 9, dot: 12, label: '粗笔刷' },
+              ].map((opt) => (
+                <button
+                  key={opt.sz}
+                  type="button"
+                  title={opt.label}
+                  className={`fc-draw-sz-btn ${Math.abs(brushSize - opt.sz) < 0.6 ? 'is-active' : ''}`}
+                  onClick={() => onSetBrushSize(opt.sz)}
+                >
+                  <span style={{ width: opt.dot, height: opt.dot }} />
+                </button>
+              ))}
             </div>
-          )}
-
-          {cropInfo && onResetCrop && (
-            <div className="fc-proc-stat-bar">
-              <span className="fc-proc-stat-val tabular">
-                {cropInfo.outPx.w}×{cropInfo.outPx.h}
-              </span>
-              <span className="fc-draw-sep" />
-              <button
-                type="button"
-                className="fc-proc-reset-btn"
-                disabled={cropInfo.isDefault}
-                onClick={onResetCrop}
-                title="重置裁切、旋转与翻转"
-              >
-                <RotateCcw size={11} strokeWidth={2.1} />
-                <span>重置</span>
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+          </>
+        )}
+        {supportsInvert && (
+          <>
+            <span className="fc-draw-sep" />
+            <button
+              type="button"
+              className={`fc-draw-act ${invertActive ? 'is-active' : ''}`}
+              disabled={areaAnnotationCount === 0}
+              onClick={onToggleInvertMask}
+              title={
+                areaAnnotationCount === 0
+                  ? '先涂抹或框选区域后即可反选'
+                  : invertActive
+                    ? '已反选：点击恢复选中涂鸦区域'
+                    : '反选：选中涂鸦以外的所有区域'
+              }
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  fillRule="evenodd"
+                  clipRule="evenodd"
+                  d="M3 2h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm2.2 3.2v5.6h5.6V5.2H5.2Z"
+                  fill="currentColor"
+                />
+              </svg>
+              <span>反选</span>
+            </button>
+          </>
+        )}
+        <span className="fc-draw-sep" />
+        <button
+          type="button"
+          className="fc-draw-act"
+          disabled={annotationCount === 0}
+          onClick={onUndoAnnotation}
+          title="撤销上一条标注"
+        >
+          <Undo2 size={12} />
+          <span>撤销</span>
+        </button>
+        <button
+          type="button"
+          className="fc-draw-act"
+          disabled={annotationCount === 0}
+          onClick={onClearAnnotations}
+          title="清空全部标注"
+        >
+          <Trash2 size={12} />
+          <span>清空</span>
+        </button>
+        <span className="fc-draw-sep" />
+        <button type="button" className="fc-draw-done" onClick={() => onSetDrawTool(null)}>
+          <Check size={12} />
+          <span>完成</span>
+        </button>
+      </div>
     </div>
   )
 }
@@ -1955,6 +1748,7 @@ export function FlowProcessInspectorPanel({
   node,
   upstream,
   subTool,
+  sideLeft = false,
   srcNaturalSize,
   relightLights,
   activeRelightId,
@@ -1970,14 +1764,19 @@ export function FlowProcessInspectorPanel({
   onUpdateParams,
   onUpdateExtra,
   onPickRefItem,
-  onBindMaterial,
-  onBindCanvasNode,
-  onUnbindInput,
+  onAddCanvasNode,
+  onAddMaterial,
+  onRemoveUpstream,
+  outpaintInfo,
+  cropInfo,
+  onResetOutpaint,
+  onResetCrop,
   onSubmitRun,
 }: {
   node: FlowCanvasNode
   upstream: FlowCanvasNode[]
   subTool: ProcessSubToolDef
+  sideLeft?: boolean
   srcNaturalSize?: OutpaintSize | null
   relightLights?: RelightLight[]
   activeRelightId?: string
@@ -1993,9 +1792,21 @@ export function FlowProcessInspectorPanel({
   onUpdateParams: (patch: Partial<WorkflowNodeParams>) => void
   onUpdateExtra: (patch: Record<string, unknown>) => void
   onPickRefItem: (item: FlowRefPickItem) => WorkflowPromptRef | null
-  onBindMaterial: (key: string, material: WorkspaceNode) => void
-  onBindCanvasNode: (key: string, srcNodeId: string) => void
-  onUnbindInput: (key: string, srcNodeId: string) => void
+  onAddCanvasNode: (srcNode: FlowCanvasNode) => void
+  onAddMaterial: (material: WorkspaceNode) => void
+  onRemoveUpstream: (srcNodeId: string) => void
+  outpaintInfo?: {
+    isDefault: boolean
+    hasExpansion: boolean
+    expandAreaPct: number
+    scaleFactor: number
+  } | null
+  cropInfo?: {
+    isDefault: boolean
+    outPx: OutpaintSize
+  } | null
+  onResetOutpaint?: () => void
+  onResetCrop?: () => void
   onSubmitRun: () => void
 }) {
   const params: WorkflowNodeParams = node.params || {
@@ -2006,9 +1817,6 @@ export function FlowProcessInspectorPanel({
     cost: subTool.cost,
   }
   const extra = (params.extra || {}) as Record<string, unknown>
-
-  const bindings = useMemo(() => resolveFlowInputBindings(node, upstream), [node, upstream])
-  const boundFor = (key: string) => bindings.find((b) => b.param.key === key)?.nodes || []
 
   const models: ModelCatalogItem[] = useMemo(() => {
     if (subTool.isLocal) return []
@@ -2060,6 +1868,11 @@ export function FlowProcessInspectorPanel({
     return map
   }, [annotations])
 
+  const allNodes = useCanvasGraphStore((s) => s.nodes)
+  const vaultMaterials = useCanvasVaultStore((s) => s.materials)
+  const [insertRefTrigger, setInsertRefTrigger] = useState<{ seq: number; nodeId: string } | null>(null)
+  const allowedAccepts = getAllowedRefModalities(node)
+
   const renderControls = () => {
     if (!isVideo) {
       switch (subTool.id) {
@@ -2074,24 +1887,15 @@ export function FlowProcessInspectorPanel({
                 refs={params.refs || []}
                 skills={params.skills || []}
                 upstreams={upstream}
-                allowedModalities={getAllowedRefModalities(node)}
+                allowedModalities={allowedAccepts}
                 annotationColors={annotationColors}
                 onHoverAnnotation={onHoverAnnotation}
                 onChange={onPromptChange}
                 onSkillsChange={(next) => onUpdateParams({ skills: next })}
                 onPickRefItem={onPickRefItem}
                 onSubmitRun={onSubmitRun}
+                insertRefTrigger={insertRefTrigger}
               />
-              {models.length > 0 && (
-                <div className="fc-prompt-foot fc-proc-edit-foot">
-                  <FlowModelPicker
-                    value={params.model || subTool.defaultModel}
-                    models={models}
-                    currentParams={params}
-                    onSelect={(patch) => onUpdateParams(patch)}
-                  />
-                </div>
-              )}
             </div>
           )
 
@@ -2106,20 +1910,28 @@ export function FlowProcessInspectorPanel({
                 refs={params.refs || []}
                 skills={params.skills || []}
                 upstreams={upstream}
-                allowedModalities={getAllowedRefModalities(node)}
+                allowedModalities={allowedAccepts}
                 onChange={(next) => onUpdateParams({ prompt: next })}
                 onSkillsChange={(next) => onUpdateParams({ skills: next })}
                 onPickRefItem={onPickRefItem}
                 onSubmitRun={onSubmitRun}
+                insertRefTrigger={insertRefTrigger}
               />
-              {models.length > 0 && (
-                <div className="fc-prompt-foot fc-proc-edit-foot">
-                  <FlowModelPicker
-                    value={params.model || subTool.defaultModel}
-                    models={models}
-                    currentParams={params}
-                    onSelect={(patch) => onUpdateParams(patch)}
-                  />
+              {outpaintInfo && onResetOutpaint && (
+                <div className="fc-proc-inline-meta">
+                  <span className={`fc-proc-stat-val tabular ${outpaintInfo.hasExpansion ? '' : 'is-warn'}`}>
+                    {outpaintInfo.hasExpansion ? `扩展 ${outpaintInfo.expandAreaPct}%` : '无扩展区域'}
+                  </span>
+                  <button
+                    type="button"
+                    className="fc-proc-reset-btn"
+                    disabled={outpaintInfo.isDefault}
+                    onClick={onResetOutpaint}
+                    title="重置取景框为原图居中"
+                  >
+                    <RotateCcw size={11} strokeWidth={2.1} />
+                    <span>重置</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -2281,35 +2093,13 @@ export function FlowProcessInspectorPanel({
           return (
             <div className="fc-proc-stack">
               {tab === 'reference' ? (
-                <>
-                  <FlowSyncedInputSlot
-                    node={node}
-                    paramKey="refStyle"
-                    label="调色参考图"
-                    modality="IMAGE"
-                    boundNodes={boundFor('refStyle')}
-                    onBindMaterial={onBindMaterial}
-                    onBindCanvasNode={onBindCanvasNode}
-                    onUnbind={onUnbindInput}
-                  />
-                  <FlowFillSlider
-                    label="色彩迁移强度"
-                    min={10}
-                    max={100}
-                    value={Number(extra.cgRefStrength ?? 75)}
-                    onChange={(v) => onUpdateExtra({ cgRefStrength: v })}
-                  />
-                  {models.length > 0 && (
-                    <div className="fc-prompt-foot fc-proc-edit-foot">
-                      <FlowModelPicker
-                        value={params.model || subTool.defaultModel}
-                        models={models}
-                        currentParams={params}
-                        onSelect={(patch) => onUpdateParams(patch)}
-                      />
-                    </div>
-                  )}
-                </>
+                <FlowFillSlider
+                  label="色彩迁移强度"
+                  min={10}
+                  max={100}
+                  value={Number(extra.cgRefStrength ?? 75)}
+                  onChange={(v) => onUpdateExtra({ cgRefStrength: v })}
+                />
               ) : (
                 <div className="fc-proc-slider-group">
                   {manualSliders.map((sl) => (
@@ -2377,17 +2167,8 @@ export function FlowProcessInspectorPanel({
               onSkillsChange={(next) => onUpdateParams({ skills: next })}
               onPickRefItem={onPickRefItem}
               onSubmitRun={onSubmitRun}
+              insertRefTrigger={insertRefTrigger}
             />
-            {models.length > 0 && (
-              <div className="fc-prompt-foot fc-proc-edit-foot">
-                <FlowModelPicker
-                  value={params.model || subTool.defaultModel}
-                  models={models}
-                  currentParams={params}
-                  onSelect={(patch) => onUpdateParams(patch)}
-                />
-              </div>
-            )}
           </div>
         )
 
@@ -2463,16 +2244,6 @@ export function FlowProcessInspectorPanel({
       case 'lipsync':
         return (
           <div className="fc-proc-stack">
-            <FlowSyncedInputSlot
-              node={node}
-              paramKey="driveAudio"
-              label="驱动音轨"
-              modality="AUDIO"
-              boundNodes={boundFor('driveAudio')}
-              onBindMaterial={onBindMaterial}
-              onBindCanvasNode={onBindCanvasNode}
-              onUnbind={onUnbindInput}
-            />
             <div className="fc-proc-slider-group">
               <FlowFillSlider
                 label="口型自然度"
@@ -2485,32 +2256,12 @@ export function FlowProcessInspectorPanel({
                 onChange={(v) => onUpdateExtra({ lipExpr: v })}
               />
             </div>
-            {models.length > 0 && (
-              <div className="fc-prompt-foot fc-proc-edit-foot">
-                <FlowModelPicker
-                  value={params.model || subTool.defaultModel}
-                  models={models}
-                  currentParams={params}
-                  onSelect={(patch) => onUpdateParams(patch)}
-                />
-              </div>
-            )}
           </div>
         )
 
       case 'character_drive':
         return (
           <div className="fc-proc-stack">
-            <FlowSyncedInputSlot
-              node={node}
-              paramKey="refChar"
-              label={activeCharMode === '视频换脸' ? '人脸参考图' : '角色参考图'}
-              modality="IMAGE"
-              boundNodes={boundFor('refChar')}
-              onBindMaterial={onBindMaterial}
-              onBindCanvasNode={onBindCanvasNode}
-              onUnbind={onUnbindInput}
-            />
             {activeCharMode === '视频换脸' ? (
               <>
                 <FlowFillSlider
@@ -2550,16 +2301,6 @@ export function FlowProcessInspectorPanel({
                   onChange={(v) => onUpdateExtra({ preserveLight: v })}
                 />
               </>
-            )}
-            {models.length > 0 && (
-              <div className="fc-prompt-foot fc-proc-edit-foot">
-                <FlowModelPicker
-                  value={params.model || subTool.defaultModel}
-                  models={models}
-                  currentParams={params}
-                  onSelect={(patch) => onUpdateParams(patch)}
-                />
-              </div>
             )}
           </div>
         )
@@ -2657,7 +2398,7 @@ export function FlowProcessInspectorPanel({
 
   return (
     <div
-      className="fc-proc-panel"
+      className={`fc-proc-panel ${sideLeft ? 'is-side-left' : ''}`}
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -2753,7 +2494,65 @@ export function FlowProcessInspectorPanel({
         </div>
       ) : null}
 
-      <div className="fc-proc-panel-body">{renderControls()}</div>
+      <div className="fc-proc-panel-body">
+        <FlowUnifiedInputStrip
+          nodeId={node.id}
+          upstreams={upstream}
+          allNodes={allNodes}
+          vaultMaterials={vaultMaterials}
+          accepts={allowedAccepts?.length ? allowedAccepts : ['IMAGE', 'VIDEO', 'AUDIO']}
+          onAddCanvasNode={onAddCanvasNode}
+          onAddMaterial={onAddMaterial}
+          onRemoveUpstream={onRemoveUpstream}
+          onClickInsertRef={(srcNode) =>
+            setInsertRefTrigger((prev) => ({ seq: (prev?.seq || 0) + 1, nodeId: srcNode.id }))
+          }
+        />
+        {renderControls()}
+      </div>
+
+      {/* 右栏底脚：与生成节点统一，左侧承载模型器或裁切重置，右下角固定纯白执行圆钮 */}
+      <div className="fc-proc-panel-foot">
+        <div className="fc-proc-foot-left">
+          {models.length > 0 &&
+            (subTool.id === 'edit' ||
+              subTool.id === 'outpaint' ||
+              (isImageColor && String(extra.cgTab || 'reference') === 'reference') ||
+              subTool.id === 'lipsync' ||
+              subTool.id === 'character_drive') && (
+              <FlowModelPicker
+                value={params.model || subTool.defaultModel}
+                models={models}
+                currentParams={params}
+                onSelect={(patch) => onUpdateParams(patch)}
+              />
+            )}
+
+          {cropInfo && onResetCrop && (
+            <button
+              type="button"
+              className="fc-proc-reset-btn"
+              disabled={cropInfo.isDefault}
+              onClick={onResetCrop}
+              title="重置裁切、旋转与翻转"
+            >
+              <RotateCcw size={11} strokeWidth={2.1} />
+              <span>重置</span>
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="fc-run-pill"
+          disabled={node.status === 'running'}
+          title={subTool.actionLabel}
+          aria-label={subTool.actionLabel}
+          onClick={onSubmitRun}
+        >
+          <SculptPlayIcon size={12} />
+        </button>
+      </div>
     </div>
   )
 }

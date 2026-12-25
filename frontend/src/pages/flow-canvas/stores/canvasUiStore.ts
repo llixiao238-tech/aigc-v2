@@ -1,6 +1,18 @@
 import { create } from 'zustand'
 import type { CanvasPopupPos, FlowConfirmDialog } from '../types'
 
+export type TimelineActionKind =
+  | 'import_all'
+  | 'sync_durations'
+  | 'seek'
+  | 'export_mp4'
+  | 'export_jianying'
+  | 'export_srt'
+
+export type PendingTimelineOp =
+  | { kind: 'import_nodes'; nodeIds: string[]; seq: number }
+  | { kind: TimelineActionKind; sec?: number; seq: number }
+
 interface CanvasUiState {
   /** 顶栏右上「项目正式素材 (Vault)」抽屉 */
   vaultDrawerOpen: boolean
@@ -13,8 +25,10 @@ interface CanvasUiState {
   timelineOpen: boolean
   timelineHeight: number
   activeEditId: number | null
+  pendingTimelineQueue: PendingTimelineOp[]
   pendingTimelineNodeIds: string[]
   pendingTimelineSeq: number
+  pendingTimelineAction: { kind: TimelineActionKind; sec?: number; seq: number } | null
 
   /** 影院全屏审片（支持单镜 ←/→ 切镜，或 2~4 画面跨区纯净并排对比，零坐标扰动） */
   heroPreviewNodeId: string | null
@@ -28,6 +42,9 @@ interface CanvasUiState {
 
   /** 无框沉浸式空间精修画板 */
   spatialEditorNodeId: string | null
+
+  /** 语音/工具触发自动打开节点原位涂抹蒙版 */
+  spatialMaskRequest: { nodeId: string; seq: number } | null
 
   /** 当前悬停节点 ID（供 OpticalEdgeLayer 悬停点亮高出度母版连线） */
   hoveredNodeId: string | null
@@ -55,6 +72,9 @@ interface CanvasUiState {
   setActiveEditId: (id: number | null) => void
   sendNodesToTimeline: (nodeIds: string[]) => void
   consumePendingTimelineNodes: () => void
+  triggerTimelineAction: (kind: TimelineActionKind, sec?: number) => void
+  consumeTimelineAction: () => void
+  consumeTimelineQueue: () => PendingTimelineOp[]
 
   openHeroPreview: (nodeId: string | null, queueIds?: string[]) => void
   openHeroCompare: (nodeIds: string[]) => void
@@ -63,6 +83,8 @@ interface CanvasUiState {
   openWebcamCapture: (targetNodeId?: string | null, destination?: 'canvas' | 'vault') => void
   closeWebcamCapture: () => void
   openSpatialEditor: (nodeId: string | null) => void
+  requestSpatialMask: (nodeId: string) => void
+  clearSpatialMaskRequest: () => void
 
   setHoveredNodeId: (id: string | null) => void
   setCanvasPointerMode: (mode: 'pan' | 'select') => void
@@ -78,7 +100,7 @@ interface CanvasUiState {
 let toastTimer: number | null = null
 let vaultLocateTimer: number | null = null
 
-export const useCanvasUiStore = create<CanvasUiState>((set) => ({
+export const useCanvasUiStore = create<CanvasUiState>((set, get) => ({
   vaultDrawerOpen: false,
   vaultLayout: 'grid',
   vaultSearch: '',
@@ -88,8 +110,10 @@ export const useCanvasUiStore = create<CanvasUiState>((set) => ({
   timelineOpen: false,
   timelineHeight: 286,
   activeEditId: null,
+  pendingTimelineQueue: [],
   pendingTimelineNodeIds: [],
   pendingTimelineSeq: 0,
+  pendingTimelineAction: null,
 
   heroPreviewNodeId: null,
   heroPreviewQueueIds: [],
@@ -99,6 +123,7 @@ export const useCanvasUiStore = create<CanvasUiState>((set) => ({
   webcamDestination: 'canvas',
   webcamModalOpen: false,
   spatialEditorNodeId: null,
+  spatialMaskRequest: null,
 
   hoveredNodeId: null,
   canvasPointerMode: 'select',
@@ -133,12 +158,40 @@ export const useCanvasUiStore = create<CanvasUiState>((set) => ({
   setTimelineHeight: (h) => set({ timelineHeight: Math.max(200, Math.min(540, Math.round(h))) }),
   setActiveEditId: (id) => set({ activeEditId: id }),
   sendNodesToTimeline: (nodeIds) =>
-    set((s) => ({
-      timelineOpen: true,
-      pendingTimelineNodeIds: nodeIds,
-      pendingTimelineSeq: s.pendingTimelineSeq + 1,
-    })),
+    set((s) => {
+      const nextSeq = s.pendingTimelineSeq + 1
+      return {
+        timelineOpen: true,
+        pendingTimelineNodeIds: nodeIds,
+        pendingTimelineSeq: nextSeq,
+        pendingTimelineQueue: [
+          ...s.pendingTimelineQueue,
+          { kind: 'import_nodes', nodeIds: [...nodeIds], seq: nextSeq },
+        ],
+      }
+    }),
   consumePendingTimelineNodes: () => set({ pendingTimelineNodeIds: [] }),
+  triggerTimelineAction: (kind, sec) =>
+    set((s) => {
+      const nextSeq = s.pendingTimelineSeq + 1
+      return {
+        timelineOpen: true,
+        pendingTimelineSeq: nextSeq,
+        pendingTimelineAction: { kind, sec, seq: nextSeq },
+        pendingTimelineQueue: [...s.pendingTimelineQueue, { kind, sec, seq: nextSeq }],
+      }
+    }),
+  consumeTimelineAction: () => set({ pendingTimelineAction: null }),
+  consumeTimelineQueue: () => {
+    const ops = get().pendingTimelineQueue
+    if (!ops.length) return []
+    set({
+      pendingTimelineQueue: [],
+      pendingTimelineNodeIds: [],
+      pendingTimelineAction: null,
+    })
+    return ops
+  },
 
   openHeroPreview: (nodeId, queueIds) =>
     set({
@@ -176,6 +229,11 @@ export const useCanvasUiStore = create<CanvasUiState>((set) => ({
     set({ webcamModalOpen: false, webcamTargetNodeId: null, webcamDestination: 'canvas' }),
   openSpatialEditor: (nodeId) =>
     set({ spatialEditorNodeId: nodeId, contextMenu: null, addNodeMenu: null }),
+  requestSpatialMask: (nodeId) =>
+    set((s) => ({
+      spatialMaskRequest: { nodeId, seq: (s.spatialMaskRequest?.seq || 0) + 1 },
+    })),
+  clearSpatialMaskRequest: () => set({ spatialMaskRequest: null }),
 
   setHoveredNodeId: (id) => set({ hoveredNodeId: id }),
   setCanvasPointerMode: (mode) => set({ canvasPointerMode: mode }),
@@ -206,6 +264,7 @@ export const useCanvasUiStore = create<CanvasUiState>((set) => ({
       webcamModalOpen: false,
       webcamTargetNodeId: null,
       spatialEditorNodeId: null,
+      spatialMaskRequest: null,
       hoveredNodeId: null,
     }),
 }))

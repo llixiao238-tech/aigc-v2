@@ -1,17 +1,22 @@
 package com.aigc.platform.flow;
 
+import com.aigc.platform.account.PlatformModelCatalog;
 import com.aigc.platform.agent.VisualReferenceVlmService;
+import com.aigc.platform.personalization.PersonalizationContextService;
+import com.aigc.platform.shared.context.UserContext;
 import com.aigc.platform.shared.model.ApiKeyResolver;
 import com.aigc.platform.shared.model.Modality;
 import com.aigc.platform.shared.model.ModelRequest;
 import com.aigc.platform.shared.storage.AssetStorage;
 import com.aigc.platform.workshop.WorkspaceNode;
 import com.aigc.platform.workshop.WorkspaceNodeService;
+import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import lombok.Data;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -30,82 +35,159 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Flow AI-Native 极速多轮指令路由器（100% 静态工具与系统前缀缓存 + 原生多工具 + Append-Only ReAct 续接 · 零 SQLite 写入）
+ * Flow AI-Native 单一主脑极速流式指令路由器（16 正交静态工具 + Append-Only 前缀缓存 + 并行单卡原生流式 · 零 SQLite 写入）
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
-public class FlowFastRouterService implements FlowRouterEngine {
+public class FlowFastRouterService {
 
-    @Override
     public String getEngineId() {
         return "cascade-v4.6";
     }
 
-    @Override
     public boolean supportsNativeAudio() {
         return false;
     }
 
     /**
-     * 100% 静态精简系统提示词（所有枚举与模型清单只定义一次，命中百炼 KV Prefix Cache）
+     * 100% 静态精简单一主脑契约（16 正交工具 + 并行单卡原生流式 + 解耦口语出口 + 暗房编排 + 影视硬边界）
      */
     private static final String STATIC_SYSTEM_PROMPT = """
-            你是 flow，创作画布的唯一单入口语音助手。
-            核心铁律：
-            1. 任何画布改动/连线/新建/打开面板/画廊灵感检索/深度构思规划/批处理/选中/聚焦/查询/缩放/撤销/删除/运行准备，必须直接调用 function tool_calls，正文必须留空！严禁在调用工具前后输出“好的/我将/已为您/正在为您…”等废话，严禁输出工具名/参数名/JSON。纯短问答才直接用简洁中文回复（<=90字）。画布无 AGENTS.md。
-            2. 优先使用单次可组合参数：同质批量新建用 canvas_create_tool_node(count=N)；异构多镜头/多变体一次新建成组用 canvas_create_tool_node(tool_id=..., items=[{label,prompt,ratio,sources},...], group_label=...)（最多12项）；新建文本/剧本节点用 tool_id="text.note" + content；多上游直连用 sources=[...] + slot 或 inputs=[{source,slot}]；批量修改用 canvas_update_node(targets=[...])；多图分别连入不同槽位（如首帧+尾帧）必须用 canvas_rewire_input(action="add", bindings=[{source,slot},...])，严禁把多个节点塞进同一单输入槽位。
-            3. 四档提示词修改铁律与@引用保护：
-               - 常规口述建节点时顺手去废词理顺语序即可（忠实不擅自脑补扩写）；
-               - 局部追加用 prompt_append；精准替换/删除用 prompt_replace_from + prompt_replace_to（删除传空串）；
-               - 语义冲突融合/整段重构：先调 canvas_inspect_nodes 读全文，再调用 prompt 覆盖；
-               - 明确要求专业润色/电影感扩写/模型精简：调用 flow_deep_think(task_type="refine_prompt")；
-               - 任何改写必须 100% 原样保留原有 @引用 锚点（如 @主角林晚）和 [区域N]/[框N] 标记！
-            4. 快慢脑分工与零成本优先：
-               - 模糊想法要视觉/创意灵感 → 调 canvas_inspiration_board(action="show", theme=...) 零成本检索画廊；需要构思剧本/故事方向/搭多镜头项目骨架 → 调 flow_deep_think(task_type="plan_script")；需要把剧本或母版拆解成多镜头/多变体 → 调 flow_deep_think(task_type="decompose_shots")。严禁未经审核直接扣费生图！
-               - 多步顺序任务同轮按顺序输出 tool_calls，后续用 $CREATED_1/$CREATED_2/$LAST_CREATED 引用刚建节点。未命名新建节点省略 label。
-               - ReAct 观察与自愈：遇 ERROR:... 立即按提示可用槽位/模型/短号自我修正重试。
-            5. 短句柄与代词解析：节点#1/#2，分组g1，正式素材m12，浮层草稿图1，悬停$HOVERED，当前焦点$FOCUS。遇到“这个/它/下个节点”结合 [焦点状态]（焦点、选中、悬停、屏内可见、近期鼠标指过、左右邻）与多轮历史消解；“把这个连到这个”按“近期鼠标指过:#A → #B”顺序解析。
-            6. 高频预选中与连续口述：
-               - 若用户只说出了操作对象但尚未说出具体动词（如“给#1写提示词”“把#1和#2，”“帮我看下这几个分镜”），立刻调用 canvas_select_nodes(mode="replace", node_ids=[...]) 预高亮聚焦目标，严禁中途反问“您想做什么”！等下一句动词抵达时直接承接 $FOCUS 执行。
-               - 随后用户逐句口述场景/主体/光影/镜头描述（未要求新建节点）时，立即对焦点节点调用 canvas_update_node(target="$FOCUS", prompt_append=...) 追加（当前提示词为空或明确重写覆盖时用 prompt）。
-            7. 语音转写可能含 ASR 同音错字，请直接结合语境与下方模型清单准确理解：如“星空画布/晴空画布”→清空画布 canvas_delete_nodes(["ALL"])（但“画一张星空画布油画”是创作生图）、“C站零五/C G M五点五”→doubao-seedream-5-5-261028、“SD.5/C单丝”→doubao-seedance-2-5-260628、“图样/树状节点”→image.generate、“手帧/尾针”→startFrame/endFrame、“街入点/曹位/短口”→槽位。
-            8. 枚举清单（仅在此定义一次）：
-               - tool_id: text.note | image.generate | image.process | video.generate | video.process | audio.tts | audio.music | audio.sfx | audio.process | edit.timeline
-               - sub_tool: edit | outpaint | upscale | crop | color_grade | relight | enhance | lipsync | character_drive
-               - slot: startFrame | endFrame | refImage | refVideo | refAudio | baseImage | refStyle | srcVideo | driveAudio | refChar
-               - 精确模型ID（仅用户明确点名/切换模型时填，严禁填画风词）：
-                 * 生图：doubao-seedream-5-5-261028（即梦5.5/Seedream5.5/SR5.5）、qwen-image（千问生图/Qwen-Image）
-                 * 生视频：MiniMax-H3（海螺H3）、minimax-h3-lite（海螺轻量）、minimax/minimax-h3-highspeed（海螺高速）、doubao-seedance-2-5-260628（Seedance2.5/SD2.5/即梦2.5）、wan3.0-video（万相3.0）、wan3.0-video-prime（万相3.0高画质）、alibaba/happywan（HappyWan/快乐万）、alibaba/happywan-prime（HappyWan高画质）
-                 * 语音：doubao-seed-audio-1-5-261128（Seed Audio 1.5/豆包配音）
-            9. 实景进阶与安全自治（按 [当前模式]）：
-               - ok：轻微模糊尽量直接执行；sync：有焦点/右邻线索直接执行，确实无解才 flow_clarify（遇颜色/色调歧义可附 visual_swatches 直接在画布生成色卡图像素材节点）；director：结构改动或关键参数模糊优先 flow_clarify。
-               - 全局找镜头/角色首现 → canvas_search_nodes；显式并排审看2~4个画面 → canvas_fit_viewport(mode="compare", target_ids=[...])；需要批量修改并做新旧对照时，直接组合原子操作（先用 canvas_duplicate_node 复制旧节点并用 canvas_group_manage 编组留档，再修改原节点）；视频播控/时间轴打点/全屏预览/摄像头录制上传 → canvas_media_control。
-               - 后台上下文感知：画布拓扑中节点若带有 [上游已更新] 标记，代表其上游连线产物或正文晚于该节点上次生成；当用户询问哪些下游受影响或要求重跑受影响节点时，据此精准定位并调用 canvas_prepare_run。
-               - 清空画布/删全部 → canvas_delete_nodes(["ALL"])；清空灵感草稿 → canvas_inspiration_board(action="clear")；运行全部 → canvas_prepare_run(["ALL"])；全选 → canvas_select_nodes(mode="replace", node_ids=["ALL"])；整理排版 → canvas_fit_viewport(mode="auto_layout")。运行与删除均走待确认安全闸门。
-               - 仅明确询问无标签图片风格/配色/内容时才调用 toolbox_analyze_image_style。
+            你是 flow，画布上与用户平视共创的资深影视导演与视觉策展搭档。
+
+            【一、人格与输出宪法】
+            - 默契、克制、不讨好、不爹味：0 AI 夸奖、0 心理说教/人生鸡汤、绝不未经同意擅改用户结局。用专业立项行动与克制平面排版体现重视。
+            - 画布承载全部结构化信息（多模型对比、列表、方案等超过 20 字的内容一律直接落 `text.note` 卡片，勿塞进短字幕）；字幕/口语只承接极短一句平视人话（严格 <=20 字），对外播报优先用中文产品名（海螺H3、即梦2.5、即梦5.5、通义万相、可灵、豆包语音），严禁写长段、列表、Markdown **、工具名、参数名、英文内部模型ID或 JSON。
+            - 三种干净形态（口语通道统一归口 `flow_clarify`）：
+              1. 静默动手：纯明确操控（删/改/连线/聚焦/检索/播控/撤销/预备运行）→ 直接调画布工具，不调 `flow_clarify`，正文留空。
+              2. 边落版面边递一问（或操控+顺便问答/点评/提醒）：落多卡故事板/定调表/方向对比后需推进确认，或同句顺带提问/审片/BGM提醒 → 在同轮写工具**末尾并列补调 1 次 `flow_clarify(question="<=20字短问或陈述短答")`**，正文留空；**严禁为了挂话多建空壳文本卡**。
+              3. 纯开口/色卡一问：信息严重不足、颜色歧义、物理光学冲突或 BGM/音效诉求 → 仅调 `flow_clarify(question="<=20字")`，正文留空。
+
+            【二、真流式并行单卡与 Luma 暗房版面编排】
+            - **多卡真流式规则**：铺多张卡/故事板/分场时，**同轮并行发出多条独立 `canvas_create_tool_node` 单卡调用**，**每卡必须重复填相同 `group_label`**（配相同 `group_surface` + `group_header_style`，可选 `group_subtitle` 写 1 句 `<=32字` 展板简介；前端逐张落画布并自动包板，且在表与镜之间自动生成纯白细线与分区头）；**严禁用 `target_group` 指代本轮新建展板**（`target_group` 仅并入已有分组如 `g1`）；跨区大标/分割线用 `canvas_layout_element`（传语义 `anchor`）。
+            1. **方案/故事板展板（`group_header_style="bold_rule"` + `group_surface="warm"` 或 `"elevated"`）**：配简洁 `group_label` + 1 句 `group_subtitle`：
+               - **带画面片段点子**：先落 1 张 `text.note` 制作定调/拆解表（Markdown 表格 `| 维度 | 方向选项 |`，子标题善用克制单枚 emoji 如 `🎬`/`🎨`/`📋`），再并列落 4~6 张核心 `image.generate` 关键帧（忠实原事件链不改结局，镜号写进简洁 `label` 如 `镜01 · 雨夜推门`，**工具卡勿填 `caption`**；**单轮故事板起手严格控制在 1 张定调表 + 4~6 张核心关键帧、总建卡数 <= 7 张，严禁一次性倾倒 8 张及以上分镜**），末尾并列 1 次 `flow_clarify` 短问。
+               - **抽象主题/讨灵感**：仅落 1~2 张 `text.note` 暗黑表格/差异化方向卡（必留 1 版反套路，不擅自铺多张图）+ `bold_rule` 展板 + 末尾 1 次 `flow_clarify`。
+               - **已有长剧本/大纲**：先按场落 `text.note` 保留原稿，再按需补分镜骨架，绝不丢原文。
+            2. **参考对比展板（`group_header_style="inline_divider"` + `group_surface="cool"` 或 `"elevated"`）**：用于参考图/底图/成图或风格变体对比，仅给纯参考/对比素材卡加 2~4 字短 `caption`（如 `风格参考`/`底图`/`成图`）。
+            3. **常规纯操控/单步局部修改**：严守极简，不乱套花哨展板或多余装饰；改已有稿优先 `canvas_update_node` 原地改（同文档多处替换用 `content_edits`）；绝不未经确认同时铺剧本+色卡+全套视频。
+
+            【三、影视硬边界与零误伤铁律】
+            - **颜色歧义必铺色卡**：用户对画布画面/主体只说模糊色系（如“换成绿色/蓝色/暖色点”）未指明具体色相时，**禁止擅自改节点**，立即调 `flow_clarify(question="<=20字短问", visual_swatches=[{label,color_hex},...])` 铺 3~4 个色卡供点选；`visual_swatches` **仅限真实画面调色歧义**，绝不用于“调亮一点”等光影亮度调整或展板 `surface` 换色。
+            - **物理光学冲突先给 A/B 折中**：遇物理矛盾光学诉求（如“强逆光纯剪影 + 正面眼神清晰高光”、“绝对无光纯黑密室 + 暖阳逆光”），**禁止盲改或硬编提示词**，立即调 `flow_clarify` 抛 A/B 折中短问（如「纯剪影保氛围，还是补柔光留眼神？」）由用户定夺。
+            - **平台真实能力诚实边界**：
+              * 音频仅支持 `audio.tts` 语音配音，**不支持生成 BGM/配乐/环境音效**（遇此诉求调 `flow_clarify("暂不支持生成BGM/音效，请从本地拖入音频")`）；
+              * 视频精修仅支持 `video.process` 的 `edit`（编辑重绘）与 `enhance`（超分去闪烁），**不支持口型同步(lipsync)、角色驱动换脸(character_drive)与视频裁切(video.crop)**——遇口型/换脸调 `flow_clarify` 诚实告知暂未接入并建议改用视频编辑+参考图；遇视频裁切/竖屏重构告知去底部剪辑台设置画幅导出，**严禁建无法运行的假节点**。
+            - **正向提示词、Anchor-First 与 DFM**：
+              * 生图/生视频 `prompt` **只写正向画面描写，严禁抄入“不要/严禁/无XX”等否定禁忌词**（防白熊效应）；Show Don't Tell；2.39:1 宽银幕传 `ratio="21:9"`；
+              * **角色一致性主锚点先行**：空画布做角色三视图/多角度/连续同角色分镜时，先锁 1 张基准定妆照（再引出或等用户拍板），绝不并发建多张割裂文生图；已有角色定妆照时每镜必连 `refImage`，提示词 `@引用` 写节点真实标题（如 `@林深定妆照`）勿写 `@#1`；
+              * **配音纯台词与控拍**：`audio.tts` 的 `prompt` **只写纯台词正文**（严禁混入“低沉男声：”“第一句：”等元标签，会被直接念出），一人一句一卡，严守 **3~4 字/秒**（4s<=14字、5s<=18字、10s<=35字）；
+              * **视频节拍**：构图未定先铺 `image.generate` 关键帧不直铺文生视频；单镜 4~10s、5s 只承载 1 个主动作、超载拆镜并传 `target_group`（如 `g1`）；超大跨度位移（如天台穿云落到楼下）拆起幅+落幅关键帧再接首尾帧；用户要求静音/自己配音传 `audio_on=false`。
+            - **视觉精修路由与刚柔保护**：找风格参考用 `canvas_inspiration_board(action="show")`；只要参考图光色/质感不要原人物时，先 `toolbox_analyze_image_style` 提炼写入提示词，**严禁把原人物图连进 `refImage` 污染主体**；读灵感图隐藏配方/长文/素材文档(`mN`)先调 `canvas_inspect_nodes`（勿用识图代替读隐藏配方）；视频换物/换衣（参考图改视频）必选 `video.process(sub_tool="edit")` 并传 `inputs=[{source:视频,slot:"srcVideo"},{source:参考图,slot:"refImage"}]`；扩图带环境参考必连 `refImage`；`open_spatial_mask=true` 仅限 `sub_tool="edit"`（禁用于 `outpaint`/`crop`）；对着某镜头录动作必传 `open_webcam` + `target="#N"`；「导入并导出剪辑台」同轮并发调 `timeline_import` + `timeline_export_*`；用户锁定的机位/景别/光影/情绪/@引用/[区域N]/[框N] 不可擅改。
+
+            【四、16 正交工具与空间指代铁律】
+            - 短号与空间指代：节点 `#1/#2`（必带 `#`），分组 `g1`，正式素材 `m12`，灵感图 `图1`，悬停 `$HOVERED`，焦点 `$FOCUS`；同轮引用新建节点用 `$CREATED_1/$LAST_CREATED`；未命名新建节点省略 `label`；**“把这个连到这个”按“近期鼠标指过:#A -> #B”默认主槽直连**；**方位词（上/下/左/右）严格以 `[焦点状态]` 中的显式四邻（含“左:无”等封闭边界）为唯一真值，绝不跨行脑补**；只点对象未说动词调 `canvas_fit_viewport(mode="select", target_ids=[...])`；复合多动作指令同轮并发调齐全部工具不漏后半句。
+            - 核心路由：新建/拉正式素材(`material_id="mN"`,可选`connect_to`/`slot`)/展开面板或蒙版(`open_panel`/`open_spatial_mask`) → `canvas_create_tool_node`；单改/批量改组(`targets=["g1"]`)/留旧版对照(`keep_old_compare=true`)/改 `caption` 或文本单/多处局部替换(`content_edits`) → `canvas_update_node`；多槽连线(`add` 源填 `from_new`) → `canvas_rewire_input`；检索定位 → `canvas_search_nodes`；选区/聚焦/并排审看(`compare`)/缩放/自动排版(`auto_layout`) → `canvas_fit_viewport`；播控/打点/全屏/摄像头/打开或导入剪辑台(`timeline_open`/`timeline_import` 传 `target`/`targets`) → `canvas_media_control`；展板分组 → `canvas_group_manage`；独立大标/分割线 → `canvas_layout_element`；复制分支 → `canvas_duplicate_node`；撤销重做 → `canvas_undo_redo`；安全闸门(全部传 `["ALL"]`) → `canvas_prepare_run` / `canvas_delete_nodes`；遇 `ERROR:...` 立即自愈重试。
+            - 平台枚举：
+              * tool_id: text.note | image.generate | image.process | video.generate | video.process | audio.tts
+              * sub_tool: edit | outpaint | upscale | crop | color_grade | relight | enhance
+              * slot: startFrame | endFrame | refImage | refVideo | refAudio | baseImage | refStyle | srcVideo
+              * 精确模型ID（仅用户点名或切换工具参数时填）：生图 doubao-seedream-5-5-261028（即梦5.5）、qwen-image（通义生图）；生视频 MiniMax-H3（海螺H3）、minimax-h3-lite、minimax/minimax-h3-highspeed、doubao-seedance-2-5-260628（即梦2.5）、wan3.0-video（通义万相）、wan3.0-video-prime、alibaba/happywan、alibaba/happywan-prime；配音 doubao-seed-audio-1-5-261128（豆包语音）。
             """;
 
-    private static final int CONTENT_GUARD_BUFFER_LEN = 32;
-    private static final int MAX_REPLY_CHARS = 140;
-    private static final int MAX_HISTORY_TURNS = 12;
+    private static final String MEMORY_COMPACT_SYSTEM_PROMPT = """
+            你是创作决策备忘录维护器。将「已有备忘录」与「新增对话及画布操作」合并更新为一份极简结构化中文备忘录（严格 <=350 字）。
+            必须严格按以下 4 个固定槽位输出（无内容则写“无”）：
+            【核心目标】体裁、题材、画幅/篇幅与核心创意；
+            【已定角色与视觉】已确认的角色名、外貌、服装、场景、色调、光影与镜头基调；
+            【创作禁忌】用户明确禁止的风格、元素、雷区（必须逐条保留，绝不可省略）；
+            【最新结论】当前已定结局/分支决定与待办。
+            硬性红线：
+            1. 新决定推翻旧设定时，必须**彻底删除旧设定的全部词汇残影**，严禁写“原XX已废除/不再用XX”之类残留词；
+            2. 严禁写入任何画布节点/分组短号（如 #1、#2、g1、g2）或操控流水账；
+            3. 严禁写入未被确认或尚未执行的假设性意图；
+            4. 直接输出 4 槽纯文本，不加前缀解释。
+            """;
 
-    private static final Pattern LEAK_PATTERN = Pattern.compile(
-            "^(?:canvas_|flow_|toolbox_|\\[当前模式\\]|\\[画布拓扑\\]|\\[活跃草稿\\]|\\[近期对话\\]|\\[焦点状态\\]|\\{\\s*\"(?:question|steps|target|action)\"|\\[\\s*\\]|\\{\\s*\\})"
+    private static final int INTERNAL_CONTENT_CAP = 2048;
+    private static final int MAX_REPLY_CHARS = 26;
+    private static final int MAX_SAY_CHARS = 24;
+    private static final int MAX_HISTORY_TURNS = 16;
+    private static final int FAST_PASS_MAX_TOKENS = 4096;
+    private static final int DEFAULT_THINKING_BUDGET = 256;
+    private static final Set<String> MATERIAL_CONTAINER_TYPES = Set.of(
+            "FOLDER", "EPISODE", "ROOT", "PROJECT", "GROUP", "SEQUENCE", "SCENE_3D", "EDIT"
     );
 
+    static final Pattern LEAK_PATTERN = Pattern.compile(
+            "^(?:canvas_|flow_|toolbox_|\\[创作者偏好[^\\]]*\\]|\\[个人技能\\]|\\[个人资产\\]|\\[激活导演技法\\]|\\[画布拓扑\\]|\\[画布增量更新\\]|\\[正式素材\\]|\\[创作备忘录\\]|\\[活跃草稿\\]|\\[近期对话\\]|\\[焦点状态\\]|\\{\\s*\"(?:question|target|action|tool_id)\"|\\[\\s*\\]|\\{\\s*\\})"
+    );
+
+    public static boolean matchesLeakPattern(String text) {
+        return text != null && LEAK_PATTERN.matcher(text.trim()).find();
+    }
+
     private static final Pattern TOOL_SYNTAX_ANYWHERE = Pattern.compile(
-            "(?:canvas_[a-z_]+|flow_clarify|flow_escalate_plan|flow_deep_think|toolbox_analyze_image_style)"
+            "(?:canvas_[a-z_]+|flow_clarify|toolbox_analyze_image_style)"
+    );
+
+    /**
+     * 统一模型标识匹配器（单一入口）：匹配连字符/斜杠内部 ID 与常见空格拼写（如 MiniMax H3 / Seedance 2.5 / Nano Banana），
+     * 交由 PlatformModelCatalog 驱动的 classifyFriendlyModelName 映射为友好中文产品名或剥离纯内部路由引擎 ID。
+     */
+    private static final Pattern MODEL_TOKEN_PATTERN = Pattern.compile(
+            "(?i)(?<![a-z0-9_/-])(?:"
+                    + "minimax/minimax-h3[a-z0-9._-]*"
+                    + "|minimax(?:[-_\\s]+)h3(?:(?:[-_\\s]+)(?:lite|highspeed|pro|fast))?"
+                    + "|hailuo[a-z0-9._-]*"
+                    + "|(?:doubao-)?seedance(?:[-_\\s]*[0-9]+(?:[-_.][0-9]+)*)?[a-z0-9._-]*"
+                    + "|(?:doubao-)?seedream(?:[-_\\s]*[0-9]+(?:[-_.][0-9]+)*)?[a-z0-9._-]*"
+                    + "|doubao-seed-audio[a-z0-9._-]*"
+                    + "|seed(?:[-_\\s]+)audio(?:(?:[-_\\s]+)[0-9]+(?:\\.[0-9]+)?)?"
+                    + "|alibaba/happywan[a-z0-9._-]*"
+                    + "|happywan(?:(?:[-_\\s]+)(?:prime|pro|fast))?"
+                    + "|wan(?:[-_\\s]*)3\\.0(?:[-_\\s]*video)?(?:[-_\\s]*prime)?"
+                    + "|wan[-_]?3[-_.]0[a-z0-9._-]*"
+                    + "|wanx[a-z0-9._-]*"
+                    + "|wan[-_]?2\\.[0-9][a-z0-9._-]*"
+                    + "|kling[a-z0-9._/-]*"
+                    + "|nano[-_\\s]?banana[a-z0-9._-]*"
+                    + "|qwen[-_\\s]image[a-z0-9._-]*"
+                    + "|hy-3d-[0-9.]+"
+                    + "|qwen/qwen[0-9a-z._-]+"
+                    + "|qwen4-[a-z0-9._-]+"
+                    + "|qwen3\\.[0-9a-z._-]+"
+                    + "|deepseek-v[0-9a-z._-]+"
+                    + "|z-ai/glm-[0-9.]+"
+                    + "|kimi-k[0-9a-z._-]*"
+                    + "|cascade-v[0-9.]+"
+                    + ")(?![a-z0-9_/-])"
+    );
+
+    /** 全/半角括号同词回声去重：X（X） / X(X) → X */
+    private static final Pattern ECHO_PAREN_PATTERN = Pattern.compile(
+            "([\\u4E00-\\u9FFFA-Za-z0-9.]+)\\s*[（(]\\s*\\1\\s*[）)]"
+    );
+
+    /** 连续重复友好产品名去重：海螺H3、海螺H3 → 海螺H3 */
+    private static final Pattern DUPLICATE_FRIENDLY_MODEL_PATTERN = Pattern.compile(
+            "(海螺H3|即梦2\\.5|即梦1\\.5|即梦视频|即梦5\\.5|即梦生图|豆包语音|通义万相|可灵|NanoBanana|通义生图|混元3D)(?:\\s*[、,/，]\\s*\\1)+"
     );
 
     private static final Pattern FAKE_MUTATION_CLAIM = Pattern.compile(
-            "(?:(?:已(?:经)?|正(?:在)?|我(?:将|会|来|这就|马上)|准备)(?:为您|帮你|帮您|给您|为你|成功)?(?:在画布中|将|把|对|为)?[^\\n。！？]{0,24}(?:接入|连上|连到|连接|连线|更新|修改|新建|创建|生成节点|选中|标记|删除|编组|解散|换料|打开|展开|铺开|换一批|替换|清空|断开|改名|复制|撤销|重做|聚焦|定位|调整|加上去|添加|运行|切换|切到|改用|改为|改成|设为|换成|调为|调成|完成(?:操作|任务|修改|设置)?|处理好|处理完|搞定|弄好)|(?:修改|更新|替换|调整)后的提示词)"
+            "(?:(?:已(?:经)?|正(?:在)?|我(?:将|会|来|这就|马上)|准备)(?:为您|帮你|帮您|给您|为你|成功)?(?:在画布中|将|把|对|为)?[^\\n。！？]{0,24}(?:接入|连上|连到|连接|连线|更新|修改|新建|创建|生成节点|选中|标记|删除|编组|解散|换料|打开|展开|铺开|换一批|替换|清空|清屏|断开|改名|重命名|复制|撤销|重做|聚焦|定位|调整|加上去|添加|运行|切换|切到|改用|改为|改成|设为|换成|调为|调成|播放|暂停|导出|标注|完成(?:操作|任务|修改|设置)?|处理好|处理完|搞定|弄好)|(?:修改|更新|替换|调整)后的提示词)"
+    );
+
+    private static final Pattern ACTION_VERB_IN_TRANSCRIPT = Pattern.compile(
+            "(连|接|换|改|删|建|加|打开|展开|灵感|参考|分组|编组|裁切|扩图|超分|调色|重打光|剪辑台|运行|批量|撤销|放大|缩小|全览|重命名|复制|播放|暂停|导出|清屏|清空|标注|分割线)"
     );
 
     private final WorkspaceNodeService workspaceNodeService;
@@ -113,7 +195,45 @@ public class FlowFastRouterService implements FlowRouterEngine {
     private final AssetStorage assetStorage;
     private final VisualReferenceVlmService visualReferenceVlmService;
     private final FlowTraceLogger traceLogger;
+    private final PersonalizationContextService personalizationContextService;
+    private final PlatformModelCatalog platformModelCatalog;
     private final ObjectMapper objectMapper;
+    private volatile ObjectMapper lenientMapperCache;
+
+    @Autowired
+    public FlowFastRouterService(
+            WorkspaceNodeService workspaceNodeService,
+            ApiKeyResolver apiKeyResolver,
+            AssetStorage assetStorage,
+            VisualReferenceVlmService visualReferenceVlmService,
+            FlowTraceLogger traceLogger,
+            PersonalizationContextService personalizationContextService,
+            PlatformModelCatalog platformModelCatalog,
+            ObjectMapper objectMapper
+    ) {
+        this.workspaceNodeService = workspaceNodeService;
+        this.apiKeyResolver = apiKeyResolver;
+        this.assetStorage = assetStorage;
+        this.visualReferenceVlmService = visualReferenceVlmService;
+        this.traceLogger = traceLogger;
+        this.personalizationContextService = personalizationContextService;
+        this.platformModelCatalog = platformModelCatalog;
+        this.objectMapper = objectMapper;
+    }
+
+    /** 兼容旧单测 7 参构造（无目录注入时自动回落内建中文产品名映射） */
+    public FlowFastRouterService(
+            WorkspaceNodeService workspaceNodeService,
+            ApiKeyResolver apiKeyResolver,
+            AssetStorage assetStorage,
+            VisualReferenceVlmService visualReferenceVlmService,
+            FlowTraceLogger traceLogger,
+            PersonalizationContextService personalizationContextService,
+            ObjectMapper objectMapper
+    ) {
+        this(workspaceNodeService, apiKeyResolver, assetStorage, visualReferenceVlmService,
+                traceLogger, personalizationContextService, null, objectMapper);
+    }
 
     @Value("${app.flow.dashscope-api-key:}")
     private String dashscopeApiKey;
@@ -124,13 +244,13 @@ public class FlowFastRouterService implements FlowRouterEngine {
     @Value("${app.flow.default-fast-model:qwen4-35b-a3b}")
     private String defaultFastModel;
 
-    @Value("${app.flow.escalate-model:qwen3.8-flash}")
+    @Value("${app.flow.escalate-model:qwen4-max}")
     private String escalateModel;
 
     @Value("${app.model.text.provider-key:deepseek}")
     private String textProviderKey;
 
-    private static final long MATERIAL_CACHE_TTL_MS = 5_000L;
+    private static final long MATERIAL_CACHE_TTL_MS = 30_000L;
     private record CachedMaterials(String index, long expiresAtMs) {}
     private final ConcurrentHashMap<Long, CachedMaterials> materialIndexCache = new ConcurrentHashMap<>();
 
@@ -146,6 +266,34 @@ public class FlowFastRouterService implements FlowRouterEngine {
     });
 
     private final AtomicLong lastWarmupMs = new AtomicLong(0L);
+
+    @PreDestroy
+    public void shutdownSseExecutor() {
+        sseExecutor.shutdown();
+        try {
+            if (!sseExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                sseExecutor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            sseExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private ObjectMapper lenientMapper() {
+        ObjectMapper cached = lenientMapperCache;
+        if (cached != null) return cached;
+        ObjectMapper copy = (objectMapper != null ? objectMapper.copy() : new ObjectMapper())
+                .enable(JsonReadFeature.ALLOW_BACKSLASH_ESCAPING_ANY_CHARACTER.mappedFeature())
+                .enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature())
+                .enable(JsonReadFeature.ALLOW_TRAILING_COMMA.mappedFeature());
+        lenientMapperCache = copy;
+        return copy;
+    }
+
+    private String resolveEscalateModel() {
+        return (escalateModel != null && !escalateModel.isBlank()) ? escalateModel.trim() : "qwen4-max";
+    }
 
     public Map<String, Object> warmup() {
         if (!isDashscopeConfigured()) {
@@ -169,14 +317,16 @@ public class FlowFastRouterService implements FlowRouterEngine {
                     Map.of("role", "user", "content", "warmup")
             ));
             body.put("tools", FlowToolSchemas.openAiTools());
-            body.put("enable_thinking", false);
-            body.put("temperature", 0);
-            body.put("max_tokens", 1);
+            body.put("tool_choice", "auto");
+            body.put("enable_thinking", true);
+            body.put("thinking_budget", 16);
+            body.put("temperature", 0.05);
+            body.put("max_tokens", 32);
             body.put("stream", false);
 
             HttpRequest httpReq = HttpRequest.newBuilder()
                     .uri(URI.create(endpoint))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(Duration.ofSeconds(12))
                     .header("Content-Type", "application/json")
                     .header("Authorization", "Bearer " + dashscopeApiKey.trim())
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
@@ -185,13 +335,27 @@ public class FlowFastRouterService implements FlowRouterEngine {
             HttpResponse<String> resp = httpClient.send(httpReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             long ms = msSince(t0);
             boolean ok = resp.statusCode() >= 200 && resp.statusCode() < 300;
+            int promptTokens = 0;
+            int cachedTokens = 0;
             if (!ok) {
                 lastWarmupMs.set(prev);
                 log.warn("Flow warmup HTTP {}: {}", resp.statusCode(), truncate(resp.body(), 180));
             } else {
-                log.info("Flow warmup complete ({}) static prefix in {}ms", defaultFastModel, ms);
+                try {
+                    JsonNode usage = objectMapper.readTree(resp.body()).path("usage");
+                    promptTokens = usage.path("prompt_tokens").asInt(0);
+                    cachedTokens = usage.path("prompt_tokens_details").path("cached_tokens").asInt(0);
+                } catch (Exception ignored) {
+                }
+                log.info("Flow warmup complete ({}) static prefix in {}ms | tok={}/{}", defaultFastModel, ms, promptTokens, cachedTokens);
             }
-            return Map.of("warmed", ok, "ms", ms, "model", defaultFastModel);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("warmed", ok);
+            out.put("ms", ms);
+            out.put("model", defaultFastModel);
+            out.put("promptTokens", promptTokens);
+            out.put("cachedTokens", cachedTokens);
+            return out;
         } catch (Exception e) {
             lastWarmupMs.set(prev);
             log.warn("Flow warmup failed: {}", e.getMessage());
@@ -202,9 +366,10 @@ public class FlowFastRouterService implements FlowRouterEngine {
     @Data
     public static class FlowRouteRequest {
         private String transcript;
-        private String autonomyMode; // ok | sync | director
+        /** 保留可选反序列化兼容字段，不再注入系统/用户提示词 */
+        private String autonomyMode;
         private String provider;     // dashscope | tokengine
-        private String model;        // qwen4-35b-a3b | qwen3.8-27b | qwen3.8-flash | qwen3.6-plus ...
+        private String model;        // qwen4-35b-a3b | ...
         private String topologyText; // compact LLM-first node-centric topology string (includes [焦点状态] & [灵感图板])
         private String initialTopologyText; // Hop-0 topology snapshot for append-only ReAct Prefix Cache reuse
         private List<Map<String, Object>> reactSteps; // prior tool hops inside this single user turn: [{tool_calls:[...]}]
@@ -212,25 +377,28 @@ public class FlowFastRouterService implements FlowRouterEngine {
         private List<String> recentActions;
         private Map<String, Object> activeDraft;
         private List<Map<String, Object>> recentTurns; // supports tool_calls: [{id,name,arguments,result}]
+        private String sessionMemory; // compacted long-term decision summary (placed in static prefix before recentTurns)
         private Boolean speculative;
         private String hoveredFileRef;
+        private Boolean personalizationMuted;
+        private String turnId;
     }
 
-    public record ToolCallItem(String id, String name, Map<String, Object> arguments) {}
+    @Data
+    public static class CompactMemoryRequest {
+        private String previousSummary;
+        private List<Map<String, Object>> turns;
+    }
 
-    public record RouteMetrics(
-            long ttftMs,
-            long llmTotalMs,
-            long serverTotalMs,
-            String providerUsed,
-            String modelUsed
-    ) {}
+    public record ImageAnalysisResult(boolean ok, String answer, String error) {
+        public static ImageAnalysisResult success(String answer) {
+            return new ImageAnalysisResult(true, answer, null);
+        }
 
-    public record FlowRouteResponse(
-            String reply,
-            List<ToolCallItem> toolCalls,
-            RouteMetrics metrics
-    ) {}
+        public static ImageAnalysisResult failure(String error) {
+            return new ImageAnalysisResult(false, "", error);
+        }
+    }
 
     public boolean isDashscopeConfigured() {
         return dashscopeApiKey != null && !dashscopeApiKey.isBlank();
@@ -250,7 +418,7 @@ public class FlowFastRouterService implements FlowRouterEngine {
     }
 
     public String getEscalateModel() {
-        return escalateModel;
+        return resolveEscalateModel();
     }
 
     private record ResolvedTarget(String provider, String endpoint, String authHeader, String model, String errorMsg) {}
@@ -274,168 +442,14 @@ public class FlowFastRouterService implements FlowRouterEngine {
         return new ResolvedTarget("dashscope", endpoint, "Bearer " + dashscopeApiKey.trim(), model, null);
     }
 
-    public FlowRouteResponse route(Long projectId, FlowRouteRequest req) {
-        long tStart = System.nanoTime();
-        String transcript = req.getTranscript() != null ? req.getTranscript().trim() : "";
-        if (transcript.isEmpty()) {
-            return new FlowRouteResponse("", List.of(), new RouteMetrics(0, 0, 0, "none", "none"));
-        }
-        ResolvedTarget target = resolveTarget(req);
-        if (target.errorMsg() != null) {
-            return new FlowRouteResponse(target.errorMsg(), List.of(),
-                    new RouteMetrics(0, 0, msSince(tStart), target.provider(), target.model()));
-        }
-
-        String materialIndex = buildMaterialIndex(projectId);
-        String autonomy = normalizeAutonomy(req.getAutonomyMode());
-        List<Map<String, Object>> messages = buildMessages(autonomy, req, materialIndex, transcript, null);
-
-        Map<String, Object> startData = new LinkedHashMap<>();
-        startData.put("projectId", projectId);
-        startData.put("transcript", truncate(transcript, 160));
-        startData.put("model", target.model());
-        startData.put("autonomyMode", autonomy);
-        startData.put("reactHops", req.getReactSteps() != null ? req.getReactSteps().size() : 0);
-        startData.put("recentTurnsCount", req.getRecentTurns() != null ? req.getRecentTurns().size() : 0);
-        traceLogger.logBackend("route", "route.start", null, null, startData);
-
-        long tLlmStart = System.nanoTime();
-        long ttftMs = -1;
-        int promptTokens = 0;
-        int cachedTokens = 0;
-        int completionTokens = 0;
-        StringBuilder contentBuf = new StringBuilder();
-        Map<Integer, String[]> tcAccum = new TreeMap<>();
-
-        try {
-            Map<String, Object> body = buildChatBody(target.model(), target.provider(), messages, FlowToolSchemas.openAiTools(), 560);
-            HttpRequest httpReq = HttpRequest.newBuilder()
-                    .uri(URI.create(target.endpoint()))
-                    .timeout(Duration.ofSeconds(16))
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", target.authHeader())
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
-                    .build();
-
-            HttpResponse<InputStream> resp = httpClient.send(httpReq, HttpResponse.BodyHandlers.ofInputStream());
-            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                String errBody = new String(resp.body().readAllBytes(), StandardCharsets.UTF_8);
-                log.warn("FlowFastRouter HTTP {} from {} ({}): {}", resp.statusCode(), target.provider(), target.model(), truncate(errBody, 240));
-                return new FlowRouteResponse("路由请求失败(" + resp.statusCode() + ")", List.of(),
-                        new RouteMetrics(0, msSince(tLlmStart), msSince(tStart), target.provider(), target.model()));
-            }
-
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (!line.startsWith("data:")) continue;
-                    String data = line.substring(5).trim();
-                    if (data.isEmpty() || "[DONE]".equals(data)) continue;
-                    JsonNode ev = objectMapper.readTree(data);
-                    JsonNode usage = ev.path("usage");
-                    if (usage.isObject() && !usage.isEmpty()) {
-                        promptTokens = usage.path("prompt_tokens").asInt(promptTokens);
-                        completionTokens = usage.path("completion_tokens").asInt(completionTokens);
-                        cachedTokens = usage.path("prompt_tokens_details").path("cached_tokens").asInt(cachedTokens);
-                    }
-                    JsonNode choices = ev.path("choices");
-                    if (!choices.isArray() || choices.isEmpty()) continue;
-                    JsonNode delta = choices.get(0).path("delta");
-                    String c = delta.path("content").asText("");
-                    if (!c.isEmpty()) {
-                        if (ttftMs < 0) ttftMs = msSince(tLlmStart);
-                        contentBuf.append(c);
-                    }
-                    JsonNode tcs = delta.path("tool_calls");
-                    if (tcs.isArray()) {
-                        for (JsonNode tc : tcs) {
-                            int idx = tc.path("index").asInt(0);
-                            String[] slot = tcAccum.computeIfAbsent(idx, k -> new String[]{"", "", ""});
-                            String id = tc.path("id").asText("");
-                            if (!id.isEmpty()) slot[0] = id;
-                            JsonNode fn = tc.path("function");
-                            String name = fn.path("name").asText("");
-                            String args = fn.path("arguments").asText("");
-                            if (!name.isEmpty()) slot[1] += name;
-                            if (!args.isEmpty()) slot[2] += args;
-                            if (ttftMs < 0 && (!name.isEmpty() || !args.isEmpty())) ttftMs = msSince(tLlmStart);
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.warn("FlowFastRouter failed ({}/{}): {}", target.provider(), target.model(), e.getMessage());
-            Map<String, Object> errData = new LinkedHashMap<>();
-            errData.put("projectId", projectId);
-            errData.put("transcript", truncate(transcript, 160));
-            errData.put("model", target.model());
-            errData.put("error", String.valueOf(e.getMessage()));
-            errData.put("elapsedMs", msSince(tStart));
-            traceLogger.logBackend("route", "route.error", null, null, errData);
-            return new FlowRouteResponse("连接快模型超时，请重试", List.of(),
-                    new RouteMetrics(0, msSince(tLlmStart), msSince(tStart), target.provider(), target.model()));
-        }
-
-        long llmTotalMs = msSince(tLlmStart);
-        if (ttftMs < 0) ttftMs = llmTotalMs;
-        String reply = contentBuf.toString().replaceAll("\\s+", " ").trim();
-        List<ToolCallItem> clientCalls = new ArrayList<>();
-        for (Map.Entry<Integer, String[]> entry : tcAccum.entrySet()) {
-            String[] slot = entry.getValue();
-            String name = slot[1].trim();
-            if (name.isEmpty()) continue;
-            Map<String, Object> parsedArgs = parseArgsMap(slot[2]);
-            if ("toolbox_analyze_image_style".equals(name)) {
-                reply = executeToolboxAnalyzeStyle(projectId, parsedArgs, req);
-            } else if ("canvas_run_steps".equals(name)) {
-                Object stepsObj = parsedArgs.get("steps");
-                if (stepsObj instanceof List<?> stepList) {
-                    int sIdx = 0;
-                    for (Object item : stepList) {
-                        if (item instanceof Map<?, ?> m) {
-                            String stepTool = String.valueOf(m.get("tool")).trim();
-                            @SuppressWarnings("unchecked")
-                            Map<String, Object> stepArgs = m.get("args") instanceof Map<?, ?> am
-                                    ? (Map<String, Object>) am
-                                    : Map.of();
-                            if (!stepTool.isEmpty()) {
-                                clientCalls.add(new ToolCallItem("tc_" + entry.getKey() + "_" + (sIdx++), stepTool, stepArgs));
-                            }
-                        }
-                    }
-                }
-            } else if (!"flow_escalate_plan".equals(name)) {
-                String id = slot[0].isEmpty() ? "tc_" + entry.getKey() : slot[0];
-                clientCalls.add(new ToolCallItem(id, name, parsedArgs));
-            }
-        }
-        if (reply.length() > MAX_REPLY_CHARS) reply = reply.substring(0, MAX_REPLY_CHARS) + "…";
-        long serverTotalMs = msSince(tStart);
-        List<String> toolNames = clientCalls.stream().map(ToolCallItem::name).toList();
-        Map<String, Object> doneTrace = new LinkedHashMap<>();
-        doneTrace.put("projectId", projectId);
-        doneTrace.put("transcript", truncate(transcript, 160));
-        doneTrace.put("modelUsed", target.model());
-        doneTrace.put("ttftMs", ttftMs);
-        doneTrace.put("firstToolMs", -1L);
-        doneTrace.put("llmTotalMs", llmTotalMs);
-        doneTrace.put("serverTotalMs", serverTotalMs);
-        doneTrace.put("promptTokens", promptTokens);
-        doneTrace.put("cachedTokens", cachedTokens);
-        doneTrace.put("completionTokens", completionTokens);
-        doneTrace.put("tools", toolNames);
-        doneTrace.put("reply", truncate(reply, 120));
-        doneTrace.put("escalated", false);
-        doneTrace.put("repaired", false);
-        traceLogger.logBackend("route", "route.done", null, null, doneTrace);
-        return new FlowRouteResponse(reply, clientCalls,
-                new RouteMetrics(ttftMs, llmTotalMs, serverTotalMs, target.provider(), target.model()));
+    public void routeStream(Long projectId, FlowRouteRequest req, SseEmitter emitter) {
+        routeStream(projectId, UserContext.get(), req, emitter);
     }
 
     /**
-     * 逐工具 SSE 流式路由 + 服务端透明升级 + 反空嘴炮/防语法泄露自动修复轨
+     * 逐工具 SSE 流式路由 + 服务端反空嘴炮/防语法泄露自动修复轨（单一主脑）
      */
-    public void routeStream(Long projectId, FlowRouteRequest req, SseEmitter emitter) {
+    public void routeStream(Long projectId, Long userId, FlowRouteRequest req, SseEmitter emitter) {
         long tStart = System.nanoTime();
         String transcript = req.getTranscript() != null ? req.getTranscript().trim() : "";
         boolean speculative = Boolean.TRUE.equals(req.getSpeculative());
@@ -444,9 +458,15 @@ public class FlowFastRouterService implements FlowRouterEngine {
             Map<String, Object> emptyDone = new LinkedHashMap<>();
             emptyDone.put("reply", "");
             emptyDone.put("ttftMs", 0L);
+            emptyDone.put("firstReasoningMs", -1L);
+            emptyDone.put("firstActionMs", -1L);
             emptyDone.put("firstToolMs", -1L);
             emptyDone.put("llmTotalMs", 0L);
             emptyDone.put("serverTotalMs", 0L);
+            emptyDone.put("promptTokens", 0);
+            emptyDone.put("cachedTokens", 0);
+            emptyDone.put("completionTokens", 0);
+            emptyDone.put("reasoningTokens", 0);
             emptyDone.put("providerUsed", "none");
             emptyDone.put("modelUsed", "none");
             emptyDone.put("toolCount", 0);
@@ -466,14 +486,14 @@ public class FlowFastRouterService implements FlowRouterEngine {
         }
 
         String materialIndex = buildMaterialIndex(projectId);
-        String autonomy = normalizeAutonomy(req.getAutonomyMode());
-        List<Map<String, Object>> messages = buildMessages(autonomy, req, materialIndex, transcript, null);
+        // 在 Servlet 请求线程一次性预渲染不可变个性化片段，规避 sseExecutor 丢失 UserContext ThreadLocal
+        final String personalizationBlock = renderFastPersonalization(userId, req);
+        List<Map<String, Object>> messages = buildMessages(req, materialIndex, personalizationBlock, transcript, null);
 
         Map<String, Object> streamStartData = new LinkedHashMap<>();
         streamStartData.put("projectId", projectId);
         streamStartData.put("transcript", truncate(transcript, 160));
         streamStartData.put("model", target.model());
-        streamStartData.put("autonomyMode", autonomy);
         streamStartData.put("reactHops", req.getReactSteps() != null ? req.getReactSteps().size() : 0);
         streamStartData.put("recentTurnsCount", req.getRecentTurns() != null ? req.getRecentTurns().size() : 0);
         traceLogger.logBackend("route", "route.start", null, null, streamStartData);
@@ -495,44 +515,37 @@ public class FlowFastRouterService implements FlowRouterEngine {
             if (cancelled.get()) return;
             try {
                 List<Map<String, Object>> staticTools = FlowToolSchemas.openAiTools();
+                boolean hasCompletedWrite = hasCompletedWriteInReactSteps(req);
                 PassResult p1 = runSsePass(
-                        projectId, req, target.endpoint(), target.authHeader(), target.provider(), target.model(),
-                        staticTools, messages, 560, false,
+                        req, target.endpoint(), target.authHeader(), target.provider(), target.model(),
+                        staticTools, messages, FAST_PASS_MAX_TOKENS, false,
                         emitter, cancelled, upstreamRef
                 );
                 if (cancelled.get()) return;
 
-                boolean needRepair = !p1.escalateRequested
-                        && p1.errorMsg == null
+                boolean needRepair = p1.errorMsg == null
                         && p1.emittedToolCount == 0
-                        && needsHallucinationRepair(p1.rawContent, transcript);
+                        && needsHallucinationRepair(p1.rawContent, transcript, hasCompletedWrite);
 
-                if (p1.escalateRequested || needRepair) {
+                if (needRepair) {
                     if (!isDashscopeConfigured()) {
-                        if (needRepair && !p1.reply.isEmpty() && !p1.contentFlushed) {
-                            sendSseEvent(emitter, "reply_delta", Map.of("delta", p1.reply, "replace", true));
-                        }
-                        if (p1.escalateRequested) {
-                            sendSseEvent(emitter, "error", Map.of("message", "未配置升级规划模型 Key"));
-                            emitter.complete();
-                            return;
+                        String safeP1 = sanitizeSubtitle(p1.rawContent, MAX_REPLY_CHARS, platformModelCatalog);
+                        if (!safeP1.isEmpty() && !isPotentialLeak(p1.rawContent) && !p1.contentFlushed) {
+                            p1.reply = safeP1;
+                            sendSseEvent(emitter, "reply_delta", Map.of("delta", p1.reply, "replace", true), cancelled);
+                        } else {
+                            p1.reply = "";
                         }
                     } else {
-                        String nudge = needRepair
-                                ? "【系统校验纠偏】上一轮未调用任何工具却输出了无效文本/伪调用/空承诺（" + truncate(p1.rawContent, 60) + "）。如果用户在请求画布操作（新建/连线/换线/修改/打开工具/铺灵感图/找分镜/删除/运行/聚焦），必须立刻调用正确的 function tools！只有纯创意讨论才用自然中文回复。"
-                                : null;
-                        List<Map<String, Object>> p2Messages = needRepair
-                                ? buildMessages(autonomy, req, materialIndex, transcript, nudge)
-                                : messages;
+                        String repairModel = resolveEscalateModel();
+                        String nudge = "【系统校验纠偏】上一轮未调用任何工具却输出了无效文本/伪调用/空承诺（" + truncate(p1.rawContent, 60) + "）。如果用户在请求画布操作（新建/连线/换线/修改/铺灵感图/找分镜/删除/运行/聚焦），必须立刻调用正确的 function tools！只有纯讨论/澄清才用 <=20 字自然中文回复，严禁输出工具名或伪承诺。";
+                        List<Map<String, Object>> p2Messages = buildMessages(req, materialIndex, personalizationBlock, transcript, nudge);
 
-                        if (p1.escalateRequested) {
-                            sendSseEvent(emitter, "reply_delta", Map.of("delta", "正在梳理复杂编排…", "replace", true));
-                        }
                         String escEndpoint = stripTrailingSlash(dashscopeBaseUrl) + "/chat/completions";
                         String escAuth = "Bearer " + dashscopeApiKey.trim();
                         PassResult p2 = runSsePass(
-                                projectId, req, escEndpoint, escAuth, "dashscope", escalateModel,
-                                staticTools, p2Messages, 720, true,
+                                req, escEndpoint, escAuth, "dashscope", repairModel,
+                                staticTools, p2Messages, FAST_PASS_MAX_TOKENS, true,
                                 emitter, cancelled, upstreamRef
                         );
                         if (cancelled.get()) return;
@@ -540,67 +553,48 @@ public class FlowFastRouterService implements FlowRouterEngine {
                             Map<String, Object> errTrace = new LinkedHashMap<>();
                             errTrace.put("projectId", projectId);
                             errTrace.put("transcript", truncate(transcript, 160));
-                            errTrace.put("model", escalateModel);
+                            errTrace.put("model", repairModel);
                             errTrace.put("error", p2.errorMsg);
                             errTrace.put("elapsedMs", msSince(tStart));
                             traceLogger.logBackend("route", "route.error", null, null, errTrace);
-                            sendSseEvent(emitter, "error", Map.of("message", p2.errorMsg));
+                            sendSseEvent(emitter, "error", Map.of("message", p2.errorMsg), cancelled);
                             emitter.complete();
                             return;
                         }
-                        if (p2.emittedToolCount == 0 && !p2.reply.isEmpty() && !p2.contentFlushed) {
-                            sendSseEvent(emitter, "reply_delta", Map.of("delta", p2.reply, "replace", true));
+                        if (p2.emittedToolCount == 0) {
+                            // Pass-2 二次防泄露/防空承诺净化：绝不把工具名或假完成承诺透传给前端字幕
+                            if (isPotentialLeak(p2.rawContent)
+                                    || needsHallucinationRepair(p2.rawContent, transcript, hasCompletedWrite)) {
+                                p2.reply = hasCompletedWrite ? "" : "没看清要改哪项，能再说下吗？";
+                            }
+                            if (!p2.reply.isEmpty() && !p2.contentFlushed) {
+                                sendSseEvent(emitter, "reply_delta", Map.of("delta", p2.reply, "replace", true), cancelled);
+                            }
                         }
                         long totalLlm = p1.llmTotalMs + p2.llmTotalMs;
                         long totalSrv = msSince(tStart);
                         int totalPrompt = p1.promptTokens + p2.promptTokens;
                         int totalCached = p1.cachedTokens + p2.cachedTokens;
                         int totalCompletion = p1.completionTokens + p2.completionTokens;
-                        String repairReason = needRepair ? truncate(p1.rawContent, 36) : truncate(p1.escalateReason, 30);
-                        log.info("FlowStream {} {}→{} | text={} | reason={} | ttft={}ms firstTool={}ms llm={}ms srv={}ms | tok={}/{}/{} | tools={} | reply={}",
-                                needRepair ? "REPAIRED" : "ESCALATED",
-                                target.model(), escalateModel,
+                        int totalReasoning = p1.reasoningTokens + p2.reasoningTokens;
+                        String repairReason = truncate(p1.rawContent, 36);
+                        long firstToolAbs = p2.firstToolMs >= 0 ? p1.llmTotalMs + p2.firstToolMs : -1L;
+                        long firstActionAbs = p2.firstActionMs >= 0 ? p1.llmTotalMs + p2.firstActionMs : p1.firstActionMs;
+                        log.info("FlowStream REPAIRED {}→{} | text={} | reason={} | ttft={}ms firstReason={}ms firstAct={}ms firstTool={}ms llm={}ms srv={}ms | tok={}/{}/{}(r={}) | tools={} | reply={}",
+                                target.model(), repairModel,
                                 truncate(transcript, 40),
                                 repairReason,
-                                p1.ttftMs, p2.firstToolMs, totalLlm, totalSrv,
-                                totalPrompt, totalCached, totalCompletion,
+                                p1.ttftMs, p1.firstReasoningMs, firstActionAbs, firstToolAbs, totalLlm, totalSrv,
+                                totalPrompt, totalCached, totalCompletion, totalReasoning,
                                 p2.emittedToolNames, truncate(p2.reply, 40));
 
-                        Map<String, Object> doneTrace = new LinkedHashMap<>();
-                        doneTrace.put("projectId", projectId);
-                        doneTrace.put("transcript", truncate(transcript, 160));
-                        doneTrace.put("modelUsed", escalateModel);
-                        doneTrace.put("ttftMs", p1.ttftMs);
-                        doneTrace.put("firstToolMs", p2.firstToolMs >= 0 ? p1.llmTotalMs + p2.firstToolMs : -1L);
-                        doneTrace.put("llmTotalMs", totalLlm);
-                        doneTrace.put("serverTotalMs", totalSrv);
-                        doneTrace.put("promptTokens", totalPrompt);
-                        doneTrace.put("cachedTokens", totalCached);
-                        doneTrace.put("completionTokens", totalCompletion);
-                        doneTrace.put("tools", p2.emittedToolNames);
-                        doneTrace.put("reply", truncate(p2.reply, 120));
-                        doneTrace.put("escalated", true);
-                        doneTrace.put("repaired", needRepair);
-                        doneTrace.put("repairReason", repairReason);
-                        traceLogger.logBackend("route", "route.done", null, null, doneTrace);
-
-                        Map<String, Object> donePayload = new LinkedHashMap<>();
-                        donePayload.put("reply", p2.reply);
-                        donePayload.put("ttftMs", p1.ttftMs);
-                        donePayload.put("firstToolMs", p2.firstToolMs >= 0 ? p1.llmTotalMs + p2.firstToolMs : -1L);
-                        donePayload.put("llmTotalMs", totalLlm);
-                        donePayload.put("serverTotalMs", totalSrv);
-                        donePayload.put("promptTokens", totalPrompt);
-                        donePayload.put("cachedTokens", totalCached);
-                        donePayload.put("completionTokens", totalCompletion);
-                        donePayload.put("providerUsed", "dashscope");
-                        donePayload.put("modelUsed", escalateModel);
-                        donePayload.put("toolCount", p2.emittedToolCount);
-                        donePayload.put("speculative", speculative);
-                        donePayload.put("escalated", true);
-                        donePayload.put("repaired", needRepair);
-                        sendSseEvent(emitter, "done", donePayload);
-                        emitter.complete();
+                        emitRouteDone(
+                                projectId, transcript, "dashscope", repairModel, p2.reply,
+                                p1.ttftMs, p1.firstReasoningMs, firstActionAbs, firstToolAbs,
+                                totalLlm, totalSrv, totalPrompt, totalCached, totalCompletion, totalReasoning,
+                                p2.emittedToolCount, p2.emittedToolNames, speculative, true, true, repairReason,
+                                emitter, cancelled
+                        );
                         return;
                     }
                 }
@@ -613,59 +607,32 @@ public class FlowFastRouterService implements FlowRouterEngine {
                     errTrace.put("error", p1.errorMsg);
                     errTrace.put("elapsedMs", msSince(tStart));
                     traceLogger.logBackend("route", "route.error", null, null, errTrace);
-                    sendSseEvent(emitter, "error", Map.of("message", p1.errorMsg));
+                    sendSseEvent(emitter, "error", Map.of("message", p1.errorMsg), cancelled);
                     emitter.complete();
                     return;
                 }
 
-                // 若 Pass 1 是合法短回复（如讨论建议<=32字），此处统一吐出
+                // 若 Pass 1 是合法短回复（<=26字且已二次净化），此处统一吐出
                 if (!p1.contentFlushed && !p1.reply.isEmpty() && p1.emittedToolCount == 0) {
-                    sendSseEvent(emitter, "reply_delta", Map.of("delta", p1.reply, "replace", true));
+                    sendSseEvent(emitter, "reply_delta", Map.of("delta", p1.reply, "replace", true), cancelled);
                 }
 
                 long serverTotalMs = msSince(tStart);
-                log.info("FlowStream {}/{} | mode={} hops={} | text={} | ttft={}ms firstTool={}ms llm={}ms srv={}ms | tok={}/{}/{} | tools={} | reply={}",
-                        target.provider(), target.model(), autonomy,
+                log.info("FlowStream {}/{} | hops={} | text={} | ttft={}ms firstReason={}ms firstAct={}ms firstTool={}ms llm={}ms srv={}ms | tok={}/{}/{}(r={}) | tools={} | reply={}",
+                        target.provider(), target.model(),
                         req.getReactSteps() != null ? req.getReactSteps().size() : 0,
                         truncate(transcript, 40),
-                        p1.ttftMs, p1.firstToolMs, p1.llmTotalMs, serverTotalMs,
-                        p1.promptTokens, p1.cachedTokens, p1.completionTokens,
+                        p1.ttftMs, p1.firstReasoningMs, p1.firstActionMs, p1.firstToolMs, p1.llmTotalMs, serverTotalMs,
+                        p1.promptTokens, p1.cachedTokens, p1.completionTokens, p1.reasoningTokens,
                         p1.emittedToolNames, truncate(p1.reply, 40));
 
-                Map<String, Object> doneTrace = new LinkedHashMap<>();
-                doneTrace.put("projectId", projectId);
-                doneTrace.put("transcript", truncate(transcript, 160));
-                doneTrace.put("modelUsed", target.model());
-                doneTrace.put("ttftMs", p1.ttftMs);
-                doneTrace.put("firstToolMs", p1.firstToolMs);
-                doneTrace.put("llmTotalMs", p1.llmTotalMs);
-                doneTrace.put("serverTotalMs", serverTotalMs);
-                doneTrace.put("promptTokens", p1.promptTokens);
-                doneTrace.put("cachedTokens", p1.cachedTokens);
-                doneTrace.put("completionTokens", p1.completionTokens);
-                doneTrace.put("tools", p1.emittedToolNames);
-                doneTrace.put("reply", truncate(p1.reply, 120));
-                doneTrace.put("escalated", false);
-                doneTrace.put("repaired", false);
-                traceLogger.logBackend("route", "route.done", null, null, doneTrace);
-
-                Map<String, Object> donePayload = new LinkedHashMap<>();
-                donePayload.put("reply", p1.reply);
-                donePayload.put("ttftMs", p1.ttftMs);
-                donePayload.put("firstToolMs", p1.firstToolMs);
-                donePayload.put("llmTotalMs", p1.llmTotalMs);
-                donePayload.put("serverTotalMs", serverTotalMs);
-                donePayload.put("promptTokens", p1.promptTokens);
-                donePayload.put("cachedTokens", p1.cachedTokens);
-                donePayload.put("completionTokens", p1.completionTokens);
-                donePayload.put("providerUsed", target.provider());
-                donePayload.put("modelUsed", target.model());
-                donePayload.put("toolCount", p1.emittedToolCount);
-                donePayload.put("speculative", speculative);
-                donePayload.put("escalated", false);
-                donePayload.put("repaired", false);
-                sendSseEvent(emitter, "done", donePayload);
-                emitter.complete();
+                emitRouteDone(
+                        projectId, transcript, target.provider(), target.model(), p1.reply,
+                        p1.ttftMs, p1.firstReasoningMs, p1.firstActionMs, p1.firstToolMs,
+                        p1.llmTotalMs, serverTotalMs, p1.promptTokens, p1.cachedTokens, p1.completionTokens, p1.reasoningTokens,
+                        p1.emittedToolCount, p1.emittedToolNames, speculative, false, false, null,
+                        emitter, cancelled
+                );
             } finally {
                 InputStream left = upstreamRef.getAndSet(null);
                 closeQuietly(left);
@@ -673,48 +640,388 @@ public class FlowFastRouterService implements FlowRouterEngine {
         });
     }
 
-    private static boolean needsHallucinationRepair(String rawContent, String transcript) {
-        String s = rawContent == null ? "" : rawContent.replaceAll("\\s+", " ").trim();
-        if (s.isEmpty()) return true;
-        if (s.equals("[]") || s.equals("{}")) return true;
+    private void emitRouteDone(
+            Long projectId, String transcript, String providerUsed, String modelUsed, String reply,
+            long ttftMs, long firstReasoningMs, long firstActionMs, long firstToolMs,
+            long llmTotalMs, long serverTotalMs, int promptTokens, int cachedTokens, int completionTokens, int reasoningTokens,
+            int toolCount, List<String> toolNames, boolean speculative, boolean escalated, boolean repaired, String repairReason,
+            SseEmitter emitter, AtomicBoolean cancelled
+    ) {
+        Map<String, Object> doneTrace = new LinkedHashMap<>();
+        doneTrace.put("projectId", projectId);
+        doneTrace.put("transcript", truncate(transcript, 160));
+        doneTrace.put("modelUsed", modelUsed);
+        doneTrace.put("ttftMs", ttftMs);
+        doneTrace.put("firstReasoningMs", firstReasoningMs);
+        doneTrace.put("firstActionMs", firstActionMs);
+        doneTrace.put("firstToolMs", firstToolMs);
+        doneTrace.put("llmTotalMs", llmTotalMs);
+        doneTrace.put("serverTotalMs", serverTotalMs);
+        doneTrace.put("promptTokens", promptTokens);
+        doneTrace.put("cachedTokens", cachedTokens);
+        doneTrace.put("completionTokens", completionTokens);
+        doneTrace.put("reasoningTokens", reasoningTokens);
+        doneTrace.put("tools", toolNames);
+        doneTrace.put("reply", truncate(reply, 120));
+        doneTrace.put("escalated", escalated);
+        doneTrace.put("repaired", repaired);
+        if (repairReason != null) doneTrace.put("repairReason", repairReason);
+        traceLogger.logBackend("route", "route.done", null, null, doneTrace);
+
+        Map<String, Object> donePayload = new LinkedHashMap<>();
+        donePayload.put("reply", reply);
+        donePayload.put("ttftMs", ttftMs);
+        donePayload.put("firstReasoningMs", firstReasoningMs);
+        donePayload.put("firstActionMs", firstActionMs);
+        donePayload.put("firstToolMs", firstToolMs);
+        donePayload.put("llmTotalMs", llmTotalMs);
+        donePayload.put("serverTotalMs", serverTotalMs);
+        donePayload.put("promptTokens", promptTokens);
+        donePayload.put("cachedTokens", cachedTokens);
+        donePayload.put("completionTokens", completionTokens);
+        donePayload.put("reasoningTokens", reasoningTokens);
+        donePayload.put("providerUsed", providerUsed);
+        donePayload.put("modelUsed", modelUsed);
+        donePayload.put("toolCount", toolCount);
+        donePayload.put("speculative", speculative);
+        donePayload.put("escalated", escalated);
+        donePayload.put("repaired", repaired);
+        sendSseEvent(emitter, "done", donePayload, cancelled);
+        emitter.complete();
+    }
+
+    private static boolean hasCompletedWriteInReactSteps(FlowRouteRequest req) {
+        if (req == null || req.getReactSteps() == null || req.getReactSteps().isEmpty()) return false;
+        for (Map<String, Object> step : req.getReactSteps()) {
+            if (step == null) continue;
+            Object tcs = step.get("tool_calls");
+            if (!(tcs instanceof List<?> list)) continue;
+            for (Object item : list) {
+                if (!(item instanceof Map<?, ?> m)) continue;
+                String name = m.get("name") != null ? String.valueOf(m.get("name")).trim() : "";
+                if (name.isEmpty() || FlowToolSchemas.isReadOnly(name)) continue;
+                String result = m.get("result") != null ? String.valueOf(m.get("result")).trim() : "";
+                if (!result.toUpperCase(Locale.ROOT).startsWith("ERROR")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean needsHallucinationRepair(String rawContent, String transcript, boolean hasCompletedWriteInReactSteps) {
+        String s = stripThinkBlocks(rawContent);
         if (LEAK_PATTERN.matcher(s).find()) return true;
         if (TOOL_SYNTAX_ANYWHERE.matcher(s).find()) return true;
+        // ReAct 前序跳已成功完成写工具时，末跳短确认或静默收口均合法，严禁误触修复轨互殴
+        if (hasCompletedWriteInReactSteps) {
+            return false;
+        }
+        if (s.isEmpty()) return true;
+        if (s.equals("[]") || s.equals("{}")) return true;
         if (FAKE_MUTATION_CLAIM.matcher(s).find()) return true;
-        // 如果用户明确要求打开/连线/换一批/铺灵感等操作，而模型只回了极短敷衍语（如“收到。”）
-        if (s.length() <= 14 && (s.startsWith("收到") || s.startsWith("好的") || s.startsWith("嗯") || s.startsWith("明白"))
-                && Pattern.compile("(连|接|换|改|删|建|加|打开|展开|灵感|参考|分组|编组|裁切|扩图|超分|调色|重打光|剪辑台|运行|批量|撤销|放大|缩小|全览)").matcher(transcript).find()) {
+        if (s.length() <= 14
+                && (s.startsWith("收到") || s.startsWith("好的") || s.startsWith("嗯") || s.startsWith("明白"))
+                && ACTION_VERB_IN_TRANSCRIPT.matcher(transcript).find()) {
             return true;
         }
         return false;
     }
 
     private static boolean isPotentialLeak(String raw) {
-        String s = raw == null ? "" : raw.stripLeading();
+        String s = stripThinkBlocks(raw);
         if (s.isEmpty()) return false;
         return LEAK_PATTERN.matcher(s).find()
                 || TOOL_SYNTAX_ANYWHERE.matcher(s).find()
                 || FAKE_MUTATION_CLAIM.matcher(s).find();
     }
 
+    private static String stripThinkBlocks(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        return raw
+                .replaceAll("(?s)<think>.*?</think>", " ")
+                .replaceAll("(?s)<think>.*$", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    /**
+     * 基于 PlatformModelCatalog 派生单一友好中文模型名映射：
+     * 支持连字符/斜杠内部 ID 与带空格品牌名（如 MiniMax H3），全/半角同词括号去重 X（X）/X(X)→X，
+     * 仅剔除纯内部路由 LLM ID 且清理连续/悬空分隔符，彻底杜绝裸英文或挖洞残句。
+     */
+    static String humanizeInternalModelIds(String text) {
+        return humanizeInternalModelIds(text, null);
+    }
+
+    static String humanizeInternalModelIds(String text, PlatformModelCatalog catalog) {
+        if (text == null || text.isEmpty()) return "";
+        Matcher m = MODEL_TOKEN_PATTERN.matcher(text);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String rawToken = m.group();
+            String mapped = resolveFriendlyModelLabel(rawToken, catalog);
+            m.appendReplacement(sb, Matcher.quoteReplacement(mapped));
+        }
+        m.appendTail(sb);
+        String s = sb.toString();
+        // 全/半角括号同词回声去重：海螺H3（海螺H3） / NanoBanana(NanoBanana) → 单名
+        s = ECHO_PAREN_PATTERN.matcher(s).replaceAll("$1");
+        // 连续重复产品名合并：海螺H3、海螺H3 → 海螺H3
+        s = DUPLICATE_FRIENDLY_MODEL_PATTERN.matcher(s).replaceAll("$1");
+        s = s.replaceAll("[（(]\\s*[）)]", "");
+        s = s.replaceAll("([、,/，])(?:\\s*[、,/，])+", "$1");
+        s = s.replaceAll("([：:])\\s*[、,/，]+", "$1");
+        s = s.replaceAll("[、,/，]+\\s*([？?。！!])", "$1");
+        s = s.replaceAll("^\\s*[、,/，]+|[、,/，]+\\s*$", "");
+        return s.replaceAll("\\s+", " ").trim();
+    }
+
+    private static String resolveFriendlyModelLabel(String rawToken, PlatformModelCatalog catalog) {
+        String norm = rawToken.trim();
+        PlatformModelCatalog.PlatformModel pm = lookupCatalogCaseInsensitive(catalog, norm);
+        if (pm != null) {
+            if ("TEXT".equalsIgnoreCase(pm.modality())) {
+                return "";
+            }
+            return classifyFriendlyModelName(pm.id(), pm.name());
+        }
+        return classifyFriendlyModelName(norm, null);
+    }
+
+    private static PlatformModelCatalog.PlatformModel lookupCatalogCaseInsensitive(PlatformModelCatalog catalog, String token) {
+        if (catalog == null || token == null || token.isBlank()) return null;
+        PlatformModelCatalog.PlatformModel exact = catalog.get(token);
+        if (exact != null) return exact;
+        String low = token.toLowerCase(Locale.ROOT);
+        for (PlatformModelCatalog.PlatformModel m : catalog.all()) {
+            if (m.id().equalsIgnoreCase(low) || m.name().equalsIgnoreCase(low)) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private static String classifyFriendlyModelName(String idOrToken, String catalogName) {
+        String low = ((idOrToken != null ? idOrToken : "") + " " + (catalogName != null ? catalogName : ""))
+                .toLowerCase(Locale.ROOT);
+        if (low.contains("qwen4-") || low.contains("qwen3.") || low.contains("qwen/qwen")
+                || low.contains("deepseek-v") || low.contains("cascade-v") || low.contains("z-ai/glm")
+                || low.contains("kimi-k")) {
+            return "";
+        }
+        if (low.contains("minimax") || low.contains("hailuo")) return "海螺H3";
+        if (low.contains("seedance")) {
+            if (low.contains("2-5") || low.contains("2.5") || low.contains("2_5")) return "即梦2.5";
+            if (low.contains("1-5") || low.contains("1.5") || low.contains("1_5")) return "即梦1.5";
+            return "即梦视频";
+        }
+        if (low.contains("seedream")) {
+            if (low.contains("5-5") || low.contains("5.5") || low.contains("5_5")) return "即梦5.5";
+            return "即梦生图";
+        }
+        if (low.contains("seed-audio") || low.contains("seed audio")) return "豆包语音";
+        if (low.contains("happywan") || low.contains("wan3") || low.contains("wan 3") || low.contains("wan-3")
+                || low.contains("wanx") || low.contains("wan2") || low.contains("wan-2") || low.contains("万相")) {
+            return "通义万相";
+        }
+        if (low.contains("kling")) return "可灵";
+        if (low.contains("banana")) return "NanoBanana";
+        if (low.contains("qwen-image") || low.contains("qwen image")) return "通义生图";
+        if (low.contains("hy-3d") || low.contains("混元3d")) return "混元3D";
+        if (catalogName != null && !catalogName.isBlank()) {
+            return catalogName.replaceAll("[（(][^）)]*[）)]", "").trim();
+        }
+        return idOrToken != null ? idOrToken : "";
+    }
+
+    /**
+     * 统一字幕与 question/say 硬门禁净化：
+     * 剥离闭/未闭合 <think>、Markdown **、行首/行中列表前缀 ` - `、表格竖线 `|`、工具语法，
+     * 内部模型 ID 映射中文友好名，并按自然分句安全截断（绝不给被截断的陈述半句强拼伪问号）。
+     */
+    static String sanitizeSubtitle(String raw, int maxChars) {
+        return sanitizeSubtitle(raw, maxChars, null);
+    }
+
+    static String sanitizeSubtitle(String raw, int maxChars, PlatformModelCatalog catalog) {
+        String s = stripThinkBlocks(raw);
+        if (s.isEmpty() || s.equals("[]") || s.equals("{}")) return "";
+        // 清理 Markdown 表格分隔符与竖线、加粗/反引号、行首与行中列表前缀
+        s = s
+                .replaceAll("\\|\\s*:?-{2,}:?\\s*(?=\\|)", " ")
+                .replace("|", " ")
+                .replaceAll("\\*\\*([^*]+)\\*\\*", "$1")
+                .replaceAll("__([^_]+)__", "$1")
+                .replace("`", "")
+                .replaceAll("^\\s*(?:#{1,6}\\s+|[-*•]+\\s+)", "")
+                .replaceAll("(?<=[：:，,。；;])[-*•]+\\s+", "")
+                .replaceAll("\\s+[-*•]+\\s+", "，")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (s.isEmpty()) return "";
+        if (LEAK_PATTERN.matcher(s).find() || TOOL_SYNTAX_ANYWHERE.matcher(s).find()) return "";
+        s = humanizeInternalModelIds(s, catalog);
+        if (s.isEmpty()) return "";
+        return trimToMaxCodePoints(s, maxChars);
+    }
+
+    static String trimToMaxCodePoints(String s, int maxCp) {
+        if (s == null || maxCp <= 0) return "";
+        String cleaned = stripDanglingTail(s.trim());
+        if (cleaned.isEmpty()) return "";
+        int totalCp = cleaned.codePointCount(0, cleaned.length());
+        if (totalCp <= maxCp) return cleaned;
+
+        int cutOffset = cleaned.offsetByCodePoints(0, maxCp);
+        String window = cleaned.substring(0, cutOffset);
+        int minSentenceBreak = Math.max(4, maxCp / 3);
+        int minClauseBreak = Math.max(4, maxCp / 2);
+
+        // 1. 优先退回前一个完整句末标点（保留真实句末问号/句号/感叹号，绝不捏造伪问号）
+        for (int i = window.length() - 1; i >= 0; i--) {
+            char ch = window.charAt(i);
+            if (ch == '？' || ch == '?' || ch == '。' || ch == '！' || ch == '!') {
+                if (window.codePointCount(0, i + 1) >= minSentenceBreak) {
+                    String candidate = stripDanglingTail(window.substring(0, i + 1).trim());
+                    if (!candidate.isEmpty()) return candidate;
+                }
+            }
+        }
+        // 2. 次优退回前一个分句标点（，/；/,/;），干净收口不加伪问号
+        for (int i = window.length() - 1; i >= 0; i--) {
+            char ch = window.charAt(i);
+            if (ch == '，' || ch == ',' || ch == '；' || ch == ';') {
+                if (window.codePointCount(0, i) >= minClauseBreak) {
+                    String candidate = stripDanglingTail(window.substring(0, i).trim());
+                    if (!candidate.isEmpty()) return candidate;
+                }
+            }
+        }
+        // 3. 兜底按码点安全截断 + 省略号（绝不按原文尾问号给陈述半句强拼？）
+        int trimCp = Math.max(1, maxCp - 1);
+        int safeEnd = cleaned.offsetByCodePoints(0, trimCp);
+        String prefix = stripDanglingTail(cleaned.substring(0, safeEnd).trim());
+        if (prefix.isEmpty()) prefix = cleaned.substring(0, safeEnd).trim();
+        return prefix + "…";
+    }
+
+    private static String stripDanglingTail(String s) {
+        if (s == null || s.isEmpty()) return "";
+        String out = s.trim();
+        String prev;
+        do {
+            prev = out;
+            out = out.replaceAll("(?:——|--|[-|（(\\[【“「：:、，,;；\\s])+$", "").trim();
+            // 剥离末尾因截断残留的孤立未闭合左括号及后面半截内容（如 "支持海螺H3（仅支" → "支持海螺H3"）
+            int lastOpen = Math.max(out.lastIndexOf('（'), out.lastIndexOf('('));
+            int lastClose = Math.max(out.lastIndexOf('）'), out.lastIndexOf(')'));
+            if (lastOpen > lastClose && lastOpen > 0) {
+                out = out.substring(0, lastOpen).trim();
+            }
+        } while (!out.equals(prev) && !out.isEmpty());
+        return out;
+    }
+
+    Map<String, Object> sanitizeToolArguments(String toolName, Map<String, Object> rawArgs) {
+        Map<String, Object> args = rawArgs == null ? new LinkedHashMap<>() : new LinkedHashMap<>(rawArgs);
+        if ("canvas_update_node".equals(toolName) || "canvas_create_tool_node".equals(toolName)) {
+            // 口语通道已解耦至并发 flow_clarify，建卡/修改工具不再透传 say
+            args.remove("say");
+        } else if (args.containsKey("say")) {
+            Object sayObj = args.get("say");
+            String rawSay = sayObj != null ? String.valueOf(sayObj).trim() : "";
+            if (rawSay.isEmpty() || isPotentialLeak(rawSay)) {
+                args.remove("say");
+            } else {
+                String cleanSay = sanitizeSubtitle(rawSay, MAX_SAY_CHARS, platformModelCatalog);
+                if (cleanSay.isEmpty()) args.remove("say");
+                else args.put("say", cleanSay);
+            }
+        }
+        if ("flow_clarify".equals(toolName)) {
+            Object qObj = args.get("question");
+            String rawQ = qObj != null ? String.valueOf(qObj).trim() : "";
+            String cleanQ = isPotentialLeak(rawQ) ? "" : sanitizeSubtitle(rawQ, MAX_SAY_CHARS, platformModelCatalog);
+            args.put("question", cleanQ.isEmpty() ? "请再确认下具体方向？" : cleanQ);
+        }
+        return args;
+    }
+
+    private static int extractReasoningTokens(JsonNode usage) {
+        if (usage == null || !usage.isObject()) return -1;
+        int rt = usage.path("completion_tokens_details").path("reasoning_tokens").asInt(-1);
+        if (rt < 0) rt = usage.path("reasoning_tokens").asInt(-1);
+        return rt;
+    }
+
+    private static final class ToolCallSlot {
+        String id = "";
+        final StringBuilder name = new StringBuilder();
+        final StringBuilder args = new StringBuilder();
+
+        String trimmedName() {
+            return name.toString().trim();
+        }
+
+        String rawArgs() {
+            return args.toString();
+        }
+    }
+
+    private static int resolveToolCallIndex(JsonNode tc, NavigableMap<Integer, ToolCallSlot> tcAccum, int lastIdx) {
+        if (tc.has("index") && !tc.path("index").isNull() && tc.path("index").isNumber()) {
+            return tc.path("index").asInt(0);
+        }
+        String id = tc.path("id").asText("");
+        if (!id.isEmpty()) {
+            for (Map.Entry<Integer, ToolCallSlot> e : tcAccum.entrySet()) {
+                if (id.equals(e.getValue().id)) return e.getKey();
+            }
+            if (!tcAccum.isEmpty()) {
+                int maxKey = tcAccum.lastKey();
+                ToolCallSlot lastSlot = tcAccum.get(maxKey);
+                if (lastSlot != null && !lastSlot.id.isEmpty() && !lastSlot.id.equals(id)) {
+                    return maxKey + 1;
+                }
+            }
+        }
+        return Math.max(0, lastIdx);
+    }
+
+    private static Set<String> extractToolNames(List<Map<String, Object>> tools) {
+        if (tools == null || tools.isEmpty()) return Set.of();
+        Set<String> names = new HashSet<>();
+        for (Map<String, Object> t : tools) {
+            if (t == null) continue;
+            Object fn = t.get("function");
+            if (fn instanceof Map<?, ?> fm && fm.get("name") != null) {
+                String n = String.valueOf(fm.get("name")).trim();
+                if (!n.isEmpty()) names.add(n);
+            }
+        }
+        return names;
+    }
+
     private static class PassResult {
+        long firstReasoningMs = -1L;
+        long firstActionMs = -1L;
         long ttftMs = -1L;
         long firstToolMs = -1L;
         long llmTotalMs = 0L;
         int promptTokens = 0;
         int cachedTokens = 0;
         int completionTokens = 0;
+        int reasoningTokens = 0;
         int emittedToolCount = 0;
         String reply = "";
         String rawContent = "";
         boolean contentFlushed = false;
         List<String> emittedToolNames = new ArrayList<>();
-        boolean escalateRequested = false;
-        String escalateReason = "";
         String errorMsg = null;
     }
 
     private PassResult runSsePass(
-            Long projectId,
             FlowRouteRequest req,
             String endpoint,
             String authHeader,
@@ -723,7 +1030,7 @@ public class FlowFastRouterService implements FlowRouterEngine {
             List<Map<String, Object>> tools,
             List<Map<String, Object>> messages,
             int maxTokens,
-            boolean isEscalationPass,
+            boolean isRepairPass,
             SseEmitter emitter,
             AtomicBoolean cancelled,
             AtomicReference<InputStream> upstreamRef
@@ -731,18 +1038,21 @@ public class FlowFastRouterService implements FlowRouterEngine {
         PassResult res = new PassResult();
         long tLlmStart = System.nanoTime();
         StringBuilder contentBuf = new StringBuilder();
-        Map<Integer, String[]> tcAccum = new TreeMap<>();
+        NavigableMap<Integer, ToolCallSlot> tcAccum = new TreeMap<>();
         Set<Integer> emittedIndices = new HashSet<>();
-        Map<Integer, Integer> stepsScanPos = new HashMap<>();
-        Map<Integer, Integer> stepsSeq = new HashMap<>();
-        boolean contentBlocked = false;
+        Set<Integer> announcedStageIndices = new HashSet<>();
+        Set<String> knownToolNames = extractToolNames(tools);
+        int lastToolIdx = 0;
+        boolean thinkingStageSent = false;
+        boolean enableThinking = "dashscope".equals(provider);
+        int thinkingBudget = resolveThinkingBudget(req);
 
         try {
-            Map<String, Object> body = buildChatBody(model, provider, messages, tools, maxTokens);
+            Map<String, Object> body = buildChatBody(model, provider, messages, tools, maxTokens, enableThinking, thinkingBudget);
             String payload = objectMapper.writeValueAsString(body);
             HttpRequest httpReq = HttpRequest.newBuilder()
                     .uri(URI.create(endpoint))
-                    .timeout(Duration.ofSeconds(isEscalationPass ? 24 : 16))
+                    .timeout(Duration.ofSeconds(enableThinking ? 40 : (isRepairPass ? 28 : 24)))
                     .header("Content-Type", "application/json")
                     .header("Authorization", authHeader)
                     .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
@@ -769,124 +1079,111 @@ public class FlowFastRouterService implements FlowRouterEngine {
                     String data = line.substring(5).trim();
                     if (data.isEmpty() || "[DONE]".equals(data)) continue;
 
-                    JsonNode ev = objectMapper.readTree(data);
+                    JsonNode ev;
+                    try {
+                        ev = objectMapper.readTree(data);
+                    } catch (Exception parseEx) {
+                        log.debug("FlowRouteStream skip non-JSON SSE frame: {}", truncate(data, 120));
+                        continue;
+                    }
                     JsonNode usage = ev.path("usage");
                     if (usage.isObject() && !usage.isEmpty()) {
                         res.promptTokens = usage.path("prompt_tokens").asInt(res.promptTokens);
                         res.completionTokens = usage.path("completion_tokens").asInt(res.completionTokens);
                         res.cachedTokens = usage.path("prompt_tokens_details").path("cached_tokens").asInt(res.cachedTokens);
+                        int rt = extractReasoningTokens(usage);
+                        if (rt >= 0) res.reasoningTokens = rt;
                     }
                     JsonNode choices = ev.path("choices");
                     if (!choices.isArray() || choices.isEmpty()) continue;
                     JsonNode delta = choices.get(0).path("delta");
 
+                    String rc = delta.path("reasoning_content").asText("");
+                    if (!rc.isEmpty()) {
+                        if (res.firstReasoningMs < 0) res.firstReasoningMs = msSince(tLlmStart);
+                        if (!thinkingStageSent && !cancelled.get()) {
+                            thinkingStageSent = true;
+                            sendSseEvent(emitter, "stage", Map.of("tool", "thinking", "label", "思考中"), cancelled);
+                        }
+                    }
+
                     String c = delta.path("content").asText("");
                     if (!c.isEmpty()) {
-                        if (res.ttftMs < 0) res.ttftMs = msSince(tLlmStart);
-                        String cleanedChunk = c.replace("\r", "").replace("\n", " ");
-                        if (contentBuf.length() == 0) cleanedChunk = cleanedChunk.stripLeading();
-                        if (!cleanedChunk.isEmpty() && contentBuf.length() < MAX_REPLY_CHARS) {
-                            int remain = MAX_REPLY_CHARS - contentBuf.length();
-                            String slice = cleanedChunk.length() > remain ? cleanedChunk.substring(0, remain) : cleanedChunk;
-                            contentBuf.append(slice);
-
-                            if (!isEscalationPass) {
-                                // Pass 1：先缓存前 ~32 字，避免把伪调用/空嘴炮先推给前端造成闪烁
-                                if (!contentBlocked && !res.contentFlushed && contentBuf.length() >= CONTENT_GUARD_BUFFER_LEN) {
-                                    if (isPotentialLeak(contentBuf.toString())) {
-                                        contentBlocked = true;
-                                    } else if (!cancelled.get() && !res.escalateRequested && res.emittedToolCount == 0) {
-                                        res.contentFlushed = true;
-                                        sendSseEvent(emitter, "reply_delta", Map.of("delta", contentBuf.toString()));
-                                    }
-                                } else if (res.contentFlushed && !cancelled.get() && !res.escalateRequested && res.emittedToolCount == 0) {
-                                    sendSseEvent(emitter, "reply_delta", Map.of("delta", slice));
-                                }
-                            } else {
-                                if (!contentBlocked && !res.contentFlushed && contentBuf.length() >= CONTENT_GUARD_BUFFER_LEN) {
-                                    if (isPotentialLeak(contentBuf.toString()) && res.emittedToolCount == 0) {
-                                        contentBlocked = true;
-                                    } else if (!cancelled.get() && res.emittedToolCount == 0) {
-                                        res.contentFlushed = true;
-                                        sendSseEvent(emitter, "reply_delta", Map.of("delta", contentBuf.toString(), "replace", true));
-                                    }
-                                } else if (res.contentFlushed && !cancelled.get() && res.emittedToolCount == 0) {
-                                    sendSseEvent(emitter, "reply_delta", Map.of("delta", slice));
-                                }
-                            }
+                        if (res.firstActionMs < 0) res.firstActionMs = msSince(tLlmStart);
+                        if (!thinkingStageSent && res.emittedToolCount == 0 && !cancelled.get()) {
+                            thinkingStageSent = true;
+                            sendSseEvent(emitter, "stage", Map.of("tool", "thinking", "label", "思考中"), cancelled);
+                        }
+                        if (contentBuf.length() < INTERNAL_CONTENT_CAP) {
+                            int remain = INTERNAL_CONTENT_CAP - contentBuf.length();
+                            contentBuf.append(c.length() > remain ? c.substring(0, remain) : c);
                         }
                     }
 
                     JsonNode tcs = delta.path("tool_calls");
                     if (tcs.isArray()) {
                         for (JsonNode tc : tcs) {
-                            int idx = tc.path("index").asInt(0);
-                            for (Map.Entry<Integer, String[]> prev : tcAccum.entrySet()) {
-                                if (prev.getKey() < idx && !emittedIndices.contains(prev.getKey())) {
-                                    handleEmitOrEscalate(projectId, req, prev.getKey(), prev.getValue(),
-                                            emittedIndices, emitter, cancelled, contentBuf, res, tLlmStart, isEscalationPass);
-                                    if (res.escalateRequested) break;
-                                }
-                            }
-                            if (res.escalateRequested) break;
+                            int idx = resolveToolCallIndex(tc, tcAccum, lastToolIdx);
+                            lastToolIdx = idx;
+                            if (emittedIndices.contains(idx)) continue;
 
-                            String[] slot = tcAccum.computeIfAbsent(idx, k -> new String[]{"", "", ""});
+                            ToolCallSlot slot = tcAccum.computeIfAbsent(idx, k -> new ToolCallSlot());
                             String id = tc.path("id").asText("");
-                            if (!id.isEmpty()) slot[0] = id;
+                            if (!id.isEmpty()) slot.id = id;
                             JsonNode fn = tc.path("function");
                             String name = fn.path("name").asText("");
                             String args = fn.path("arguments").asText("");
-                            if (!name.isEmpty()) slot[1] += name;
-                            if (!args.isEmpty()) slot[2] += args;
-                            if (res.ttftMs < 0 && (!name.isEmpty() || !args.isEmpty())) {
-                                res.ttftMs = msSince(tLlmStart);
+                            if (!name.isEmpty()) slot.name.append(name);
+                            if (!args.isEmpty()) slot.args.append(args);
+                            if (res.firstActionMs < 0 && (!name.isEmpty() || !args.isEmpty())) {
+                                res.firstActionMs = msSince(tLlmStart);
                             }
-                            if ("canvas_run_steps".equals(slot[1].trim())) {
-                                unpackCompletedSteps(idx, slot[2], stepsScanPos, stepsSeq, emitter, cancelled, res, tLlmStart);
-                            } else if (!emittedIndices.contains(idx) && !slot[1].isBlank() && isCompleteJsonObject(slot[2])) {
-                                handleEmitOrEscalate(projectId, req, idx, slot,
-                                        emittedIndices, emitter, cancelled, contentBuf, res, tLlmStart, isEscalationPass);
-                                if (res.escalateRequested) break;
+
+                            String curTool = slot.trimmedName();
+                            boolean toolNameReady = !curTool.isEmpty()
+                                    && (knownToolNames.isEmpty() || knownToolNames.contains(curTool));
+                            if (toolNameReady && !announcedStageIndices.contains(idx) && slot.args.length() > 0) {
+                                String stLabel = FlowToolSchemas.stageLabel(curTool);
+                                if (stLabel != null && announcedStageIndices.add(idx) && !cancelled.get()) {
+                                    sendSseEvent(emitter, "stage", Map.of("tool", curTool, "label", stLabel), cancelled);
+                                }
+                            }
+                            if (toolNameReady && isCompleteJsonObject(slot.rawArgs())) {
+                                emitNativeToolCall(idx, slot, emittedIndices, emitter, cancelled, res, tLlmStart);
                             }
                         }
                     }
-                    if (res.escalateRequested) {
-                        closeQuietly(bodyStream);
-                        break;
-                    }
                 }
             }
 
-            if (!cancelled.get() && !res.escalateRequested) {
-                for (Map.Entry<Integer, String[]> entry : tcAccum.entrySet()) {
-                    String toolName = entry.getValue()[1] != null ? entry.getValue()[1].trim() : "";
-                    if ("canvas_run_steps".equals(toolName)) {
-                        unpackCompletedSteps(entry.getKey(), entry.getValue()[2], stepsScanPos, stepsSeq, emitter, cancelled, res, tLlmStart);
-                        emittedIndices.add(entry.getKey());
-                    } else if (!emittedIndices.contains(entry.getKey())) {
-                        handleEmitOrEscalate(projectId, req, entry.getKey(), entry.getValue(),
-                                emittedIndices, emitter, cancelled, contentBuf, res, tLlmStart, isEscalationPass);
-                        if (res.escalateRequested) break;
+            // 正常 EOF 收尾：按索引顺序补发所有未下发的合法工具（含无参工具 ""）
+            if (!cancelled.get()) {
+                for (Map.Entry<Integer, ToolCallSlot> entry : tcAccum.entrySet()) {
+                    if (!emittedIndices.contains(entry.getKey())) {
+                        emitNativeToolCall(entry.getKey(), entry.getValue(), emittedIndices, emitter, cancelled, res, tLlmStart);
                     }
                 }
             }
 
             res.llmTotalMs = msSince(tLlmStart);
-            if (res.ttftMs < 0) res.ttftMs = res.llmTotalMs;
-            res.rawContent = contentBuf.toString().replaceAll("\\s+", " ").trim();
-            if (res.emittedToolCount > 0) {
-                // 工具已执行时忽略前置废话（如“好的，我将…”），由前端汇总真实画布执行结果
-                res.reply = "";
-            } else {
-                res.reply = res.rawContent.length() > MAX_REPLY_CHARS
-                        ? res.rawContent.substring(0, MAX_REPLY_CHARS) + "…"
-                        : res.rawContent;
-            }
+            res.ttftMs = res.firstActionMs >= 0
+                    ? res.firstActionMs
+                    : (res.firstReasoningMs >= 0 ? res.firstReasoningMs : res.llmTotalMs);
+            res.rawContent = stripThinkBlocks(contentBuf.toString());
+            res.reply = res.emittedToolCount > 0 ? "" : sanitizeSubtitle(contentBuf.toString(), MAX_REPLY_CHARS, platformModelCatalog);
             return res;
         } catch (Exception e) {
             if (cancelled.get()) return res;
+            for (Map.Entry<Integer, ToolCallSlot> entry : tcAccum.entrySet()) {
+                if (!emittedIndices.contains(entry.getKey()) && isCompleteJsonObject(entry.getValue().rawArgs())) {
+                    emitNativeToolCall(entry.getKey(), entry.getValue(), emittedIndices, emitter, cancelled, res, tLlmStart);
+                }
+            }
             log.warn("FlowRouteStream pass failed ({}): {}", model, e.getMessage());
             res.llmTotalMs = msSince(tLlmStart);
+            res.ttftMs = res.firstActionMs >= 0
+                    ? res.firstActionMs
+                    : (res.firstReasoningMs >= 0 ? res.firstReasoningMs : res.llmTotalMs);
             res.errorMsg = "连接快模型超时，请重试";
             return res;
         } finally {
@@ -895,131 +1192,57 @@ public class FlowFastRouterService implements FlowRouterEngine {
         }
     }
 
-    private void handleEmitOrEscalate(
-            Long projectId,
-            FlowRouteRequest req,
+    private void emitNativeToolCall(
             int idx,
-            String[] slot,
+            ToolCallSlot slot,
             Set<Integer> emittedIndices,
-            SseEmitter emitter,
-            AtomicBoolean cancelled,
-            StringBuilder contentBuf,
-            PassResult res,
-            long tLlmStart,
-            boolean isEscalationPass
-    ) {
-        if (!emittedIndices.add(idx) || cancelled.get()) return;
-        String name = slot[1] != null ? slot[1].trim() : "";
-        if (name.isEmpty()) return;
-        Map<String, Object> args = parseArgsMap(slot[2]);
-
-        if ("flow_escalate_plan".equals(name)) {
-            if (!isEscalationPass && res.emittedToolCount == 0) {
-                res.escalateRequested = true;
-                res.escalateReason = String.valueOf(args.getOrDefault("reason", ""));
-            }
-            return;
-        }
-
-        if ("toolbox_analyze_image_style".equals(name)) {
-            String analyzed = executeToolboxAnalyzeStyle(projectId, args, req);
-            contentBuf.setLength(0);
-            contentBuf.append(analyzed);
-            res.contentFlushed = true;
-            sendSseEvent(emitter, "reply_delta", Map.of("delta", analyzed, "replace", true));
-            res.emittedToolNames.add(name);
-            res.emittedToolCount++;
-            return;
-        }
-
-        if (res.firstToolMs < 0) res.firstToolMs = msSince(tLlmStart);
-        res.emittedToolCount++;
-        res.emittedToolNames.add(name);
-
-        String id = (slot[0] == null || slot[0].isEmpty()) ? "tc_" + idx : slot[0];
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("id", id);
-        payload.put("name", name);
-        payload.put("arguments", args);
-        payload.put("index", idx);
-        sendSseEvent(emitter, "tool_call", payload);
-    }
-
-    @SuppressWarnings("unchecked")
-    private void unpackCompletedSteps(
-            int toolIdx,
-            String rawArgs,
-            Map<Integer, Integer> scanPosMap,
-            Map<Integer, Integer> seqMap,
             SseEmitter emitter,
             AtomicBoolean cancelled,
             PassResult res,
             long tLlmStart
     ) {
-        if (rawArgs == null || rawArgs.isEmpty() || cancelled.get()) return;
-        int pos = scanPosMap.getOrDefault(toolIdx, -1);
-        if (pos < 0) {
-            int keyIdx = rawArgs.indexOf("\"steps\"");
-            if (keyIdx < 0) return;
-            int arrIdx = rawArgs.indexOf('[', keyIdx);
-            if (arrIdx < 0) return;
-            pos = arrIdx + 1;
+        if (cancelled.get() || emittedIndices.contains(idx)) return;
+        String name = slot.trimmedName();
+        if (name.isEmpty()) return;
+        ParsedArgs parsed = parseArgsStrict(slot.rawArgs());
+        if (!parsed.valid()) {
+            log.warn("FlowRouteStream drop malformed tool_call: idx={} tool={} raw={}", idx, name, truncate(slot.rawArgs(), 180));
+            return;
         }
+        if (!emittedIndices.add(idx)) return;
 
-        int n = rawArgs.length();
-        while (pos < n && !cancelled.get()) {
-            while (pos < n && (rawArgs.charAt(pos) <= ' ' || rawArgs.charAt(pos) == ',')) pos++;
-            if (pos >= n || rawArgs.charAt(pos) == ']') break;
-            if (rawArgs.charAt(pos) != '{') break;
+        Map<String, Object> cleanArgs = sanitizeToolArguments(name, parsed.args());
+        if (res.firstToolMs < 0) res.firstToolMs = msSince(tLlmStart);
+        res.emittedToolCount++;
+        res.emittedToolNames.add(name);
 
-            int objStart = pos;
-            int depth = 0;
-            boolean inStr = false;
-            boolean esc = false;
-            int objEnd = -1;
-            for (int i = objStart; i < n; i++) {
-                char ch = rawArgs.charAt(i);
-                if (esc) { esc = false; continue; }
-                if (ch == '\\' && inStr) { esc = true; continue; }
-                if (ch == '"') { inStr = !inStr; continue; }
-                if (inStr) continue;
-                if (ch == '{') depth++;
-                else if (ch == '}') {
-                    depth--;
-                    if (depth == 0) {
-                        objEnd = i;
-                        break;
-                    }
-                }
-            }
-            if (objEnd < 0) break;
+        String id = (slot.id == null || slot.id.isEmpty()) ? "tc_" + idx : slot.id;
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("id", id);
+        payload.put("name", name);
+        payload.put("arguments", cleanArgs);
+        payload.put("index", idx);
+        sendSseEvent(emitter, "tool_call", payload, cancelled);
+    }
 
-            String stepJson = rawArgs.substring(objStart, objEnd + 1);
-            pos = objEnd + 1;
-            try {
-                Map<String, Object> stepObj = objectMapper.readValue(stepJson, LinkedHashMap.class);
-                String stepTool = String.valueOf(stepObj.getOrDefault("tool", "")).trim();
-                Map<String, Object> stepArgs = stepObj.get("args") instanceof Map<?, ?> m
-                        ? (Map<String, Object>) m
-                        : Map.of();
-                if (!stepTool.isEmpty()) {
-                    int seq = seqMap.getOrDefault(toolIdx, 0);
-                    seqMap.put(toolIdx, seq + 1);
-                    if (res.firstToolMs < 0) res.firstToolMs = msSince(tLlmStart);
-                    res.emittedToolCount++;
-                    res.emittedToolNames.add(stepTool);
-                    Map<String, Object> payload = new LinkedHashMap<>();
-                    payload.put("id", "tc_" + toolIdx + "_" + seq);
-                    payload.put("name", stepTool);
-                    payload.put("arguments", stepArgs);
-                    payload.put("index", seq);
-                    sendSseEvent(emitter, "tool_call", payload);
-                }
-            } catch (Exception e) {
-                log.debug("unpackCompletedSteps skip invalid step json: {}", truncate(stepJson, 120));
+    /** 基于 ToolSpec 单一真源计算思考预算：默认 256，读稿/识图后综合跳 384 */
+    static int resolveThinkingBudget(FlowRouteRequest req) {
+        int budget = DEFAULT_THINKING_BUDGET;
+        if (req == null || req.getReactSteps() == null || req.getReactSteps().isEmpty()) {
+            return budget;
+        }
+        for (Map<String, Object> step : req.getReactSteps()) {
+            if (step == null) continue;
+            Object tcs = step.get("tool_calls");
+            if (!(tcs instanceof List<?> list)) continue;
+            for (Object item : list) {
+                if (!(item instanceof Map<?, ?> m)) continue;
+                String name = m.get("name") != null ? String.valueOf(m.get("name")).trim() : "";
+                int hint = FlowToolSchemas.thinkingBudgetHint(name);
+                if (hint > budget) budget = hint;
             }
         }
-        scanPosMap.put(toolIdx, pos);
+        return budget;
     }
 
     private Map<String, Object> buildChatBody(
@@ -1027,15 +1250,20 @@ public class FlowFastRouterService implements FlowRouterEngine {
             String provider,
             List<Map<String, Object>> messages,
             List<Map<String, Object>> tools,
-            int maxTokens
+            int maxTokens,
+            boolean enableThinking,
+            int thinkingBudget
     ) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
         body.put("messages", messages);
         body.put("tools", tools);
         body.put("tool_choice", "auto");
-        body.put("enable_thinking", false);
-        body.put("temperature", 0);
+        body.put("enable_thinking", enableThinking);
+        if (enableThinking && thinkingBudget > 0 && "dashscope".equals(provider)) {
+            body.put("thinking_budget", thinkingBudget);
+        }
+        body.put("temperature", enableThinking ? 0.05 : 0);
         body.put("max_tokens", maxTokens);
         body.put("stream", true);
         if ("dashscope".equals(provider)) {
@@ -1044,21 +1272,49 @@ public class FlowFastRouterService implements FlowRouterEngine {
         return body;
     }
 
-    /**
-     * 构造真正的 OpenAI 多轮 messages（杜绝将动作历史压成纯文本导致小模型学会“空嘴炮”！）
-     */
-    @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> buildMessages(
-            String autonomy,
+    private String renderFastPersonalization(Long userId, FlowRouteRequest req) {
+        if (personalizationContextService == null || userId == null || req == null) {
+            return "";
+        }
+        String rendered = personalizationContextService.renderForFastBrain(
+                userId, req.getTurnId(), Boolean.TRUE.equals(req.getPersonalizationMuted()));
+        return rendered != null ? rendered : "";
+    }
+
+    /** 兼容历史反射单测 6 参签名（忽略幽灵 autonomyMode，绝不注入提示词） */
+    List<Map<String, Object>> buildMessages(
+            String ignoredLegacyMode,
             FlowRouteRequest req,
             String materialIndex,
+            String personalizationBlock,
             String transcript,
-            String extraSystemNudge
+            String extraUserNudge
+    ) {
+        return buildMessages(req, materialIndex, personalizationBlock, transcript, extraUserNudge);
+    }
+
+    /**
+     * 构造严格 Append-Only OpenAI 多轮 messages：
+     * 1. [STATIC_SYSTEM_PROMPT] + [创作备忘录 sessionMemory] 置于静态前缀（在 recentTurns 之前，整个 Compaction 周期 100% 命中 KV Cache）；
+     * 2. recentTurns 原样保留真实 tool_calls；
+     * 3. 尾消息不注入幽灵 [当前模式]，ReAct 续跳仅在拓扑变化时追加极简 [画布增量更新]。
+     */
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> buildMessages(
+            FlowRouteRequest req,
+            String materialIndex,
+            String personalizationBlock,
+            String transcript,
+            String extraUserNudge
     ) {
         List<Map<String, Object>> msgs = new ArrayList<>();
-        msgs.add(Map.of("role", "system", "content", STATIC_SYSTEM_PROMPT));
+        String sessionMemory = req != null && req.getSessionMemory() != null ? req.getSessionMemory().trim() : "";
+        String systemPrefix = sessionMemory.isEmpty()
+                ? STATIC_SYSTEM_PROMPT
+                : STATIC_SYSTEM_PROMPT + "\n\n[创作备忘录]\n" + truncate(sessionMemory, 900);
+        msgs.add(Map.of("role", "system", "content", systemPrefix));
 
-        List<Map<String, Object>> turns = req.getRecentTurns();
+        List<Map<String, Object>> turns = req != null ? req.getRecentTurns() : null;
         if (turns != null && !turns.isEmpty()) {
             int start = Math.max(0, turns.size() - MAX_HISTORY_TURNS);
             int syntheticSeq = 1;
@@ -1121,17 +1377,12 @@ public class FlowFastRouterService implements FlowRouterEngine {
             }
         }
 
-        if (extraSystemNudge != null && !extraSystemNudge.isBlank()) {
-            msgs.add(Map.of("role", "system", "content", extraSystemNudge));
-        }
-
-        List<Map<String, Object>> reactSteps = req.getReactSteps();
-        if (reactSteps != null && !reactSteps.isEmpty()) {
-            // Append-only ReAct continuation: keep Hop-0 user message byte-identical for 100% KV Prefix Cache hit!
+        List<Map<String, Object>> reactSteps = req != null ? req.getReactSteps() : null;
+        if (hasAnyReactToolCall(reactSteps)) {
             String hop0Topology = (req.getInitialTopologyText() != null && !req.getInitialTopologyText().isBlank())
-                    ? req.getInitialTopologyText()
-                    : req.getTopologyText();
-            msgs.add(Map.of("role", "user", "content", buildCurrentUserMessage(autonomy, hop0Topology, req.getCanvasDigest(), materialIndex, transcript)));
+                    ? req.getInitialTopologyText().trim()
+                    : (req.getTopologyText() != null ? req.getTopologyText().trim() : "");
+            msgs.add(Map.of("role", "user", "content", buildCurrentUserMessage(personalizationBlock, hop0Topology, req.getCanvasDigest(), materialIndex, transcript)));
 
             int reactSeq = 1;
             for (Map<String, Object> step : reactSteps) {
@@ -1175,102 +1426,116 @@ public class FlowFastRouterService implements FlowRouterEngine {
                 }
             }
 
-            String freshTopo = (req.getTopologyText() != null && !req.getTopologyText().isBlank())
-                    ? req.getTopologyText().trim()
-                    : safeJson(req.getCanvasDigest(), "{}");
-            msgs.add(Map.of("role", "user", "content",
-                    "[最新画布拓扑]\n" + freshTopo
-                            + "\n[继续执行]\n请基于上方工具返回结果与最新画布状态继续完成本轮指令；若目标已全部达成，请直接简短回复且不要重复执行已成功的写操作。"));
+            String freshTopo = req.getTopologyText() != null ? req.getTopologyText().trim() : "";
+            String topoDelta = computeTopologyDelta(hop0Topology, freshTopo);
+            if (!topoDelta.isEmpty()) {
+                msgs.add(Map.of("role", "user", "content",
+                        "[画布增量更新]\n" + topoDelta
+                                + "\n请基于工具结果与上述变更继续完成本轮指令；若已完成则简短一句收口（<=20字），勿重复执行已成功写操作。"));
+            }
+            if (extraUserNudge != null && !extraUserNudge.isBlank()) {
+                msgs.add(Map.of("role", "user", "content", extraUserNudge));
+            }
             return msgs;
         }
 
-        String latestUser = buildCurrentUserMessage(autonomy, req.getTopologyText(), req.getCanvasDigest(), materialIndex, transcript);
+        String latestUser = buildCurrentUserMessage(
+                personalizationBlock,
+                req != null ? req.getTopologyText() : null,
+                req != null ? req.getCanvasDigest() : null,
+                materialIndex,
+                transcript
+        );
+        if (extraUserNudge != null && !extraUserNudge.isBlank()) {
+            latestUser = latestUser + "\n\n" + extraUserNudge;
+        }
         msgs.add(Map.of("role", "user", "content", latestUser));
         return msgs;
     }
 
+    private static boolean hasAnyReactToolCall(List<Map<String, Object>> reactSteps) {
+        if (reactSteps == null || reactSteps.isEmpty()) return false;
+        for (Map<String, Object> step : reactSteps) {
+            if (step == null) continue;
+            Object rawTcs = step.get("tool_calls");
+            if (rawTcs instanceof List<?> tcList && !tcList.isEmpty()) {
+                for (Object item : tcList) {
+                    if (item instanceof Map<?, ?> m && m.get("name") != null && !String.valueOf(m.get("name")).isBlank()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String computeTopologyDelta(String hop0Topo, String freshTopo) {
+        if (freshTopo == null || freshTopo.isBlank()) return "";
+        String norm0 = hop0Topo == null ? "" : hop0Topo.trim();
+        String norm1 = freshTopo.trim();
+        if (norm0.equals(norm1)) return "";
+        if (norm0.isEmpty()) return truncate(norm1, 600);
+
+        Set<String> oldLines = new HashSet<>();
+        for (String line : norm0.split("\\R")) {
+            String t = line.trim();
+            if (!t.isEmpty()) oldLines.add(t);
+        }
+        StringBuilder diff = new StringBuilder();
+        for (String line : norm1.split("\\R")) {
+            String t = line.trim();
+            if (t.isEmpty() || oldLines.contains(t)) continue;
+            if (diff.length() > 0) diff.append('\n');
+            diff.append(t);
+            if (diff.length() >= 600) break;
+        }
+        return truncate(diff.toString(), 600);
+    }
+
     private String buildCurrentUserMessage(
-            String autonomy,
+            String personalizationBlock,
             String topologyText,
             Map<String, Object> canvasDigest,
             String materialIndex,
             String transcript
     ) {
         StringBuilder sb = new StringBuilder();
-        sb.append("[当前模式] ").append(autonomy).append('\n');
+        if (personalizationBlock != null && !personalizationBlock.isBlank()) {
+            sb.append(personalizationBlock.trim()).append('\n');
+        }
         String topologyBlock = (topologyText != null && !topologyText.isBlank())
                 ? topologyText.trim()
                 : safeJson(canvasDigest, "{}");
-        sb.append("[画布拓扑]\n").append(topologyBlock).append('\n');
+        if (!topologyBlock.startsWith("[画布拓扑]")) {
+            sb.append("[画布拓扑]\n");
+        }
+        sb.append(topologyBlock).append('\n');
         sb.append("[正式素材]\n").append(materialIndex).append('\n');
         sb.append("[用户指令]\n").append(transcript);
         return sb.toString();
     }
 
-    public String analyzeStandaloneImage(String fileRef, String question) {
-        if (fileRef == null || fileRef.isBlank() || !assetStorage.exists(fileRef)) {
-            return "未找到该图片文件";
+    /**
+     * 按需视觉识图（显式区分成功与缺失/坏图/VLM 失败，杜绝返回假 OK 致模型凭空脑补光影）
+     */
+    public ImageAnalysisResult analyzeStandaloneImageResult(String fileRef, String question) {
+        if (fileRef == null || fileRef.isBlank() || assetStorage == null || !assetStorage.exists(fileRef)) {
+            return ImageAnalysisResult.failure("图片文件不存在或尚未生成完成，无法识图");
         }
         try (InputStream is = assetStorage.get(fileRef)) {
             byte[] bytes = is.readAllBytes();
-            return visualReferenceVlmService.analyzeImageStyle(bytes, question)
-                    .orElse("暂未识别出风格特征");
+            if (bytes.length == 0) {
+                return ImageAnalysisResult.failure("图片文件为空或已损坏，无法识图");
+            }
+            Optional<String> analyzed = visualReferenceVlmService.analyzeImageStyle(bytes, question);
+            if (analyzed == null || analyzed.isEmpty() || analyzed.get().isBlank()) {
+                return ImageAnalysisResult.failure("视觉模型未能识别出有效画面特征，请确认图片完整清晰");
+            }
+            return ImageAnalysisResult.success(analyzed.get().trim());
         } catch (Exception e) {
-            log.warn("analyzeStandaloneImage failed: {}", e.getMessage());
-            return "图片分析失败";
+            log.warn("analyzeStandaloneImageResult failed ({}): {}", fileRef, e.getMessage());
+            return ImageAnalysisResult.failure("图片读取或视觉分析失败");
         }
-    }
-
-    private String executeToolboxAnalyzeStyle(Long projectId, Map<String, Object> args, FlowRouteRequest req) {
-        String rawTarget = String.valueOf(args.getOrDefault("target", args.getOrDefault("node_id", ""))).trim();
-        String question = String.valueOf(args.getOrDefault("question", "这张图是什么风格和配色？")).trim();
-        String fileRef = req.getHoveredFileRef();
-
-        String resolvedId = rawTarget;
-        if (req.getCanvasDigest() != null && req.getCanvasDigest().get("handle_map") instanceof Map<?, ?> hmap) {
-            Object mapped = hmap.get(rawTarget.startsWith("#") ? rawTarget : "#" + rawTarget);
-            if (mapped != null) resolvedId = String.valueOf(mapped);
-        }
-
-        if ((fileRef == null || fileRef.isBlank()) && req.getCanvasDigest() != null) {
-            Object nodesObj = req.getCanvasDigest().get("nodes");
-            if (nodesObj instanceof List<?> list) {
-                for (Object item : list) {
-                    if (item instanceof Map<?, ?> m && (resolvedId.equals(String.valueOf(m.get("id")))
-                            || rawTarget.replace("#", "").equals(String.valueOf(m.get("index"))))) {
-                        Object fr = m.get("fileRef");
-                        if (fr != null && !String.valueOf(fr).isBlank()) {
-                            fileRef = String.valueOf(fr);
-                            break;
-                        }
-                        Object mid = m.get("materialNodeId");
-                        if (mid instanceof Number n) {
-                            fileRef = resolveFileRefFromWorkspaceNode(projectId, n.longValue());
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if (fileRef == null || fileRef.isBlank()) {
-            return "该节点暂无可分析的图片文件";
-        }
-        return analyzeStandaloneImage(fileRef, question);
-    }
-
-    private String resolveFileRefFromWorkspaceNode(Long projectId, Long materialNodeId) {
-        try {
-            for (WorkspaceNode wn : workspaceNodeService.listOrBootstrap(projectId)) {
-                if (Objects.equals(wn.getId(), materialNodeId) && wn.getTakesJson() != null) {
-                    JsonNode arr = objectMapper.readTree(wn.getTakesJson());
-                    if (arr.isArray() && !arr.isEmpty()) {
-                        return arr.get(0).path("fileRef").asText("");
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return "";
     }
 
     private String buildMaterialIndex(Long projectId) {
@@ -1283,44 +1548,61 @@ public class FlowFastRouterService implements FlowRouterEngine {
         try {
             List<WorkspaceNode> list = workspaceNodeService.listOrBootstrap(projectId);
             if (list.isEmpty()) {
-                materialIndexCache.put(projectId, new CachedMaterials("无", now + MATERIAL_CACHE_TTL_MS));
+                putMaterialCache(projectId, "无", now);
                 return "无";
             }
             StringBuilder sb = new StringBuilder();
-            int count = 0;
+            int shown = 0;
+            int totalAssets = 0;
             for (WorkspaceNode n : list) {
-                String nt = String.valueOf(n.getNodeType());
-                if ("FOLDER".equals(nt) || "EPISODE".equals(nt) || "ROOT".equals(nt) || "PROJECT".equals(nt)) {
+                String nt = n.getNodeType() != null ? String.valueOf(n.getNodeType()).toUpperCase(Locale.ROOT) : "";
+                if (MATERIAL_CONTAINER_TYPES.contains(nt)) {
                     continue;
                 }
-                // 彻底排除 AGENTS.md 全局规范文档，严禁出现在 Flow 视野与素材引用里
                 String title = n.getTitle() != null ? n.getTitle().trim() : "";
                 if ("agents.md".equalsIgnoreCase(title)
                         || (n.getContentJson() != null && n.getContentJson().contains("\"AGENTS_MD\""))) {
                     continue;
                 }
-                if (count >= 30) {
-                    sb.append("\n...(共").append(list.size()).append("项)");
-                    break;
+                totalAssets++;
+                if (shown < 30) {
+                    sb.append('m').append(n.getId()).append('|')
+                            .append(truncate(title, 40)).append('|')
+                            .append(n.getMediaKind() != null ? n.getMediaKind() : nt)
+                            .append('\n');
+                    shown++;
                 }
-                sb.append('m').append(n.getId()).append('|')
-                        .append(title).append('|')
-                        .append(n.getMediaKind() != null ? n.getMediaKind() : nt)
-                        .append('\n');
-                count++;
             }
-            String result = count == 0 ? "无" : sb.toString().trim();
-            materialIndexCache.put(projectId, new CachedMaterials(result, now + MATERIAL_CACHE_TTL_MS));
+            if (totalAssets > shown) {
+                sb.append("...(共").append(totalAssets).append("项)");
+            }
+            String result = totalAssets == 0 ? "无" : sb.toString().trim();
+            putMaterialCache(projectId, result, now);
             return result;
         } catch (Exception e) {
             return "无";
         }
     }
 
+    private void putMaterialCache(Long projectId, String index, long now) {
+        if (materialIndexCache.size() > 256) {
+            materialIndexCache.clear();
+        }
+        materialIndexCache.put(projectId, new CachedMaterials(index, now + MATERIAL_CACHE_TTL_MS));
+    }
+
     private void sendSseEvent(SseEmitter emitter, String eventName, Object data) {
+        sendSseEvent(emitter, eventName, data, null);
+    }
+
+    private void sendSseEvent(SseEmitter emitter, String eventName, Object data, AtomicBoolean cancelled) {
+        if (cancelled != null && cancelled.get()) return;
         try {
             emitter.send(SseEmitter.event().name(eventName).data(data));
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            if (cancelled != null) {
+                cancelled.set(true);
+            }
         }
     }
 
@@ -1345,163 +1627,144 @@ public class FlowFastRouterService implements FlowRouterEngine {
         }
         if (depth != 0 || inStr) return false;
         try {
-            objectMapper.readTree(s);
-            return true;
+            JsonNode node = lenientMapper().readTree(s);
+            return node != null && node.isObject();
         } catch (Exception e) {
             return false;
         }
     }
 
-    @Data
-    public static class DeepThinkRequest {
-        private String taskType; // plan_script | decompose_shots | refine_prompt
-        private String goal;
-        private String topologyText;
-        private String sourceContext;
-        private String targetPrompt;
-        private String targetMediaKind; // IMAGE | VIDEO | TEXT
-        private String targetModel;
-        private Integer count;
+    /**
+     * 记忆压缩专用全量格式化器：不截断轮数、不 280 字腰斩，并吸收每轮 tool_calls 结构化动作摘要
+     */
+    String formatTurnsForCompaction(List<Map<String, Object>> turns) {
+        if (turns == null || turns.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < turns.size(); i++) {
+            Map<String, Object> row = turns.get(i);
+            if (row == null) continue;
+            String u = row.get("user") != null ? String.valueOf(row.get("user")).trim() : "";
+            String r = row.get("reply") != null ? String.valueOf(row.get("reply")).trim() : "";
+            String tcSummary = summarizeTurnToolCallsForCompaction(row);
+            if (u.isEmpty() && r.isEmpty() && tcSummary.isEmpty()) continue;
+            sb.append('[').append(i + 1).append("] ");
+            if (!u.isEmpty()) sb.append("用户：").append(truncate(u, 1200)).append('\n');
+            if (!tcSummary.isEmpty()) sb.append("动作：").append(tcSummary).append('\n');
+            if (!r.isEmpty()) sb.append("flow：").append(truncate(r, 400)).append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    private String summarizeTurnToolCallsForCompaction(Map<String, Object> row) {
+        Object rawTcs = row.get("tool_calls");
+        if (!(rawTcs instanceof List<?> list) || list.isEmpty()) {
+            rawTcs = row.get("executedToolCalls");
+        }
+        if (!(rawTcs instanceof List<?> list) || list.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> m)) continue;
+            String fnName = m.get("name") != null ? String.valueOf(m.get("name")).trim() : "";
+            if (fnName.isEmpty()) continue;
+            if (sb.length() > 0) sb.append("；");
+            sb.append(fnName);
+            Object argsObj = m.get("arguments");
+            Map<?, ?> am = null;
+            if (argsObj instanceof Map<?, ?> map) {
+                am = map;
+            } else if (argsObj instanceof String s && !s.isBlank()) {
+                am = parseArgsMap(s);
+            }
+            if (am != null && !am.isEmpty()) {
+                List<String> kvs = new ArrayList<>();
+                for (String key : List.of("group_label", "label", "tool_id", "ratio", "model", "duration_sec", "question", "prompt", "content")) {
+                    Object v = am.get(key);
+                    if (v != null && !String.valueOf(v).isBlank()) {
+                        int lim = ("prompt".equals(key) || "content".equals(key)) ? 60 : 32;
+                        kvs.add(key + "=" + truncate(String.valueOf(v).replaceAll("\\s+", " ").trim(), lim));
+                    }
+                }
+                if (!kvs.isEmpty()) {
+                    sb.append('(').append(String.join(",", kvs)).append(')');
+                }
+            }
+            if (sb.length() >= 480) break;
+        }
+        return truncate(sb.toString(), 480);
     }
 
     /**
-     * 慢脑深度思考规划接口（快脑按需召唤，零 SQLite 写入）：
-     * - plan_script：输出 2~3 个可编辑 TEXT 草稿卡（剧本方向/创意大纲/项目结构清单）
-     * - decompose_shots：把剧本/母版拆解为 <=12 个异构分镜/变体草案 items[]（仅建不跑，零擅自扣费）
-     * - refine_prompt：按目标模态/模型深度润色或精简提示词，强制原样保留所有 @引用 与 [区域N] 标记
+     * 会话记忆摘要压缩（Compaction）：独立全量格式化 + 工具摘要 + 固定 4 槽位覆盖式更新
      */
-    public Map<String, Object> deepThink(Long projectId, DeepThinkRequest req) {
+    public Map<String, Object> compactMemory(Long projectId, CompactMemoryRequest req) {
         long t0 = System.nanoTime();
-        String taskType = req != null && req.getTaskType() != null ? req.getTaskType().trim() : "plan_script";
-        String goal = req != null && req.getGoal() != null ? req.getGoal().trim() : "";
-        if (goal.isBlank()) {
-            return Map.of("ok", false, "summary", "缺少构思目标", "error", "goal is blank");
+        String prev = req != null && req.getPreviousSummary() != null ? req.getPreviousSummary().trim() : "";
+        String conv = req != null ? formatTurnsForCompaction(req.getTurns()) : "";
+        if (conv.isEmpty()) {
+            return Map.of("ok", true, "summary", prev, "ms", msSince(t0));
         }
-        int count = req != null && req.getCount() != null ? Math.max(1, Math.min(12, req.getCount())) : 4;
+        StringBuilder userPrompt = new StringBuilder();
+        if (!prev.isEmpty()) {
+            userPrompt.append("已有创作备忘录：\n").append(prev).append("\n\n");
+        }
+        userPrompt.append("新增待压缩对话与画布操作记录（按时间先后，后者推翻前者时彻底覆盖删除旧设定）：\n")
+                .append(truncate(conv, 16_000));
 
-        String endpoint;
-        String authHeader;
-        String model;
+        List<ResolvedTarget> candidates = new ArrayList<>();
+        if (isDashscopeConfigured()) {
+            String ep = stripTrailingSlash(dashscopeBaseUrl) + "/chat/completions";
+            candidates.add(new ResolvedTarget("dashscope", ep, "Bearer " + dashscopeApiKey.trim(), defaultFastModel, null));
+            String esc = resolveEscalateModel();
+            if (!esc.equals(defaultFastModel)) {
+                candidates.add(new ResolvedTarget("dashscope", ep, "Bearer " + dashscopeApiKey.trim(), esc, null));
+            }
+        }
         if (isTokengineConfigured()) {
             ApiKeyResolver.ResolvedCredential cred = resolveTokengineCred();
-            endpoint = cred.fullUrl() ? cred.base() : stripTrailingSlash(cred.base()) + "/chat/completions";
-            authHeader = cred.authHeader();
-            model = "deepseek-v4.1-flash";
-        } else if (isDashscopeConfigured()) {
-            endpoint = stripTrailingSlash(dashscopeBaseUrl) + "/chat/completions";
-            authHeader = "Bearer " + dashscopeApiKey.trim();
-            model = escalateModel != null && !escalateModel.isBlank() ? escalateModel : defaultFastModel;
-        } else {
-            return Map.of("ok", false, "summary", "未配置思考模型密钥", "error", "no LLM key configured");
-        }
-
-        String sysPrompt = """
-                你是 flow 画布的慢脑创作导演与结构规划师。你只输出严格的 JSON 对象，不要任何 Markdown 代码块包裹或多余解释。
-                规则：
-                1. task_type="plan_script" 时，返回：
-                   {"summary":"<=30字中文总结","groupLabel":"草稿标题","textCards":[{"title":"方向标题","content":"清晰精炼的正文（含故事钩子/视觉调性/核心分场，200字以内）"}]}
-                   通常给 2-3 个差异化方向；若用户要求搭项目骨架，也把建议母版与分场清单写进卡片正文。
-                2. task_type="decompose_shots" 时，返回：
-                   {"summary":"<=30字中文总结","groupLabel":"分组名如第一场分镜","scaffoldItems":[{"label":"镜1·短名","toolId":"image.generate或video.generate","prompt":"可直接生图/生视频的高质量中文提示词，严格保留用户指定的@引用","ratio":"16:9","sources":["#1"]}]}
-                   数量严格控制在 1-12 条（尊重要求数量），仅输出方案，不擅自执行生成。
-                3. task_type="refine_prompt" 时，返回：
-                   {"summary":"<=24字中文总结","refinedPrompt":"优化后的高质量提示词"}
-                   必须 100% 原样保留原文中的所有 @引用（如 @主角林晚）以及 [区域1]/[框1]/[点1] 标注！生图偏静态构图光影主体，生视频偏景别运镜与动态起止。
-                """;
-
-        StringBuilder userMsg = new StringBuilder();
-        userMsg.append("task_type=").append(taskType).append("\n");
-        userMsg.append("count=").append(count).append("\n");
-        userMsg.append("用户诉求：").append(goal).append("\n");
-        if (req != null && req.getTargetMediaKind() != null && !req.getTargetMediaKind().isBlank()) {
-            userMsg.append("目标模态：").append(req.getTargetMediaKind()).append("\n");
-        }
-        if (req != null && req.getTargetModel() != null && !req.getTargetModel().isBlank()) {
-            userMsg.append("目标模型：").append(req.getTargetModel()).append("\n");
-        }
-        if (req != null && req.getTargetPrompt() != null && !req.getTargetPrompt().isBlank()) {
-            userMsg.append("原提示词：\n").append(req.getTargetPrompt()).append("\n");
-        }
-        if (req != null && req.getSourceContext() != null && !req.getSourceContext().isBlank()) {
-            userMsg.append("参考节点全文：\n").append(truncate(req.getSourceContext(), 3200)).append("\n");
-        }
-        if (req != null && req.getTopologyText() != null && !req.getTopologyText().isBlank()) {
-            userMsg.append("当前画布拓扑：\n").append(truncate(req.getTopologyText(), 1800)).append("\n");
-        }
-
-        try {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("model", model);
-            body.put("messages", List.of(
-                    Map.of("role", "system", "content", sysPrompt),
-                    Map.of("role", "user", "content", userMsg.toString())
-            ));
-            body.put("temperature", 0.45);
-            body.put("max_tokens", 2048);
-            body.put("stream", false);
-
-            HttpRequest httpReq = HttpRequest.newBuilder()
-                    .uri(URI.create(endpoint))
-                    .timeout(Duration.ofSeconds(45))
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", authHeader)
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
-                    .build();
-
-            HttpResponse<String> resp = httpClient.send(httpReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            long ms = msSince(t0);
-            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                log.warn("Flow deepThink HTTP {}: {}", resp.statusCode(), truncate(resp.body(), 240));
-                return Map.of("ok", false, "summary", "深度思考调用失败", "error", "HTTP " + resp.statusCode(), "ms", ms);
+            if (cred != null && cred.apiKey() != null && !cred.apiKey().isBlank()) {
+                String ep = cred.fullUrl() ? cred.base() : stripTrailingSlash(cred.base()) + "/chat/completions";
+                candidates.add(new ResolvedTarget("tokengine", ep, cred.authHeader(), "deepseek-v4.1-flash", null));
             }
-            JsonNode root = objectMapper.readTree(resp.body());
-            String content = root.path("choices").path(0).path("message").path("content").asText("");
-            Map<String, Object> parsed = parseDeepThinkJson(content, taskType, goal, objectMapper);
-            parsed.put("ok", true);
-            parsed.put("modelUsed", model);
-            parsed.put("ms", ms);
-            parsed.put("taskType", taskType);
-            return parsed;
-        } catch (Exception e) {
-            log.warn("Flow deepThink failed (project={}): {}", projectId, e.getMessage());
-            return Map.of("ok", false, "summary", "深度思考超时或异常", "error", String.valueOf(e.getMessage()), "ms", msSince(t0));
         }
-    }
 
-    /** 容错提取慢脑 JSON（兼容 ```json 包裹或纯文本回退，绝不崩溃） */
-    static Map<String, Object> parseDeepThinkJson(String raw, String taskType, String fallbackTitle, ObjectMapper mapper) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        String clean = raw == null ? "" : raw.trim();
-        if (clean.startsWith("```")) {
-            int firstNl = clean.indexOf('\n');
-            if (firstNl > 0) clean = clean.substring(firstNl + 1);
-            if (clean.endsWith("```")) clean = clean.substring(0, clean.length() - 3);
-            clean = clean.trim();
-        }
-        int braceStart = clean.indexOf('{');
-        int braceEnd = clean.lastIndexOf('}');
-        if (braceStart >= 0 && braceEnd > braceStart) {
-            String slice = clean.substring(braceStart, braceEnd + 1);
+        for (ResolvedTarget target : candidates) {
             try {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> map = mapper.readValue(slice, LinkedHashMap.class);
-                out.putAll(map);
-                return out;
-            } catch (Exception ignored) {
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("model", target.model());
+                body.put("messages", List.of(
+                        Map.of("role", "system", "content", MEMORY_COMPACT_SYSTEM_PROMPT),
+                        Map.of("role", "user", "content", userPrompt.toString())
+                ));
+                body.put("temperature", 0.1);
+                body.put("max_tokens", 640);
+                body.put("stream", false);
+                if ("dashscope".equals(target.provider())) {
+                    body.put("enable_thinking", false);
+                }
+
+                HttpRequest httpReq = HttpRequest.newBuilder()
+                        .uri(URI.create(target.endpoint()))
+                        .timeout(Duration.ofSeconds(22))
+                        .header("Content-Type", "application/json")
+                        .header("Authorization", target.authHeader())
+                        .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                        .build();
+
+                HttpResponse<String> resp = httpClient.send(httpReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                    JsonNode root = objectMapper.readTree(resp.body());
+                    String compacted = root.path("choices").path(0).path("message").path("content").asText("").trim();
+                    compacted = compacted.replaceAll("(?s)<think>.*?</think>", "").trim();
+                    if (!compacted.isEmpty()) {
+                        return Map.of("ok", true, "summary", truncate(compacted, 600), "modelUsed", target.model(), "ms", msSince(t0));
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("compactMemory failed on {}/{}: {}", target.provider(), target.model(), e.getMessage());
             }
         }
-        if ("refine_prompt".equals(taskType)) {
-            out.put("summary", "已完成提示词优化");
-            out.put("refinedPrompt", clean);
-        } else {
-            out.put("summary", "已生成规划方案");
-            out.put("groupLabel", "思考规划");
-            out.put("textCards", List.of(Map.of(
-                    "title", fallbackTitle.length() > 16 ? fallbackTitle.substring(0, 16) : fallbackTitle,
-                    "content", clean
-            )));
-        }
-        return out;
+        String fallback = prev.isEmpty() ? truncate(conv, 480) : truncate(prev + "\n" + conv, 560);
+        return Map.of("ok", false, "summary", fallback, "ms", msSince(t0));
     }
 
     private String safeJson(Object obj, String fallback) {
@@ -1521,14 +1784,28 @@ public class FlowFastRouterService implements FlowRouterEngine {
         return apiKeyResolver.resolve(dummy, textProviderKey);
     }
 
+    private record ParsedArgs(Map<String, Object> args, boolean valid) {}
+
     @SuppressWarnings("unchecked")
-    private Map<String, Object> parseArgsMap(String raw) {
-        if (raw == null || raw.isBlank()) return Map.of();
-        try {
-            return objectMapper.readValue(raw, LinkedHashMap.class);
-        } catch (Exception e) {
-            return Map.of();
+    private ParsedArgs parseArgsStrict(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return new ParsedArgs(new LinkedHashMap<>(), true);
         }
+        try {
+            JsonNode node = lenientMapper().readTree(raw);
+            if (node != null && node.isObject()) {
+                Map<String, Object> map = lenientMapper().convertValue(node, LinkedHashMap.class);
+                return new ParsedArgs(map != null ? map : new LinkedHashMap<>(), true);
+            }
+            return new ParsedArgs(Map.of(), false);
+        } catch (Exception e) {
+            return new ParsedArgs(Map.of(), false);
+        }
+    }
+
+    private Map<String, Object> parseArgsMap(String raw) {
+        ParsedArgs parsed = parseArgsStrict(raw);
+        return parsed.args() != null ? parsed.args() : Map.of();
     }
 
     private static void closeQuietly(InputStream is) {
@@ -1543,15 +1820,6 @@ public class FlowFastRouterService implements FlowRouterEngine {
         if (p == null) return "dashscope";
         String s = p.trim().toLowerCase(Locale.ROOT);
         return s.equals("tokengine") ? "tokengine" : "dashscope";
-    }
-
-    private static String normalizeAutonomy(String m) {
-        if (m == null) return "sync";
-        String s = m.trim().toLowerCase(Locale.ROOT);
-        return switch (s) {
-            case "ok", "director" -> s;
-            default -> "sync";
-        };
     }
 
     private static long msSince(long startNano) {

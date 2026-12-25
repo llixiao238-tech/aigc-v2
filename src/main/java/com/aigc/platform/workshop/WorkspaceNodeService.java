@@ -11,6 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import ws.schild.jave.process.ffmpeg.DefaultFFMPEGLocator;
 
 import java.io.*;
@@ -990,9 +991,38 @@ public class WorkspaceNodeService {
     }
 
     /**
-     * 导出剪辑台剪映专业版草稿 ZIP（含 draft_info.json + draft_meta_info.json + subtitles.srt + media/）
+     * 临时导出文件句柄：流式写回响应后自动清理整个临时工作目录，避免成片读入 JVM 堆内存
      */
-    public byte[] exportJianyingDraftZip(Long projectId, Long editNodeId) {
+    public record TempExportFile(Path tempDir, Path file) implements AutoCloseable {
+        public long size() throws IOException {
+            return Files.size(file);
+        }
+
+        @Override
+        public void close() {
+            deleteDirectoryQuietly(tempDir);
+        }
+    }
+
+    private static void deleteDirectoryQuietly(Path dir) {
+        if (dir == null) {
+            return;
+        }
+        try (var paths = Files.walk(dir)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                }
+            });
+        } catch (IOException ignored) {
+        }
+    }
+
+    /**
+     * 准备流式导出剪辑台剪映专业版草稿 ZIP（前置完成 DB 与参数校验，ZIP 直接边写边推至 HTTP 输出流，零堆内存缓冲）
+     */
+    public StreamingResponseBody prepareJianyingDraftExport(Long projectId, Long editNodeId) {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new BusinessException("NOT_FOUND", "项目不存在"));
         WorkspaceNode editNode = requireNode(projectId, editNodeId);
@@ -1009,6 +1039,7 @@ public class WorkspaceNodeService {
         String folderName = "Jianying_" + sanitizeFileName(project.getName() + "_" + editNode.getTitle());
         List<Map<String, Object>> jyVideos = new ArrayList<>();
         List<Map<String, Object>> jyAudios = new ArrayList<>();
+        List<Map<String, Object>> jyTexts = new ArrayList<>();
         List<Map<String, Object>> jyTracks = new ArrayList<>();
         StringBuilder srtBuilder = new StringBuilder();
         int srtIndex = 1;
@@ -1039,6 +1070,17 @@ public class WorkspaceNodeService {
                         srtBuilder.append(srtIndex++).append("\n")
                                 .append(formatSrtTime(startSec)).append(" --> ").append(formatSrtTime(startSec + durSec)).append("\n")
                                 .append(text).append("\n\n");
+                        String textMatId = UUID.randomUUID().toString();
+                        Map<String, Object> textMat = new LinkedHashMap<>();
+                        textMat.put("id", textMatId);
+                        textMat.put("type", "subtitle");
+                        textMat.put("content", text);
+                        jyTexts.add(textMat);
+                        Map<String, Object> textSeg = new LinkedHashMap<>();
+                        textSeg.put("id", UUID.randomUUID().toString());
+                        textSeg.put("material_id", textMatId);
+                        textSeg.put("target_timerange", Map.of("start", startUs, "duration", durUs));
+                        segments.add(textSeg);
                     }
                     continue;
                 }
@@ -1046,7 +1088,7 @@ public class WorkspaceNodeService {
                 String fileRef = clip.get("fileRef") != null ? String.valueOf(clip.get("fileRef")) : null;
                 if (fileRef == null || fileRef.isBlank()) continue;
 
-                String ext = fileRef.contains(".") ? fileRef.substring(fileRef.lastIndexOf('.')) : ("AUDIO".equalsIgnoreCase(tType) ? ".mp3" : ".mp4");
+                String ext = fileRef.contains(".") ? fileRef.substring(fileRef.lastIndexOf('.')).toLowerCase(Locale.ROOT) : ("AUDIO".equalsIgnoreCase(tType) ? ".mp3" : ".mp4");
                 String mediaFileName = sanitizeFileName(String.valueOf(clip.getOrDefault("title", "clip"))) + "_" + UUID.randomUUID().toString().substring(0, 6) + ext;
                 String relMediaPath = "media/" + mediaFileName;
                 mediaZipMap.put(fileRef, relMediaPath);
@@ -1061,6 +1103,8 @@ public class WorkspaceNodeService {
                             "type", "extract_music"
                     ));
                 } else {
+                    String clipKind = String.valueOf(clip.getOrDefault("kind", "")).toUpperCase(Locale.ROOT);
+                    boolean isPhoto = "IMAGE".equals(clipKind) || ext.equals(".png") || ext.equals(".jpg") || ext.equals(".jpeg") || ext.equals(".webp");
                     jyVideos.add(Map.of(
                             "id", matId,
                             "material_name", mediaFileName,
@@ -1068,7 +1112,7 @@ public class WorkspaceNodeService {
                             "duration", durUs,
                             "width", width,
                             "height", height,
-                            "type", "video"
+                            "type", isPhoto ? "photo" : "video"
                     ));
                 }
 
@@ -1082,9 +1126,12 @@ public class WorkspaceNodeService {
             }
 
             if (!segments.isEmpty()) {
+                String jyTrackType = "AUDIO".equalsIgnoreCase(tType)
+                        ? "audio"
+                        : "SUBTITLE".equalsIgnoreCase(tType) ? "text" : "video";
                 jyTracks.add(Map.of(
                         "id", UUID.randomUUID().toString(),
-                        "type", "AUDIO".equalsIgnoreCase(tType) ? "audio" : "video",
+                        "type", jyTrackType,
                         "segments", segments
                 ));
             }
@@ -1096,7 +1143,7 @@ public class WorkspaceNodeService {
         draftInfo.put("fps", 24.0);
         draftInfo.put("duration", totalDurationUs);
         draftInfo.put("canvas_config", Map.of("width", width, "height", height, "ratio", aspectRatio));
-        draftInfo.put("materials", Map.of("videos", jyVideos, "audios", jyAudios, "texts", List.of()));
+        draftInfo.put("materials", Map.of("videos", jyVideos, "audios", jyAudios, "texts", jyTexts));
         draftInfo.put("tracks", jyTracks);
 
         Map<String, Object> draftMeta = new LinkedHashMap<>();
@@ -1105,33 +1152,42 @@ public class WorkspaceNodeService {
         draftMeta.put("tm_duration", totalDurationUs);
         draftMeta.put("tm_draft_create", System.currentTimeMillis() * 1000L);
 
-        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
-             ZipOutputStream zos = new ZipOutputStream(baos, StandardCharsets.UTF_8)) {
-            writeZipText(zos, folderName + "/draft_info.json", objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(draftInfo));
-            writeZipText(zos, folderName + "/draft_meta_info.json", objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(draftMeta));
-            if (!srtBuilder.isEmpty()) {
-                writeZipText(zos, folderName + "/subtitles.srt", srtBuilder.toString());
-            }
-            for (Map.Entry<String, String> e : mediaZipMap.entrySet()) {
-                if (assetStorage.exists(e.getKey())) {
-                    zos.putNextEntry(new ZipEntry(folderName + "/" + e.getValue()));
-                    try (InputStream is = assetStorage.get(e.getKey())) {
-                        is.transferTo(zos);
-                    }
-                    zos.closeEntry();
-                }
-            }
-            zos.finish();
-            return baos.toByteArray();
+        final String draftInfoJson;
+        final String draftMetaJson;
+        try {
+            draftInfoJson = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(draftInfo);
+            draftMetaJson = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(draftMeta);
         } catch (IOException e) {
-            throw new BusinessException("EXPORT_FAILED", "生成剪映草稿包失败: " + e.getMessage());
+            throw new BusinessException("EXPORT_FAILED", "生成剪映草稿元数据失败: " + e.getMessage());
         }
+        final String srtContent = srtBuilder.toString();
+
+        return out -> {
+            try (ZipOutputStream zos = new ZipOutputStream(out, StandardCharsets.UTF_8)) {
+                writeZipText(zos, folderName + "/draft_info.json", draftInfoJson);
+                writeZipText(zos, folderName + "/draft_meta_info.json", draftMetaJson);
+                if (!srtContent.isEmpty()) {
+                    writeZipText(zos, folderName + "/subtitles.srt", srtContent);
+                }
+                for (Map.Entry<String, String> e : mediaZipMap.entrySet()) {
+                    if (assetStorage.exists(e.getKey())) {
+                        zos.putNextEntry(new ZipEntry(folderName + "/" + e.getValue()));
+                        try (InputStream is = assetStorage.get(e.getKey())) {
+                            is.transferTo(zos);
+                        }
+                        zos.closeEntry();
+                    }
+                }
+                zos.finish();
+            }
+        };
     }
 
     /**
-     * 导出剪辑台成片 MP4（使用 JAVE2 内置 FFmpeg 拼接视频轨并混音激活音轨）
+     * 导出剪辑台成片 MP4 到临时文件（使用 JAVE2 内置 FFmpeg 拼接视频轨并混音激活音轨，强制 faststart）。
+     * 调用方负责在流式写出完毕后关闭 {@link TempExportFile} 以清理临时目录。
      */
-    public byte[] exportEditVideoMp4(Long projectId, Long editNodeId) {
+    public TempExportFile exportEditVideoMp4File(Long projectId, Long editNodeId) {
         WorkspaceNode editNode = requireNode(projectId, editNodeId);
         if (editNode.getNodeType() != WorkspaceNode.NodeType.EDIT) {
             throw new BusinessException("INVALID", "目标节点不是剪辑工程");
@@ -1145,14 +1201,19 @@ public class WorkspaceNodeService {
 
         List<Map<String, Object>> videoClips = new ArrayList<>();
         List<Map<String, Object>> audioClips = new ArrayList<>();
+        List<Map<String, Object>> subtitleClips = new ArrayList<>();
+        boolean videoTrackMuted = false;
         for (Map<String, Object> t : tracks) {
             if (Boolean.TRUE.equals(t.get("hidden"))) continue;
             String type = String.valueOf(t.getOrDefault("type", "VIDEO"));
             List<Map<String, Object>> clips = asListOfMaps(t.get("clips"));
             if ("VIDEO".equalsIgnoreCase(type)) {
+                if (Boolean.TRUE.equals(t.get("muted"))) videoTrackMuted = true;
                 videoClips.addAll(clips);
             } else if ("AUDIO".equalsIgnoreCase(type) && !Boolean.TRUE.equals(t.get("muted"))) {
                 audioClips.addAll(clips);
+            } else if ("SUBTITLE".equalsIgnoreCase(type)) {
+                subtitleClips.addAll(clips);
             }
         }
         videoClips.sort(Comparator.comparingDouble(c -> toDouble(c.get("startSec"), 0.0)));
@@ -1165,32 +1226,62 @@ public class WorkspaceNodeService {
             tempDir = Files.createTempDirectory("ws-export-");
             String ffmpeg = new DefaultFFMPEGLocator().getExecutablePath();
             List<Path> normalizedSegments = new ArrayList<>();
+            double timelineCursor = 0.0;
 
             int idx = 0;
             for (Map<String, Object> clip : videoClips) {
                 String fileRef = clip.get("fileRef") != null ? String.valueOf(clip.get("fileRef")) : null;
                 if (fileRef == null || !assetStorage.exists(fileRef)) continue;
-                String ext = fileRef.contains(".") ? fileRef.substring(fileRef.lastIndexOf('.')).toLowerCase() : ".mp4";
+                double startSec = Math.max(0.0, toDouble(clip.get("startSec"), timelineCursor));
+                double dur = Math.max(0.5, toDouble(clip.get("durationSec"), 5.0));
+                double trimIn = Math.max(0.0, toDouble(clip.get("trimIn"), 0.0));
+
+                // 保留真实时间轴空隙：插入黑场静音垫片保证与多轨音频/字幕严格对位
+                double gap = startSec - timelineCursor;
+                if (gap > 0.08) {
+                    Path gapFile = tempDir.resolve("gap_" + idx + ".mp4");
+                    String gapStr = String.format(Locale.ROOT, "%.2f", gap);
+                    runFfmpeg(List.of(
+                            ffmpeg, "-y",
+                            "-f", "lavfi", "-t", gapStr, "-i", "color=c=black:s=" + width + "x" + height + ":r=24",
+                            "-f", "lavfi", "-t", gapStr, "-i", "anullsrc=r=44100:cl=stereo",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", "-ar", "44100", "-ac", "2", "-shortest",
+                            gapFile.toString()
+                    ));
+                    if (Files.exists(gapFile)) {
+                        normalizedSegments.add(gapFile);
+                    }
+                    timelineCursor = startSec;
+                }
+
+                String ext = fileRef.contains(".") ? fileRef.substring(fileRef.lastIndexOf('.')).toLowerCase(Locale.ROOT) : ".mp4";
                 Path rawFile = tempDir.resolve("in_" + idx + ext);
                 try (InputStream is = assetStorage.get(fileRef)) {
                     Files.copy(is, rawFile, StandardCopyOption.REPLACE_EXISTING);
                 }
                 Path normFile = tempDir.resolve("seg_" + idx + ".mp4");
-                double dur = Math.max(0.5, toDouble(clip.get("durationSec"), 5.0));
-                double trimIn = Math.max(0.0, toDouble(clip.get("trimIn"), 0.0));
-                boolean isImage = ext.equals(".png") || ext.equals(".jpg") || ext.equals(".jpeg") || ext.equals(".webp");
+                String durStr = String.format(Locale.ROOT, "%.2f", dur);
+                String trimStr = String.format(Locale.ROOT, "%.2f", trimIn);
+                String clipKind = String.valueOf(clip.getOrDefault("kind", "")).toUpperCase(Locale.ROOT);
+                boolean isImage = "IMAGE".equals(clipKind) || ext.equals(".png") || ext.equals(".jpg") || ext.equals(".jpeg") || ext.equals(".webp");
+                boolean needSilentAudio = isImage || videoTrackMuted || !hasAudioStream(ffmpeg, rawFile);
 
                 List<String> cmd = new ArrayList<>();
                 cmd.add(ffmpeg);
                 cmd.add("-y");
                 if (isImage) {
-                    cmd.addAll(List.of("-loop", "1", "-t", String.format(Locale.ROOT, "%.2f", dur), "-i", rawFile.toString(),
-                            "-f", "lavfi", "-t", String.format(Locale.ROOT, "%.2f", dur), "-i", "anullsrc=r=44100:cl=stereo"));
+                    cmd.addAll(List.of("-loop", "1", "-t", durStr, "-i", rawFile.toString(),
+                            "-f", "lavfi", "-t", durStr, "-i", "anullsrc=r=44100:cl=stereo"));
                 } else {
-                    cmd.addAll(List.of("-ss", String.format(Locale.ROOT, "%.2f", trimIn),
-                            "-t", String.format(Locale.ROOT, "%.2f", dur), "-i", rawFile.toString()));
+                    cmd.addAll(List.of("-ss", trimStr, "-t", durStr, "-i", rawFile.toString()));
+                    if (needSilentAudio) {
+                        cmd.addAll(List.of("-f", "lavfi", "-t", durStr, "-i", "anullsrc=r=44100:cl=stereo"));
+                    }
                 }
                 cmd.addAll(List.of(
+                        "-map", "0:v:0",
+                        "-map", needSilentAudio ? "1:a:0" : "0:a:0",
                         "-vf", "scale=" + width + ":" + height + ":force_original_aspect_ratio=decrease,pad=" + width + ":" + height + ":(ow-iw)/2:(oh-ih)/2,fps=24,format=yuv420p",
                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                         "-c:a", "aac", "-ar", "44100", "-ac", "2", "-shortest",
@@ -1199,6 +1290,7 @@ public class WorkspaceNodeService {
                 runFfmpeg(cmd);
                 if (Files.exists(normFile)) {
                     normalizedSegments.add(normFile);
+                    timelineCursor = Math.max(timelineCursor, startSec) + dur;
                 }
                 idx++;
             }
@@ -1215,93 +1307,146 @@ public class WorkspaceNodeService {
             Files.writeString(listFile, listContent.toString(), StandardCharsets.UTF_8);
 
             Path mergedVideo = tempDir.resolve("merged.mp4");
-            runFfmpeg(List.of(ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", listFile.toString(), "-c", "copy", mergedVideo.toString()));
+            runFfmpeg(List.of(ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", listFile.toString(), "-c", "copy", "-movflags", "+faststart", mergedVideo.toString()));
 
             Path finalOut = mergedVideo;
-            // 若存在激活音频轨且文件有效，叠加混音第一条主音频（如 BGM/配音）
-            List<Path> validAudios = new ArrayList<>();
+
+            // 多轨音频精确混音：保留原始扩展名，应用 startSec(adelay)、trimIn/durationSec(atrim) 与 volume
+            record ExportAudioClip(Path file, double startSec, double trimIn, double durSec, double volume) {}
+            List<ExportAudioClip> validAudios = new ArrayList<>();
             int aIdx = 0;
             for (Map<String, Object> ac : audioClips) {
                 String ref = ac.get("fileRef") != null ? String.valueOf(ac.get("fileRef")) : null;
-                if (ref != null && assetStorage.exists(ref)) {
-                    Path aFile = tempDir.resolve("audio_" + (aIdx++) + ".mp3");
-                    try (InputStream is = assetStorage.get(ref)) {
-                        Files.copy(is, aFile, StandardCopyOption.REPLACE_EXISTING);
-                    }
-                    validAudios.add(aFile);
+                if (ref == null || !assetStorage.exists(ref)) continue;
+                String aExt = ref.contains(".") ? ref.substring(ref.lastIndexOf('.')).toLowerCase(Locale.ROOT) : ".mp3";
+                Path aFile = tempDir.resolve("audio_" + (aIdx++) + aExt);
+                try (InputStream is = assetStorage.get(ref)) {
+                    Files.copy(is, aFile, StandardCopyOption.REPLACE_EXISTING);
                 }
+                validAudios.add(new ExportAudioClip(
+                        aFile,
+                        Math.max(0.0, toDouble(ac.get("startSec"), 0.0)),
+                        Math.max(0.0, toDouble(ac.get("trimIn"), 0.0)),
+                        Math.max(0.1, toDouble(ac.get("durationSec"), 5.0)),
+                        Math.max(0.0, Math.min(2.0, toDouble(ac.get("volume"), 1.0)))
+                ));
             }
             if (!validAudios.isEmpty()) {
                 Path mixedOut = tempDir.resolve("mixed.mp4");
-                runFfmpeg(List.of(
-                        ffmpeg, "-y", "-i", mergedVideo.toString(), "-i", validAudios.get(0).toString(),
-                        "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=first:dropout_transition=2[aout]",
-                        "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-shortest",
+                List<String> mixCmd = new ArrayList<>();
+                mixCmd.add(ffmpeg);
+                mixCmd.add("-y");
+                mixCmd.addAll(List.of("-i", mergedVideo.toString()));
+                StringBuilder fc = new StringBuilder();
+                StringBuilder amixInputs = new StringBuilder("[0:a]");
+                for (int i = 0; i < validAudios.size(); i++) {
+                    ExportAudioClip ea = validAudios.get(i);
+                    mixCmd.addAll(List.of("-i", ea.file().toString()));
+                    int inputIdx = i + 1;
+                    long delayMs = Math.round(ea.startSec() * 1000.0);
+                    fc.append(String.format(Locale.ROOT,
+                            "[%d:a]atrim=start=%.2f:duration=%.2f,asetpts=PTS-STARTPTS,volume=%.2f,adelay=%d|%d[a%d];",
+                            inputIdx, ea.trimIn(), ea.durSec(), ea.volume(), delayMs, delayMs, i));
+                    amixInputs.append("[a").append(i).append("]");
+                }
+                fc.append(amixInputs)
+                        .append("amix=inputs=").append(validAudios.size() + 1)
+                        .append(":duration=first:dropout_transition=2:normalize=0[aout]");
+                mixCmd.addAll(List.of(
+                        "-filter_complex", fc.toString(),
+                        "-map", "0:v:0", "-map", "[aout]",
+                        "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-ac", "2", "-movflags", "+faststart", "-shortest",
                         mixedOut.toString()
                 ));
+                runFfmpeg(mixCmd);
                 if (Files.exists(mixedOut)) {
                     finalOut = mixedOut;
                 }
             }
 
-            return Files.readAllBytes(finalOut);
+            // 若存在字幕轨，封装 mov_text 软字幕流（零字体缺失崩溃，主流播放器均可开关显示）
+            if (!subtitleClips.isEmpty()) {
+                subtitleClips.sort(Comparator.comparingDouble(c -> toDouble(c.get("startSec"), 0.0)));
+                StringBuilder srt = new StringBuilder();
+                int si = 1;
+                for (Map<String, Object> sc : subtitleClips) {
+                    String text = String.valueOf(sc.getOrDefault("text", sc.getOrDefault("title", ""))).trim();
+                    if (text.isEmpty()) continue;
+                    double st = Math.max(0.0, toDouble(sc.get("startSec"), 0.0));
+                    double du = Math.max(0.2, toDouble(sc.get("durationSec"), 3.0));
+                    srt.append(si++).append("\n")
+                            .append(formatSrtTime(st)).append(" --> ").append(formatSrtTime(st + du)).append("\n")
+                            .append(text).append("\n\n");
+                }
+                if (!srt.isEmpty()) {
+                    Path srtFile = tempDir.resolve("subs.srt");
+                    Files.writeString(srtFile, srt.toString(), StandardCharsets.UTF_8);
+                    Path subOut = tempDir.resolve("with_subs.mp4");
+                    runFfmpeg(List.of(
+                            ffmpeg, "-y",
+                            "-i", finalOut.toString(),
+                            "-i", srtFile.toString(),
+                            "-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text",
+                            "-metadata:s:s:0", "language=chi",
+                            "-movflags", "+faststart",
+                            subOut.toString()
+                    ));
+                    if (Files.exists(subOut)) {
+                        finalOut = subOut;
+                    }
+                }
+            }
+
+            return new TempExportFile(tempDir, finalOut);
         } catch (BusinessException be) {
+            deleteDirectoryQuietly(tempDir);
             throw be;
         } catch (Exception e) {
+            deleteDirectoryQuietly(tempDir);
             log.error("Export workspace edit video failed", e);
             throw new BusinessException("EXPORT_FAILED", "成片导出失败: " + e.getMessage());
-        } finally {
-            if (tempDir != null) {
-                try {
-                    Files.walk(tempDir).sorted(Comparator.reverseOrder()).forEach(p -> {
-                        try { Files.deleteIfExists(p); } catch (IOException ignored) {}
-                    });
-                } catch (IOException ignored) {}
-            }
         }
     }
 
     /**
-     * 打包导出整个项目文档与媒体文件 ZIP
+     * 准备流式打包导出整个项目文档与媒体文件 ZIP（边压缩边写出至 HTTP 输出流，零堆内存缓冲）
      */
-    public byte[] exportProjectFilesZip(Long projectId) {
+    public StreamingResponseBody prepareProjectFilesExport(Long projectId) {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new BusinessException("NOT_FOUND", "项目不存在"));
         List<WorkspaceNode> all = listOrBootstrap(projectId);
         Map<Long, WorkspaceNode> byId = all.stream().collect(Collectors.toMap(WorkspaceNode::getId, n -> n));
         String rootPrefix = sanitizeFileName(project.getName()) + "/";
 
-        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
-             ZipOutputStream zos = new ZipOutputStream(baos, StandardCharsets.UTF_8)) {
-            Set<String> usedEntries = new HashSet<>();
-            for (WorkspaceNode node : all) {
-                String pathPrefix = rootPrefix + buildFolderPath(node, byId);
-                if (node.getNodeType() == WorkspaceNode.NodeType.DOCUMENT) {
-                    Map<String, Object> c = parseMap(node.getContentJson());
-                    String md = String.valueOf(c.getOrDefault("markdown", node.getDescription() != null ? node.getDescription() : ""));
-                    String entry = uniqueEntry(usedEntries, pathPrefix + sanitizeFileName(node.getTitle()) + ".md");
-                    writeZipText(zos, entry, md);
-                } else if (node.getNodeType() == WorkspaceNode.NodeType.ASSET) {
-                    List<Map<String, Object>> takes = parseList(node.getTakesJson());
-                    int tIdx = 1;
-                    for (Map<String, Object> take : takes) {
-                        String ref = take.get("fileRef") != null ? String.valueOf(take.get("fileRef")) : null;
-                        if (ref == null || !assetStorage.exists(ref)) continue;
-                        String ext = ref.contains(".") ? ref.substring(ref.lastIndexOf('.')) : ".bin";
-                        String entry = uniqueEntry(usedEntries, pathPrefix + sanitizeFileName(node.getTitle()) + "_v" + (tIdx++) + ext);
-                        zos.putNextEntry(new ZipEntry(entry));
-                        try (InputStream is = assetStorage.get(ref)) {
-                            is.transferTo(zos);
+        return out -> {
+            try (ZipOutputStream zos = new ZipOutputStream(out, StandardCharsets.UTF_8)) {
+                Set<String> usedEntries = new HashSet<>();
+                for (WorkspaceNode node : all) {
+                    String pathPrefix = rootPrefix + buildFolderPath(node, byId);
+                    if (node.getNodeType() == WorkspaceNode.NodeType.DOCUMENT) {
+                        Map<String, Object> c = parseMap(node.getContentJson());
+                        String md = String.valueOf(c.getOrDefault("markdown", node.getDescription() != null ? node.getDescription() : ""));
+                        String entry = uniqueEntry(usedEntries, pathPrefix + sanitizeFileName(node.getTitle()) + ".md");
+                        writeZipText(zos, entry, md);
+                    } else if (node.getNodeType() == WorkspaceNode.NodeType.ASSET) {
+                        List<Map<String, Object>> takes = parseList(node.getTakesJson());
+                        int tIdx = 1;
+                        for (Map<String, Object> take : takes) {
+                            String ref = take.get("fileRef") != null ? String.valueOf(take.get("fileRef")) : null;
+                            if (ref == null || !assetStorage.exists(ref)) continue;
+                            String ext = ref.contains(".") ? ref.substring(ref.lastIndexOf('.')) : ".bin";
+                            String entry = uniqueEntry(usedEntries, pathPrefix + sanitizeFileName(node.getTitle()) + "_v" + (tIdx++) + ext);
+                            zos.putNextEntry(new ZipEntry(entry));
+                            try (InputStream is = assetStorage.get(ref)) {
+                                is.transferTo(zos);
+                            }
+                            zos.closeEntry();
                         }
-                        zos.closeEntry();
                     }
                 }
+                zos.finish();
             }
-            zos.finish();
-            return baos.toByteArray();
-        } catch (IOException e) {
-            throw new BusinessException("EXPORT_FAILED", "打包项目文件失败: " + e.getMessage());
-        }
+        };
     }
 
     // --- 内部工具 ---
@@ -1615,6 +1760,22 @@ public class WorkspaceNodeService {
                     return nodeRepository.save(node);
                 })
         );
+    }
+
+    private boolean hasAudioStream(String ffmpeg, Path mediaFile) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder(ffmpeg, "-hide_banner", "-i", mediaFile.toString());
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            String output;
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                output = br.lines().collect(Collectors.joining("\n"));
+            }
+            p.waitFor();
+            return output.contains("Audio:");
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void runFfmpeg(List<String> cmd) throws IOException, InterruptedException {

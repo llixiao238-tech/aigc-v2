@@ -11,13 +11,27 @@ import HomeComposer from './HomeComposer'
 import { HomeHeroRow, HomeWaterfallBlock } from './HomeFeedCards'
 import type { HomeMediaParams } from './HomeMediaControls'
 import {
-  AGENT_REF_MAP,
   HOME_FEED_BLOCKS,
   formatAgentRefSnippet,
+  type AgentRefPreset,
   type HomeComposerSeed,
   type HomeUserRef,
 } from './homeData'
 import './home.css'
+
+let cachedAgentRefMap: Map<string, AgentRefPreset> | null = null
+let agentRefMapPromise: Promise<Map<string, AgentRefPreset>> | null = null
+
+function loadAgentRefMap(): Promise<Map<string, AgentRefPreset>> {
+  if (cachedAgentRefMap) return Promise.resolve(cachedAgentRefMap)
+  if (!agentRefMapPromise) {
+    agentRefMapPromise = import('./agentRefData').then((mod) => {
+      cachedAgentRefMap = mod.AGENT_REF_MAP
+      return mod.AGENT_REF_MAP
+    })
+  }
+  return agentRefMapPromise
+}
 
 interface ToastNotice {
   id: number
@@ -72,6 +86,7 @@ export default function HomePage() {
   const toastTimerRef = useRef<number | null>(null)
   const pickTimerRef = useRef<number | null>(null)
   const localObjectUrlsRef = useRef<string[]>([])
+  const pickReqSeqRef = useRef(0)
 
   // 默认态：单行呼吸长条（提示词输入或点击作品卡片后平滑展开为修长横条工作态）
   const [composerExpanded, setComposerExpanded] = useState(false)
@@ -84,6 +99,10 @@ export default function HomePage() {
   const [agentRefIds, setAgentRefIds] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [toast, setToast] = useState<ToastNotice | null>(null)
+
+  // 持有最新 agentRefIds 引用，避免动态 import('./agentRefData') 异步回调捕获陈旧闭包
+  const agentRefIdsRef = useRef<string[]>(agentRefIds)
+  agentRefIdsRef.current = agentRefIds
 
   const showToast = useCallback(
     (text: string, actionLabel?: string, actionPath?: string, durationMs = 3400) => {
@@ -105,9 +124,10 @@ export default function HomePage() {
     }
   }, [])
 
-  // （已移除首屏闲时预取 16 张后续封面的逻辑，避免与首屏及当前视口视频抢占 HTTP/1.1 连接）
-
-  // 上下滑动丝滑强呼吸感入场 / 退场动效（连续 rAF 丝绒阻尼 + 3D 景深仰俯 + 逐列波纹错峰）
+  // 上下滑动丝滑强呼吸感入场 / 退场动效：
+  // - 严格读写分离（所有 getBoundingClientRect 在 rAF 读阶段批处理，不在 scroll 事件里同步触发布局回流）
+  // - 仅对 IO 活跃视口窗口（~6–10 项）计算与写样式，静止/离屏项 0 样式写入
+  // - 去除 .fh-wordmark 每帧 filter: blur() 光栅化开销，保留纯 GPU opacity + translate3d + scale
   useEffect(() => {
     const scroller = scrollRef.current
     if (!scroller) return
@@ -124,63 +144,115 @@ export default function HomePage() {
       ty: number
       ts: number
       trx: number
+      lo: number
+      ly: number
+      ls: number
+      lrx: number
     }
 
-    const collectStates = (): BreathState[] =>
-      Array.from(scroller.querySelectorAll<HTMLElement>('[data-breath-item]')).map((el) => ({
-        el,
-        col: Number(el.dataset.breathCol || '0') || 0,
-        o: 1,
-        y: 0,
-        s: 1,
-        rx: 0,
-        to: 1,
-        ty: 0,
-        ts: 1,
-        trx: 0,
-      }))
-
-    let states: BreathState[] = collectStates()
-
-    const syncStates = () => {
-      const nodes = scroller.querySelectorAll<HTMLElement>('[data-breath-item]')
-      const stale = nodes.length !== states.length || states.some((st) => !st.el.isConnected)
-      if (stale) {
-        states = collectStates()
-      }
-    }
-
+    const stateByEl = new Map<HTMLElement, BreathState>()
+    const visibleStates = new Set<BreathState>()
+    let states: BreathState[] = []
     let rafId: number | null = null
+    let needsMeasure = true
     let wm = 0
     let wmTarget = 0
+    let lastWm = -1
 
     const applyWordmark = () => {
+      if (Math.abs(wm - lastWm) < 0.0005) return
+      lastWm = wm
       const el = wordmarkRef.current
       if (!el) return
       const eased = wm * wm * (3 - 2 * wm)
       el.style.opacity = Math.max(0, 1 - Math.pow(eased, 1.15)).toFixed(3)
       el.style.transform = `translate3d(0, ${(eased * 12).toFixed(1)}px, 0) scale(${(1 - eased * 0.08).toFixed(4)})`
-      el.style.filter = eased > 0.01 ? `blur(${(eased * 5.5).toFixed(2)}px)` : ''
     }
 
-    const applyVisual = (st: BreathState) => {
+    const applyVisual = (st: BreathState, force = false) => {
+      if (
+        !force &&
+        Math.abs(st.o - st.lo) < 0.0008 &&
+        Math.abs(st.y - st.ly) < 0.04 &&
+        Math.abs(st.s - st.ls) < 0.0002 &&
+        Math.abs(st.rx - st.lrx) < 0.01
+      ) {
+        return
+      }
+      st.lo = st.o
+      st.ly = st.y
+      st.ls = st.s
+      st.lrx = st.rx
       st.el.style.opacity = st.o.toFixed(3)
       st.el.style.transform = `perspective(1200px) translate3d(0, ${st.y.toFixed(1)}px, 0) scale(${st.s.toFixed(4)}) rotateX(${st.rx.toFixed(2)}deg)`
     }
 
-    const computeTargets = (snap: boolean) => {
-      wmTarget = Math.max(0, Math.min(1, scroller.scrollTop / 135))
-      if (snap) {
-        wm = wmTarget
-        applyWordmark()
-      }
+    const io = new IntersectionObserver(
+      (entries) => {
+        let changed = false
+        for (const entry of entries) {
+          const st = stateByEl.get(entry.target as HTMLElement)
+          if (!st) continue
+          if (entry.isIntersecting) {
+            visibleStates.add(st)
+            changed = true
+          } else {
+            visibleStates.delete(st)
+          }
+        }
+        if (changed) {
+          needsMeasure = true
+          if (rafId === null) {
+            rafId = window.requestAnimationFrame(tick)
+          }
+        }
+      },
+      { root: scroller, rootMargin: '240px 0px', threshold: 0 },
+    )
 
+    const collectStates = () => {
+      io.disconnect()
+      stateByEl.clear()
+      visibleStates.clear()
+      states = Array.from(scroller.querySelectorAll<HTMLElement>('[data-breath-item]')).map((el) => {
+        const st: BreathState = {
+          el,
+          col: Number(el.dataset.breathCol || '0') || 0,
+          o: 1,
+          y: 0,
+          s: 1,
+          rx: 0,
+          to: 1,
+          ty: 0,
+          ts: 1,
+          trx: 0,
+          lo: -1,
+          ly: 999,
+          ls: -1,
+          lrx: 999,
+        }
+        stateByEl.set(el, st)
+        io.observe(el)
+        return st
+      })
+    }
+
+    const syncStates = () => {
+      const nodes = scroller.querySelectorAll<HTMLElement>('[data-breath-item]')
+      const stale = nodes.length !== states.length || states.some((st) => !st.el.isConnected)
+      if (stale) {
+        collectStates()
+      }
+    }
+
+    const measureTargets = (snap: boolean, targets: Iterable<BreathState>) => {
+      wmTarget = Math.max(0, Math.min(1, scroller.scrollTop / 135))
       const sRect = scroller.getBoundingClientRect()
       const vh = Math.max(1, sRect.height)
       const enterBand = vh * 0.56
       const exitBand = vh * 0.44
 
-      for (const st of states) {
+      for (const st of targets) {
         const r = st.el.getBoundingClientRect()
         const relTop = r.top - sRect.top
         const relBot = r.bottom - sRect.top
@@ -211,12 +283,26 @@ export default function HomePage() {
           st.y = st.ty
           st.s = st.ts
           st.rx = st.trx
-          applyVisual(st)
+        }
+      }
+
+      if (snap) {
+        wm = wmTarget
+        applyWordmark()
+        for (const st of targets) {
+          applyVisual(st, true)
         }
       }
     }
 
-    const tick = () => {
+    function tick() {
+      // Phase 1: 批量 DOM 读取
+      if (needsMeasure) {
+        needsMeasure = false
+        measureTargets(false, visibleStates)
+      }
+
+      // Phase 2: 批量 DOM 写入（仅变更项）
       let moving = false
       const damp = 0.125
       const dwm = wmTarget - wm
@@ -227,7 +313,8 @@ export default function HomePage() {
         wm = wmTarget
       }
       applyWordmark()
-      for (const st of states) {
+
+      for (const st of visibleStates) {
         const doVal = st.to - st.o
         const dyVal = st.ty - st.y
         const dsVal = st.ts - st.s
@@ -243,15 +330,22 @@ export default function HomePage() {
           st.s += dsVal * damp
           st.rx += drxVal * damp
           moving = true
-        } else {
+          applyVisual(st)
+        } else if (
+          st.o !== st.to ||
+          st.y !== st.ty ||
+          st.s !== st.ts ||
+          st.rx !== st.trx
+        ) {
           st.o = st.to
           st.y = st.ty
           st.s = st.ts
           st.rx = st.trx
+          applyVisual(st)
         }
-        applyVisual(st)
       }
-      if (moving) {
+
+      if (moving || needsMeasure) {
         rafId = window.requestAnimationFrame(tick)
       } else {
         rafId = null
@@ -259,7 +353,7 @@ export default function HomePage() {
     }
 
     const schedule = () => {
-      computeTargets(false)
+      needsMeasure = true
       if (rafId === null) {
         rafId = window.requestAnimationFrame(tick)
       }
@@ -270,10 +364,12 @@ export default function HomePage() {
       schedule()
     }
 
-    computeTargets(true)
+    collectStates()
+    measureTargets(true, states)
     scroller.addEventListener('scroll', schedule, { passive: true })
     window.addEventListener('resize', handleResize)
     return () => {
+      io.disconnect()
       scroller.removeEventListener('scroll', schedule)
       window.removeEventListener('resize', handleResize)
       if (rafId !== null) window.cancelAnimationFrame(rafId)
@@ -285,30 +381,15 @@ export default function HomePage() {
       if (wmEl) {
         wmEl.style.opacity = ''
         wmEl.style.transform = ''
-        wmEl.style.filter = ''
       }
     }
   }, [])
 
   // 点击任意 Hero 或瀑布流卡片：直接将提示词（含分行术语描述）、参考图、Agent 参考与模型规格载入底部输入框
   const handlePickCard = useCallback((seed: HomeComposerSeed, cardId: string) => {
-    const seenGroups = new Set<string>()
-    const dedupedIds: string[] = []
-    for (const id of seed.agentRefIds) {
-      const preset = AGENT_REF_MAP.get(id)
-      if (!preset || seenGroups.has(preset.group)) continue
-      seenGroups.add(preset.group)
-      dedupedIds.push(id)
-      if (dedupedIds.length >= 6) break
-    }
-    let compiledPrompt = seed.prompt.trim()
-    for (const id of dedupedIds) {
-      const preset = AGENT_REF_MAP.get(id)
-      if (preset) {
-        compiledPrompt = appendPromptSnippet(compiledPrompt, formatAgentRefSnippet(preset))
-      }
-    }
-    setPrompt(compiledPrompt)
+    const reqSeq = ++pickReqSeqRef.current
+    const basePrompt = seed.prompt.trim()
+
     setMediaParams((prev) => {
       const aligned = alignMediaParamsForModel(seed.modelId, {
         ratio: seed.ratio,
@@ -328,7 +409,6 @@ export default function HomePage() {
       const uploaded = prev.filter((item) => item.isLocalObjectUrl)
       return [...seed.userRefs, ...uploaded].slice(0, 6)
     })
-    setAgentRefIds(dedupedIds)
     setComposerExpanded(true)
     setPulseSeq((n) => n + 1)
     setPickedCardId(cardId)
@@ -338,6 +418,53 @@ export default function HomePage() {
       pickTimerRef.current = null
     }, 820)
     window.setTimeout(() => textareaRef.current?.focus(), 60)
+
+    const applyRefMap = (map: Map<string, AgentRefPreset>, isAsync: boolean) => {
+      if (pickReqSeqRef.current !== reqSeq) return
+      const seenGroups = new Set<string>()
+      const dedupedIds: string[] = []
+      for (const id of seed.agentRefIds) {
+        const preset = map.get(id)
+        if (!preset || seenGroups.has(preset.group)) continue
+        seenGroups.add(preset.group)
+        dedupedIds.push(id)
+        if (dedupedIds.length >= 6) break
+      }
+      agentRefIdsRef.current = dedupedIds
+      setAgentRefIds(dedupedIds)
+      if (!isAsync) {
+        let compiledPrompt = basePrompt
+        for (const id of dedupedIds) {
+          const preset = map.get(id)
+          if (preset) {
+            compiledPrompt = appendPromptSnippet(compiledPrompt, formatAgentRefSnippet(preset))
+          }
+        }
+        setPrompt(compiledPrompt)
+      } else {
+        setPrompt((cur) => {
+          let next = cur
+          for (const id of dedupedIds) {
+            const preset = map.get(id)
+            if (preset) {
+              next = appendPromptSnippet(next, formatAgentRefSnippet(preset))
+            }
+          }
+          return next
+        })
+      }
+    }
+
+    if (cachedAgentRefMap) {
+      applyRefMap(cachedAgentRefMap, false)
+    } else {
+      agentRefIdsRef.current = []
+      setAgentRefIds([])
+      setPrompt(basePrompt)
+      if (seed.agentRefIds.length > 0) {
+        void loadAgentRefMap().then((map) => applyRefMap(map, true))
+      }
+    }
   }, [])
 
   const handleSelectModel = useCallback((model: ModelCatalogItem) => {
@@ -395,25 +522,30 @@ export default function HomePage() {
     })
   }, [])
 
-  const handleToggleAgentRef = useCallback(
-    (id: string) => {
-      const preset = AGENT_REF_MAP.get(id)
+  const handleToggleAgentRef = useCallback((id: string) => {
+    const applyToggle = (map: Map<string, AgentRefPreset>) => {
+      const preset = map.get(id)
       if (!preset) return
       const nextSnippet = formatAgentRefSnippet(preset)
-      const exists = agentRefIds.includes(id)
+      const currentIds = agentRefIdsRef.current
+      const exists = currentIds.includes(id)
       if (exists) {
-        setAgentRefIds((prev) => prev.filter((item) => item !== id))
+        const nextIds = currentIds.filter((item) => item !== id)
+        agentRefIdsRef.current = nextIds
+        setAgentRefIds(nextIds)
         setPrompt((p) => removePromptSnippet(removePromptSnippet(p, nextSnippet), preset.promptText))
         return
       }
       // 每个类型仅单选一张卡片：若当前类型已有选中项，自动替换其 ID 与带前缀的提示词片段
-      const replaced = agentRefIds
-        .map((itemId) => AGENT_REF_MAP.get(itemId))
+      const replaced = currentIds
+        .map((itemId) => map.get(itemId))
         .filter((item): item is NonNullable<typeof item> => Boolean(item && item.group === preset.group))
-      setAgentRefIds((prev) => [
-        ...prev.filter((itemId) => AGENT_REF_MAP.get(itemId)?.group !== preset.group),
+      const nextIds = [
+        ...currentIds.filter((itemId) => map.get(itemId)?.group !== preset.group),
         id,
-      ])
+      ]
+      agentRefIdsRef.current = nextIds
+      setAgentRefIds(nextIds)
       setPrompt((p) => {
         let next = p
         for (const old of replaced) {
@@ -421,17 +553,33 @@ export default function HomePage() {
         }
         return appendPromptSnippet(next, nextSnippet)
       })
-    },
-    [agentRefIds],
-  )
+    }
+
+    if (cachedAgentRefMap) {
+      applyToggle(cachedAgentRefMap)
+    } else {
+      void loadAgentRefMap().then(applyToggle)
+    }
+  }, [])
 
   const handleRemoveAgentRef = useCallback((id: string) => {
-    const preset = AGENT_REF_MAP.get(id)
-    setAgentRefIds((prev) => prev.filter((item) => item !== id))
-    if (preset) {
-      setPrompt((p) =>
-        removePromptSnippet(removePromptSnippet(p, formatAgentRefSnippet(preset)), preset.promptText),
-      )
+    const nextIds = agentRefIdsRef.current.filter((item) => item !== id)
+    agentRefIdsRef.current = nextIds
+    setAgentRefIds(nextIds)
+
+    const applyRemove = (map: Map<string, AgentRefPreset>) => {
+      const preset = map.get(id)
+      if (preset) {
+        setPrompt((p) =>
+          removePromptSnippet(removePromptSnippet(p, formatAgentRefSnippet(preset)), preset.promptText),
+        )
+      }
+    }
+
+    if (cachedAgentRefMap) {
+      applyRemove(cachedAgentRefMap)
+    } else {
+      void loadAgentRefMap().then(applyRemove)
     }
   }, [])
 
@@ -456,6 +604,7 @@ export default function HomePage() {
   )
 
   const handleClearAll = useCallback(() => {
+    pickReqSeqRef.current += 1
     setPrompt('')
     setUserRefs((prev) => {
       prev.forEach((item) => {
@@ -466,13 +615,15 @@ export default function HomePage() {
       })
       return []
     })
+    agentRefIdsRef.current = []
     setAgentRefIds([])
     setComposerExpanded(false)
   }, [])
 
   const handleGenerate = useCallback(async () => {
     const trimmed = prompt.trim()
-    if (!trimmed && userRefs.length === 0 && agentRefIds.length === 0) {
+    const currentAgentRefIds = agentRefIdsRef.current
+    if (!trimmed && userRefs.length === 0 && currentAgentRefIds.length === 0) {
       setComposerExpanded(true)
       textareaRef.current?.focus()
       return
@@ -480,16 +631,22 @@ export default function HomePage() {
 
     const activeModel = findModelCatalogItem(mediaParams.model)
     const isVideo = activeModel?.outputKind === 'VIDEO'
-    const agentLabels = agentRefIds
-      .map((id) => AGENT_REF_MAP.get(id)?.label)
-      .filter((v): v is string => Boolean(v))
+    const refMap = currentAgentRefIds.length > 0 ? await loadAgentRefMap() : null
 
-    const missingLabels = agentRefIds
-      .map((id) => AGENT_REF_MAP.get(id))
-      .filter((preset): preset is NonNullable<typeof preset> =>
-        Boolean(preset && !trimmed.includes(preset.promptText)),
-      )
-      .map((preset) => preset.label)
+    const agentLabels = refMap
+      ? currentAgentRefIds
+          .map((id) => refMap.get(id)?.label)
+          .filter((v): v is string => Boolean(v))
+      : []
+
+    const missingLabels = refMap
+      ? currentAgentRefIds
+          .map((id) => refMap.get(id))
+          .filter((preset): preset is NonNullable<typeof preset> =>
+            Boolean(preset && !trimmed.includes(preset.promptText)),
+          )
+          .map((preset) => preset.label)
+      : []
 
     const compiledStory = [trimmed, missingLabels.length ? `【参考设定】${missingLabels.join(' · ')}` : '']
       .filter(Boolean)
@@ -577,7 +734,7 @@ export default function HomePage() {
     } finally {
       setSubmitting(false)
     }
-  }, [agentRefIds, isAuthed, logout, mediaParams, navigate, prompt, showToast, token, userRefs])
+  }, [isAuthed, logout, mediaParams, navigate, prompt, showToast, token, userRefs])
 
   return (
     <div className="fh-root">

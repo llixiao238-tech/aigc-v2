@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Loader2 } from 'lucide-react'
-import { api } from '../../../api/client'
+import {
+  getLibraryAssetUrl,
+  isAudioAsset,
+  isVideoAsset,
+  normalizeIpKind,
+  parseAssetTags,
+  quickSearchSkills,
+  type AssetIpKind,
+  type LibraryAssetDto,
+  type QuickSkillDto,
+} from '../../../api/personalization'
 import { resolveMediaUrl } from '../../../lib/mediaUrl'
-import type { QuickSkillItem } from '../../workspace/agentTypes'
+import { usePersonalizationStore } from '../../../stores/personalizationStore'
 import { MODALITY_LABEL, type ModalityKind } from '../../workspace/atomicTools'
 import { materialMatchesModalities } from '../../workspace/toolInputs'
 import {
@@ -37,9 +47,24 @@ export interface FlowRefPickItem {
   title: string
   kind: ModalityKind
   thumbUrl?: string
-  source: 'canvas' | 'vault'
+  source: 'canvas' | 'vault' | 'library'
   canvasNode?: FlowCanvasNode
   vaultMat?: WorkspaceNode
+  libraryAsset?: LibraryAssetDto
+}
+
+const IP_KIND_LABEL: Record<AssetIpKind, string> = {
+  CHARACTER: '角色',
+  STYLE: '风格',
+  SCENE: '场景',
+  PROP: '道具',
+  VOICE: '声音',
+}
+
+function libraryAssetModality(asset: LibraryAssetDto): ModalityKind {
+  if (isAudioAsset(asset)) return 'AUDIO'
+  if (isVideoAsset(asset)) return 'VIDEO'
+  return 'IMAGE'
 }
 
 interface Props {
@@ -54,6 +79,8 @@ interface Props {
   upstreams: FlowCanvasNode[]
   /** 当前节点允许 @ 引用的素材模态（缺省时不限制） */
   allowedModalities?: ModalityKind[]
+  /** 是否禁用 / 技能挂载（如 audio.tts 节点不消费提示词技能） */
+  disableSkills?: boolean
   onChange: (next: string) => void
   onSkillsChange: (next: Array<{ id: string; name: string }>) => void
   /** @ 选中素材（画布节点或素材库正式素材）：返回绑定后的引用条目 */
@@ -66,6 +93,8 @@ interface Props {
   onSubmitRun?: () => void
   /** 右上角是否留出光圈按钮安全空间 */
   hasCornerButton?: boolean
+  /** 外部触发插入某画布节点引用芯片（供上方统一素材条单击插入） */
+  insertRefTrigger?: { seq: number; nodeId: string } | null
 }
 
 interface ChipThumb {
@@ -319,6 +348,7 @@ export default function FlowToolComposer({
   skills,
   upstreams,
   allowedModalities,
+  disableSkills = false,
   onChange,
   onSkillsChange,
   onPickRefItem,
@@ -326,23 +356,31 @@ export default function FlowToolComposer({
   onHoverAnnotation,
   onSubmitRun,
   hasCornerButton = false,
+  insertRefTrigger = null,
 }: Props) {
-  const projectId = useCanvasGraphStore((s) => s.projectId)
   const canvasNodes = useCanvasGraphStore((s) => s.nodes)
   const materials = useCanvasVaultStore((s) => s.materials)
+  const personalAssets = usePersonalizationStore((s) => s.personalAssets)
+  const ensurePersonalizationLoaded = usePersonalizationStore((s) => s.ensureLoaded)
 
   const editorRef = useRef<HTMLDivElement>(null)
   const composingRef = useRef(false)
   const lastValueRef = useRef<string>(value)
+  const lastInsertSeqRef = useRef<number>(0)
   const [hasContent, setHasContent] = useState(Boolean(value))
+  const [isDragOver, setIsDragOver] = useState(false)
   const [trigger, setTrigger] = useState<TriggerState | null>(null)
   const [swallowClicks, setSwallowClicks] = useState(false)
   const [popActiveIdx, setPopActiveIdx] = useState(0)
-  const [skillItems, setSkillItems] = useState<QuickSkillItem[]>([])
+  const [skillItems, setSkillItems] = useState<QuickSkillDto[]>([])
   const [skillLoading, setSkillLoading] = useState(false)
   const [anchorRect, setAnchorRect] = useState<{ left: number; top: number; bottom: number; width: number } | null>(
     null,
   )
+
+  useEffect(() => {
+    void ensurePersonalizationLoaded()
+  }, [ensurePersonalizationLoaded])
 
   const triggerRef = useRef<TriggerState | null>(null)
   triggerRef.current = trigger
@@ -473,7 +511,10 @@ export default function FlowToolComposer({
     const el = editorRef.current
     if (!el) return
     syncSkillChips(el, skills)
-  }, [skills, syncSkillChips])
+    clearIfBlank(el)
+    const text = serializeEditor(el)
+    setHasContent(text.trim().length > 0 || skills.length > 0)
+  }, [skills, syncSkillChips, clearIfBlank])
 
   useLayoutEffect(() => {
     const el = editorRef.current
@@ -510,20 +551,26 @@ export default function FlowToolComposer({
         (mark === '/' || mark === '／') && (prevChar === ':' || prevChar === '/' || /[a-zA-Z0-9.]/.test(prevChar))
       const isEmailAt = mark === '@' && /[a-zA-Z0-9._-]/.test(prevChar)
       if (!isUrlSlash && !isEmailAt) {
+        if (mark !== '@' && disableSkills) {
+          setTrigger(null)
+          return
+        }
         setTrigger({ kind: mark === '@' ? 'ref' : 'skill', query, node: textNode, startOffset, endOffset: caret })
         setPopActiveIdx(0)
         return
       }
     }
     setTrigger(null)
-  }, [])
+  }, [disableSkills])
 
   const refCandidates = useMemo<FlowRefPickItem[]>(() => {
     if (trigger?.kind !== 'ref') return []
     const kw = trigger.query.trim().toLowerCase()
-    const out: FlowRefPickItem[] = []
+    const localOut: FlowRefPickItem[] = []
+    const libraryOut: FlowRefPickItem[] = []
     const usedCanvasIds = new Set<string>([nodeId])
     const usedVaultIds = new Set<number>()
+    const usedLibraryIds = new Set<number>()
     const allowKind = (k: ModalityKind) => {
       if (!allowedModalities?.length) return true
       if (allowedModalities.includes(k)) return true
@@ -543,7 +590,8 @@ export default function FlowToolComposer({
       usedCanvasIds.add(n.id)
       const vid = getVaultPointerId(n)
       if (vid != null) usedVaultIds.add(vid)
-      out.push({
+      if (n.libraryAssetId != null) usedLibraryIds.add(n.libraryAssetId)
+      localOut.push({
         key: `cn_${n.id}`,
         title: n.title,
         kind: n.kind,
@@ -561,7 +609,7 @@ export default function FlowToolComposer({
       const k = getNodeModality(mat)
       const take = getPrimaryTake(mat)
       if (k !== 'DOCUMENT' && !take?.url) continue
-      out.push({
+      localOut.push({
         key: `vm_${mat.id}`,
         title: mat.title,
         kind: k,
@@ -570,8 +618,30 @@ export default function FlowToolComposer({
         vaultMat: mat,
       })
     }
-    return out.slice(0, 12)
-  }, [trigger, nodeId, upstreams, canvasNodes, materials, allowedModalities])
+
+    // 3. 跨项目个人常驻资产（纯 fileRef 指针复用，不复制到项目 Vault）
+    for (const asset of personalAssets) {
+      if (usedLibraryIds.has(asset.id)) continue
+      if (!asset.fileRef || !asset.fileRef.trim()) continue
+      const k = libraryAssetModality(asset)
+      if (!allowKind(k)) continue
+      const roleLabel = IP_KIND_LABEL[normalizeIpKind(asset)]
+      const tags = parseAssetTags(asset.tags)
+      const haystack = `${asset.name || ''} ${asset.description || ''} ${roleLabel} ${tags.join(' ')}`.toLowerCase()
+      if (kw && !haystack.includes(kw)) continue
+      const thumb = k === 'AUDIO' ? undefined : getLibraryAssetUrl(asset) || undefined
+      libraryOut.push({
+        key: `lib_${asset.id}`,
+        title: (asset.name || '').trim() || '常驻资产',
+        kind: k,
+        thumbUrl: thumb,
+        source: 'library',
+        libraryAsset: asset,
+      })
+    }
+
+    return [...localOut.slice(0, 10), ...libraryOut.slice(0, 8)]
+  }, [trigger, nodeId, upstreams, canvasNodes, materials, personalAssets, allowedModalities])
 
   const allowedModalityLabel = useMemo(() => {
     if (!allowedModalities?.length) return ''
@@ -579,18 +649,16 @@ export default function FlowToolComposer({
   }, [allowedModalities])
 
   useEffect(() => {
-    if (trigger?.kind !== 'skill' || !projectId) return
+    if (trigger?.kind !== 'skill' || disableSkills) return
     let cancelled = false
     setSkillLoading(true)
     const q = trigger.query.trim()
     const timer = window.setTimeout(async () => {
       try {
-        const qs = new URLSearchParams({ q, page: '0', size: '12' })
-        const res = await api<QuickSkillItem[] | { items: QuickSkillItem[] }>(
-          `/api/workshop/projects/${projectId}/agent/skills/quick-search?${qs.toString()}`,
-        )
+        const res = await quickSearchSkills({ q, size: 16 })
         if (cancelled) return
-        setSkillItems(Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [])
+        const rawList = Array.isArray(res) ? res : Array.isArray((res as { items?: QuickSkillDto[] })?.items) ? (res as { items: QuickSkillDto[] }).items : []
+        setSkillItems(rawList)
       } catch {
         if (!cancelled) setSkillItems([])
       } finally {
@@ -601,7 +669,7 @@ export default function FlowToolComposer({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [trigger?.kind, trigger?.query, projectId])
+  }, [trigger?.kind, trigger?.query, disableSkills])
 
   const activeList = trigger?.kind === 'ref' ? refCandidates : skillItems
   const activeListLen = activeList.length
@@ -695,6 +763,72 @@ export default function FlowToolComposer({
     window.setTimeout(() => setSwallowClicks(false), 240)
   }, [])
 
+  const insertRefByNodeId = useCallback(
+    (srcNodeId: string, dropPoint?: { clientX: number; clientY: number }) => {
+      const el = editorRef.current
+      if (!el || !srcNodeId) return
+      const srcNode =
+        upstreams.find((u) => u.id === srcNodeId) ||
+        canvasNodes.find((n) => n.id === srcNodeId)
+      if (!srcNode) return
+      const item: FlowRefPickItem = {
+        key: `canvas:${srcNode.id}`,
+        title: srcNode.title,
+        kind: srcNode.kind === 'VIDEO' ? 'VIDEO' : srcNode.kind === 'AUDIO' ? 'AUDIO' : 'IMAGE',
+        thumbUrl: srcNode.outputUrl || undefined,
+        source: 'canvas',
+        canvasNode: srcNode,
+      }
+      const picked = onPickRefItem(item)
+      if (!picked) return
+      const alreadyExists = Array.from(el.querySelectorAll<HTMLElement>('.fc-tok[data-token-type="ref"]')).some(
+        (tok) => tok.dataset.tokenKey === picked.wfNodeId,
+      )
+      if (alreadyExists) {
+        el.focus()
+        return
+      }
+      const chip = buildChip(picked.wfNodeId, (picked.title || item.title || '素材').trim(), itemToThumb(item))
+      const trailing = document.createTextNode(' ')
+
+      if (dropPoint) {
+        let range: Range | null = null
+        const doc = document as Document & {
+          caretRangeFromPoint?: (x: number, y: number) => Range | null
+          caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+        }
+        if (doc.caretRangeFromPoint) {
+          range = doc.caretRangeFromPoint(dropPoint.clientX, dropPoint.clientY)
+        } else if (doc.caretPositionFromPoint) {
+          const pos = doc.caretPositionFromPoint(dropPoint.clientX, dropPoint.clientY)
+          if (pos) {
+            range = document.createRange()
+            range.setStart(pos.offsetNode, pos.offset)
+            range.collapse(true)
+          }
+        }
+        if (range && el.contains(range.startContainer)) {
+          range.insertNode(trailing)
+          range.insertNode(chip)
+          el.focus()
+          placeCaretAfter(trailing)
+          commit()
+          return
+        }
+      }
+      el.focus()
+      insertAtCaret(chip, trailing)
+      commit()
+    },
+    [canvasNodes, commit, insertAtCaret, onPickRefItem, placeCaretAfter, upstreams],
+  )
+
+  useEffect(() => {
+    if (!insertRefTrigger || insertRefTrigger.seq === lastInsertSeqRef.current) return
+    lastInsertSeqRef.current = insertRefTrigger.seq
+    insertRefByNodeId(insertRefTrigger.nodeId)
+  }, [insertRefTrigger, insertRefByNodeId])
+
   const handlePickRef = useCallback(
     (item: FlowRefPickItem) => {
       const el = editorRef.current
@@ -718,7 +852,7 @@ export default function FlowToolComposer({
   )
 
   const handlePickSkill = useCallback(
-    (sk: QuickSkillItem) => {
+    (sk: QuickSkillDto) => {
       closePop()
       const next = skillsRef.current.some((x) => x.id === sk.externalId)
         ? skillsRef.current
@@ -876,13 +1010,34 @@ export default function FlowToolComposer({
     <div className="fc-composer">
       <div
         ref={editorRef}
-        className={`fc-composer-editor${hasContent ? '' : ' is-empty'}${hasCornerButton ? ' has-corner-btn' : ''}`}
+        className={`fc-composer-editor${hasContent ? '' : ' is-empty'}${hasCornerButton ? ' has-corner-btn' : ''}${
+          isDragOver ? ' is-drop-ready' : ''
+        }`}
         contentEditable
         suppressContentEditableWarning
         role="textbox"
         aria-multiline="true"
         aria-label="提示词输入框"
         data-placeholder={placeholder}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('application/x-flow-ref-node')) {
+            e.preventDefault()
+            e.stopPropagation()
+            e.dataTransfer.dropEffect = 'copy'
+            if (!isDragOver) setIsDragOver(true)
+          }
+        }}
+        onDragLeave={() => {
+          if (isDragOver) setIsDragOver(false)
+        }}
+        onDrop={(e) => {
+          const srcNodeId = e.dataTransfer.getData('application/x-flow-ref-node')
+          setIsDragOver(false)
+          if (!srcNodeId) return
+          e.preventDefault()
+          e.stopPropagation()
+          insertRefByNodeId(srcNodeId, { clientX: e.clientX, clientY: e.clientY })
+        }}
         onCompositionStart={() => {
           composingRef.current = true
         }}
@@ -919,7 +1074,7 @@ export default function FlowToolComposer({
         createPortal(
           <div
             className="fc-portal-root"
-            style={{ position: 'fixed', inset: 0, zIndex: 325 }}
+            style={{ position: 'fixed', inset: 0, zIndex: 325, pointerEvents: 'auto' }}
             onMouseDown={(e) => {
               e.stopPropagation()
               if (trigger && !(e.target as HTMLElement).closest('.fc-tn-pop')) setTrigger(null)
@@ -940,36 +1095,65 @@ export default function FlowToolComposer({
 
                 {trigger.kind === 'ref' ? (
                   refCandidates.length > 0 ? (
-                    refCandidates.map((item, idx) => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        className={`fc-cpop-row ${idx === popActiveIdx ? 'is-active' : ''}`}
-                        onMouseDown={(e) => {
-                          e.preventDefault()
-                          e.stopPropagation()
-                          handlePickRef(item)
-                        }}
-                        onMouseEnter={() => setPopActiveIdx(idx)}
-                      >
-                        <span className="fc-cpop-thumb">
-                          {item.kind === 'IMAGE' && item.thumbUrl ? (
-                            <img src={resolveMediaUrl(item.thumbUrl)} alt="" loading="lazy" />
-                          ) : item.kind === 'VIDEO' && item.thumbUrl ? (
-                            <video src={resolveMediaUrl(item.thumbUrl)} muted preload="metadata" playsInline />
-                          ) : (
-                            renderModIcon(item.kind)
+                    refCandidates.map((item, idx) => {
+                      const showLibraryHeader =
+                        item.source === 'library' &&
+                        (idx === 0 || refCandidates[idx - 1]?.source !== 'library')
+                      const roleLabel =
+                        item.source === 'library' && item.libraryAsset
+                          ? IP_KIND_LABEL[normalizeIpKind(item.libraryAsset)]
+                          : MODALITY_LABEL[item.kind]
+                      return (
+                        <div key={item.key}>
+                          {showLibraryHeader && (
+                            <div
+                              style={{
+                                padding: '6px 8px 4px',
+                                marginTop: idx > 0 ? 4 : 0,
+                                borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : undefined,
+                                fontSize: 10,
+                                fontWeight: 600,
+                                letterSpacing: '0.04em',
+                                color: 'rgba(255, 255, 255, 0.42)',
+                              }}
+                            >
+                              常驻资产
+                            </div>
                           )}
-                        </span>
-                        <span className="fc-cpop-body">
-                          <span className="fc-cpop-name">{item.title}</span>
-                          <span className="fc-cpop-sub">
-                            {MODALITY_LABEL[item.kind]}
-                            {item.source === 'canvas' ? ' · 画布' : ' · 素材库'}
-                          </span>
-                        </span>
-                      </button>
-                    ))
+                          <button
+                            type="button"
+                            className={`fc-cpop-row ${idx === popActiveIdx ? 'is-active' : ''}`}
+                            onMouseDown={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              handlePickRef(item)
+                            }}
+                            onMouseEnter={() => setPopActiveIdx(idx)}
+                          >
+                            <span className="fc-cpop-thumb">
+                              {item.kind === 'IMAGE' && item.thumbUrl ? (
+                                <img src={resolveMediaUrl(item.thumbUrl)} alt="" loading="lazy" />
+                              ) : item.kind === 'VIDEO' && item.thumbUrl ? (
+                                <video src={resolveMediaUrl(item.thumbUrl)} muted preload="metadata" playsInline />
+                              ) : (
+                                renderModIcon(item.kind)
+                              )}
+                            </span>
+                            <span className="fc-cpop-body">
+                              <span className="fc-cpop-name">{item.title}</span>
+                              <span className="fc-cpop-sub">
+                                {roleLabel}
+                                {item.source === 'canvas'
+                                  ? ' · 画布'
+                                  : item.source === 'vault'
+                                    ? ' · 素材库'
+                                    : ' · 常驻资产'}
+                              </span>
+                            </span>
+                          </button>
+                        </div>
+                      )
+                    })
                   ) : (
                     <div className="fc-cpop-empty">
                       {trigger.query
@@ -999,8 +1183,41 @@ export default function FlowToolComposer({
                         <span>/</span>
                       </span>
                       <span className="fc-cpop-body">
-                        <span className="fc-cpop-name">{sk.name}</span>
-                        <span className="fc-cpop-sub">{sk.description || sk.categoryName || '创作技能'}</span>
+                        <span
+                          className="fc-cpop-name"
+                          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                        >
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{sk.name}</span>
+                          {sk.isDefaultActive && (
+                            <span
+                              title="默认生效"
+                              aria-label="默认生效"
+                              style={{
+                                width: 5,
+                                height: 5,
+                                borderRadius: '50%',
+                                background: '#ffffff',
+                                flexShrink: 0,
+                              }}
+                            />
+                          )}
+                          {sk.isOwned && (
+                            <span
+                              style={{
+                                marginLeft: 'auto',
+                                fontSize: 10,
+                                fontWeight: 500,
+                                color: 'rgba(255, 255, 255, 0.44)',
+                                flexShrink: 0,
+                              }}
+                            >
+                              我的
+                            </span>
+                          )}
+                        </span>
+                        <span className="fc-cpop-sub">
+                          {sk.description || (sk.skillType === 'STYLE' ? '风格配方' : sk.categoryName || '创作技能')}
+                        </span>
                       </span>
                     </button>
                   ))

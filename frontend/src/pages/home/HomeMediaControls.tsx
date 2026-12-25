@@ -11,6 +11,7 @@ import {
 } from '../workspace/modelCatalog'
 import { MEDIA_RATIOS, mediaSettingsSummary } from '../workspace/mediaRatios'
 import { getBodyZoom, getFixedViewport } from '../workspace/menuPosition'
+import { resolveMediaUrl } from '../../lib/mediaUrl'
 
 /* ============================================================================
    首页底部参数控件（严格复用画布卡片的前端逻辑与数据结构）
@@ -110,7 +111,7 @@ function HomeModelSpecCard({ model }: { model: ModelCatalogItem }) {
       <div className="fh-hspec-samples">
         {model.samples.map((src, idx) => (
           <div key={idx} className="fh-hspec-sample">
-            <img src={src} alt="" loading="lazy" draggable={false} />
+            <img src={resolveMediaUrl(src)} alt="" loading="lazy" decoding="async" draggable={false} />
           </div>
         ))}
       </div>

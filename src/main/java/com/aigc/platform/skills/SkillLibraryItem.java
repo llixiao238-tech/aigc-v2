@@ -15,7 +15,8 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "skill_library_item", indexes = {
         @Index(name = "idx_skill_library_external", columnList = "external_id", unique = true),
-        @Index(name = "idx_skill_library_category", columnList = "category_id")
+        @Index(name = "idx_skill_library_category", columnList = "category_id"),
+        @Index(name = "idx_skill_library_owner", columnList = "owner_id")
 })
 @Getter
 @Setter
@@ -88,6 +89,30 @@ public class SkillLibraryItem {
     @Column(name = "published_at")
     private Long publishedAt;
 
+    /** 归属用户 ID；null = 平台内置精选技能（只读，全员可见） */
+    @Column(name = "owner_id")
+    private Long ownerId;
+
+    /** 技能类型（VARCHAR，禁止 @Enumerated 避免 SQLite CHECK 锁死）：STYLE | WORKFLOW；null 视为 WORKFLOW */
+    @Column(name = "skill_type", length = 24)
+    private String skillType;
+
+    /** 精炼视觉/风格提示词片段（STYLE 类型直接用于生图/生视频与 Flow 引用） */
+    @Column(name = "prompt_fragment", columnDefinition = "TEXT")
+    private String promptFragment;
+
+    /** 绑定参考图 JSON 数组（最多 3 项：[{fileRef, label, libraryAssetId}]） */
+    @Column(name = "ref_assets_json", columnDefinition = "TEXT")
+    private String refAssetsJson;
+
+    /** 可选轻量默认规格 JSON（{aspectRatio, model, resolution, durationSec, appliesTo}） */
+    @Column(name = "default_params_json", columnDefinition = "TEXT")
+    private String defaultParamsJson;
+
+    /** 从平台内置或已有技能 fork 而来时的源技能 ID */
+    @Column(name = "forked_from_id")
+    private Long forkedFromId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     @Builder.Default
     private LocalDateTime createdAt = LocalDateTime.now();
@@ -95,4 +120,9 @@ public class SkillLibraryItem {
     @Column(name = "updated_at", nullable = false)
     @Builder.Default
     private LocalDateTime updatedAt = LocalDateTime.now();
+
+    /** 规范化技能类型（历史/缺省 null 一律回退为 WORKFLOW） */
+    public String effectiveSkillType() {
+        return "STYLE".equalsIgnoreCase(this.skillType) ? "STYLE" : "WORKFLOW";
+    }
 }

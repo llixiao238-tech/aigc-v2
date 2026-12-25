@@ -47,6 +47,11 @@ spring:
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
+  # 启用文本类响应 Gzip 压缩（刻意排除音视频/图片与 text/event-stream，避免 SSE 缓冲或媒体重复压缩）
+  compression:
+    enabled: true
+    min-response-size: 1024
+    mime-types: text/html,text/xml,text/plain,text/css,text/javascript,application/javascript,application/json,application/xml,image/svg+xml
   # 强制 HTTP 请求/响应使用 UTF-8 编码
   servlet:
     encoding:
@@ -89,7 +94,7 @@ app:
     dashscope-base-url: https://dashscope.aliyuncs.com/compatible-mode/v1
     dashscope-asr-ws-url: wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime
     default-fast-model: qwen4-35b-a3b
-    escalate-model: qwen3.8-flash
+    escalate-model: qwen4-max
   # 默认用户配置（原型阶段；内测期间默认关闭自助注册）
   account:
     default-username: admin

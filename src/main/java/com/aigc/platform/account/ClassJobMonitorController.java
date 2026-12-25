@@ -4,17 +4,12 @@ import com.aigc.platform.workshop.Output;
 import com.aigc.platform.workshop.OutputService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
-import org.springframework.core.io.InputStreamResource;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.io.InputStream;
 
 /**
  * 班级作业看板接口（教师 / 管理员）
@@ -51,18 +46,12 @@ public class ClassJobMonitorController {
     }
 
     @GetMapping("/classes/{classId}/outputs/{outputId}/stream")
-    public ResponseEntity<InputStreamResource> streamOutput(@PathVariable Long classId,
-                                                            @PathVariable Long outputId,
-                                                            HttpServletRequest request) {
+    public ResponseEntity<?> streamOutput(@PathVariable Long classId,
+                                          @PathVariable Long outputId,
+                                          HttpServletRequest request) {
         UserAccount operator = roleGuard.requireStaff(request);
         Output output = monitorService.requireClassOutput(classId, outputId, operator);
-        InputStream stream = outputService.downloadOutput(output.getId());
-        String contentType = output.getType() == Output.Type.FRAME ? "image/png" : "video/mp4";
-        return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(contentType))
-                .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "inline; filename=\"class-" + classId + "-output-" + outputId + "\"")
-                .header(HttpHeaders.ACCEPT_RANGES, "none")
-                .body(new InputStreamResource(stream));
+        String disposition = "inline; filename=\"class-" + classId + "-output-" + outputId + "\"";
+        return outputService.serveOutput(output, request, disposition);
     }
 }

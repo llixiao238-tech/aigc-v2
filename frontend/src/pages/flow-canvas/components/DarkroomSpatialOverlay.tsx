@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   Check,
   Crop,
@@ -29,20 +30,47 @@ type SpatialTab = 'annotate' | 'crop' | 'color'
  * - 标注笔触采用柔亮半透明光笔 + 极简圆形数字标钉（导出至后端时自动叠清晰轮廓保证模型识别）。
  */
 export default function DarkroomSpatialOverlay() {
-  const { spatialEditorNodeId, openSpatialEditor, showToast } = useCanvasUiStore()
-  const { nodes, edges, updateNode, updateNodeParams, runNode } = useCanvasGraphStore()
-  const { uploadEphemeralBlob } = useCanvasVaultStore()
-
-  const node = spatialEditorNodeId ? nodes.find((n) => n.id === spatialEditorNodeId) : null
-  const sourceImageUrl = (() => {
-    if (!node) return ''
-    if (node.outputUrl && node.kind === 'IMAGE') return resolveMediaUrl(node.outputUrl)
-    const up = edges
-      .filter((e) => e.to === node.id)
-      .map((e) => nodes.find((n) => n.id === e.from))
-      .find((u) => u && u.kind === 'IMAGE' && u.outputUrl)
-    return up?.outputUrl ? resolveMediaUrl(up.outputUrl) : ''
-  })()
+  const { spatialEditorNodeId, openSpatialEditor, showToast } = useCanvasUiStore(
+    useShallow((s) => ({
+      spatialEditorNodeId: s.spatialEditorNodeId,
+      openSpatialEditor: s.openSpatialEditor,
+      showToast: s.showToast,
+    })),
+  )
+  const { node, sourceImageUrl, updateNode, updateNodeParams, runNode } = useCanvasGraphStore(
+    useShallow((s) => {
+      if (!spatialEditorNodeId) {
+        return {
+          node: null,
+          sourceImageUrl: '',
+          updateNode: s.updateNode,
+          updateNodeParams: s.updateNodeParams,
+          runNode: s.runNode,
+        }
+      }
+      const found = s.nodes.find((n) => n.id === spatialEditorNodeId) ?? null
+      let url = ''
+      if (found) {
+        if (found.outputUrl && found.kind === 'IMAGE') {
+          url = resolveMediaUrl(found.outputUrl)
+        } else {
+          const up = s.edges
+            .filter((e) => e.to === found.id)
+            .map((e) => s.nodes.find((n) => n.id === e.from))
+            .find((u) => u && u.kind === 'IMAGE' && u.outputUrl)
+          if (up?.outputUrl) url = resolveMediaUrl(up.outputUrl)
+        }
+      }
+      return {
+        node: found,
+        sourceImageUrl: url,
+        updateNode: s.updateNode,
+        updateNodeParams: s.updateNodeParams,
+        runNode: s.runNode,
+      }
+    }),
+  )
+  const uploadEphemeralBlob = useCanvasVaultStore((s) => s.uploadEphemeralBlob)
 
   const [tab, setTab] = useState<SpatialTab>('annotate')
   const [drawTool, setDrawTool] = useState<DrawToolKind>('brush')

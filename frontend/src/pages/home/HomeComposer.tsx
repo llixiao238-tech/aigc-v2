@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
   Aperture,
   ArrowUp,
@@ -13,16 +13,18 @@ import {
   findModelCatalogItem,
   type ModelCatalogItem,
 } from '../workspace/modelCatalog'
+import { resolveMediaUrl } from '../../lib/mediaUrl'
 import {
   type AgentRefGroupKey,
   type HomeUserRef,
 } from './homeData'
-import HomeAgentRefMenu from './HomeAgentRefMenu'
 import {
   HomeMediaSettingsButton,
   HomeModelPicker,
   type HomeMediaParams,
 } from './HomeMediaControls'
+
+const HomeAgentRefMenu = lazy(() => import('./HomeAgentRefMenu'))
 
 type OpenPopover = null | 'model' | 'settings' | 'agentRef'
 
@@ -301,7 +303,12 @@ export default function HomeComposer({
               <div className="fh-bar-thumbs" aria-hidden="true">
                 {userRefs.slice(0, 3).map((ref) => (
                   <span key={ref.id} className="fh-bar-thumb">
-                    <img src={ref.url} alt="" />
+                    <img
+                      src={ref.isLocalObjectUrl ? ref.url : resolveMediaUrl(ref.url)}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                    />
                   </span>
                 ))}
               </div>
@@ -381,7 +388,13 @@ export default function HomeComposer({
                             <Film size={13} />
                           </span>
                         ) : (
-                          <img src={ref.url} alt="" draggable={false} />
+                          <img
+                            src={ref.isLocalObjectUrl ? ref.url : resolveMediaUrl(ref.url)}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            draggable={false}
+                          />
                         )}
                         <button
                           type="button"
@@ -410,6 +423,9 @@ export default function HomeComposer({
                     aria-label="打开专业影像词库"
                     aria-expanded={openPop === 'agentRef'}
                     aria-haspopup="dialog"
+                    onMouseEnter={() => {
+                      void import('./HomeAgentRefMenu')
+                    }}
                     onClick={() => {
                       setAgentDetailPresetId(null)
                       setOpenPop((p) => (p === 'agentRef' ? null : 'agentRef'))
@@ -517,21 +533,25 @@ export default function HomeComposer({
         </div>
       </div>
 
-      {/* 大画幅居中二级 / 三级影像词库界面（左栏五类导航 · 右区单图画廊与编辑式详情页） */}
-      <HomeAgentRefMenu
-        open={openPop === 'agentRef'}
-        activeGroup={agentGroup}
-        onGroupChange={setAgentGroup}
-        initialDetailPresetId={agentDetailPresetId}
-        selectedIds={agentRefIds}
-        onTogglePreset={onToggleAgentRef}
-        userRefUrls={userRefUrls}
-        onToggleDemoAsUserRef={onToggleDemoAsUserRef}
-        onClose={() => {
-          setOpenPop(null)
-          setAgentDetailPresetId(null)
-        }}
-      />
+      {/* 大画幅居中二级 / 三级影像词库界面（按需懒加载，未打开时不下载 436 条词库与组件代码） */}
+      {openPop === 'agentRef' && (
+        <Suspense fallback={null}>
+          <HomeAgentRefMenu
+            open
+            activeGroup={agentGroup}
+            onGroupChange={setAgentGroup}
+            initialDetailPresetId={agentDetailPresetId}
+            selectedIds={agentRefIds}
+            onTogglePreset={onToggleAgentRef}
+            userRefUrls={userRefUrls}
+            onToggleDemoAsUserRef={onToggleDemoAsUserRef}
+            onClose={() => {
+              setOpenPop(null)
+              setAgentDetailPresetId(null)
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }

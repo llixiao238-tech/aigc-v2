@@ -486,9 +486,9 @@ export default function PreviewCardInChat({
                     title={t.name || `版本 ${idx + 1}`}
                   >
                     {t.url && t.kind === 'IMAGE' ? (
-                      <img src={t.url} alt="" />
+                      <img src={t.url} alt="" loading="lazy" decoding="async" />
                     ) : t.url && t.kind === 'VIDEO' ? (
-                      <video src={t.url} muted playsInline />
+                      <video src={t.url} muted playsInline preload="metadata" />
                     ) : t.status === 'GENERATING' ? (
                       <Loader2 size={11} className="fws-spin" />
                     ) : (
@@ -680,7 +680,7 @@ export default function PreviewCardInChat({
                     src={activeTake.url}
                     controls
                     playsInline
-                    preload="auto"
+                    preload="metadata"
                     className={`fws-preview-media-el ${tightFrame ? 'is-tight-fill' : ''}`}
                     onLoadedMetadata={(e) => syncVideoDims(e.currentTarget)}
                     onLoadedData={(e) => syncVideoDims(e.currentTarget)}
@@ -698,6 +698,7 @@ export default function PreviewCardInChat({
                     key={activeTake.url}
                     src={activeTake.url}
                     alt={node.title}
+                    decoding="async"
                     className={`fws-preview-media-el is-zoomable ${tightFrame ? 'is-tight-fill' : ''}`}
                     onLoad={(e) => {
                       const img = e.currentTarget

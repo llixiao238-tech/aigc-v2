@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useShallow } from 'zustand/react/shallow'
 import { AnimatePresence, motion } from 'motion/react'
+import { createSkill, type AssetIpKind, type SkillDefaultParams } from '../../../api/personalization'
 import { resolveMediaUrl } from '../../../lib/mediaUrl'
+import { usePersonalizationStore } from '../../../stores/personalizationStore'
 import {
   findToolById,
   getProcessSubTools,
@@ -10,7 +14,7 @@ import {
 import { ModelBrandIcon, getModelsForTool } from '../../workspace/modelCatalog'
 import { isContainerType } from '../../workspace/types'
 import { useCanvasFlowStore } from '../stores/canvasFlowStore'
-import { estimateFlowNodeBox, useCanvasGraphStore } from '../stores/canvasGraphStore'
+import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { useCanvasVaultStore } from '../stores/canvasVaultStore'
 import type { ModalityKind, WorkflowCamera } from '../types'
@@ -21,15 +25,19 @@ import {
   computeGroupFrameRect,
   computeZoomAroundPoint,
   computeZoomLod,
+  estimateNodeBox,
   getSafeViewportInsets,
+  getVisibleNodeIdsInViewport,
   isBoxInSafeViewport,
   isCameraNear,
   measureGroupWorldBox,
   measureNodesWorldBox,
+  measureSceneWorldBox,
   startOpticalCameraGlide,
 } from '../utils/cameraFraming'
-import { galleryHitToDraftNode, searchPlatformGallery } from '../utils/gallerySearch'
+import { galleryHitToDraftNode, searchPlatformGalleryAsync } from '../utils/gallerySearch'
 import { canConnectFlowNodes, getVaultPointerId, hasAnyConnectedEdges } from '../utils/nodeDerivation'
+import CanvasAnnotationLayer from './CanvasAnnotationLayer'
 import DarkroomToolNode from './DarkroomToolNode'
 import { FlowModelSpecCard } from './FlowNodePopovers'
 import {
@@ -43,6 +51,7 @@ import {
   SculptCameraIcon,
   SculptCheckIcon,
   SculptChevronIcon,
+  SculptCloseIcon,
   SculptCompareIcon,
   SculptCopyIcon,
   SculptDownloadIcon,
@@ -78,6 +87,7 @@ export default function CanvasStage() {
     nodes,
     edges,
     groups,
+    annotations,
     cam,
     selectedIds,
     expandedIds,
@@ -86,12 +96,15 @@ export default function CanvasStage() {
     cameraRequest,
     setCam,
     setSelectedIds,
+    setSelectedAnnotationId,
     toggleExpandedId,
     moveNodes,
     addToolNode,
     addSourceFromMaterial,
+    addSourceFromLibraryAsset,
     addEphemeralSourceNode,
     addTextNode,
+    addAnnotation,
     createDraftBoardOnCanvas,
     connectEdge,
     duplicateNode,
@@ -101,8 +114,48 @@ export default function CanvasStage() {
     moveNodeToGroup,
     runNode,
     archiveNodeToVault,
-  } = useCanvasGraphStore()
-  const { ensureStickyHandles, setFocusNodeId, setTranscriptOpen, clearHistory } = useCanvasFlowStore()
+  } = useCanvasGraphStore(
+    useShallow((s) => ({
+      nodes: s.nodes,
+      edges: s.edges,
+      groups: s.groups,
+      annotations: s.annotations,
+      cam: s.cam,
+      selectedIds: s.selectedIds,
+      expandedIds: s.expandedIds,
+      collapsedGroups: s.collapsedGroups,
+      cameraRequestSeq: s.cameraRequestSeq,
+      cameraRequest: s.cameraRequest,
+      setCam: s.setCam,
+      setSelectedIds: s.setSelectedIds,
+      setSelectedAnnotationId: s.setSelectedAnnotationId,
+      toggleExpandedId: s.toggleExpandedId,
+      moveNodes: s.moveNodes,
+      addToolNode: s.addToolNode,
+      addSourceFromMaterial: s.addSourceFromMaterial,
+      addSourceFromLibraryAsset: s.addSourceFromLibraryAsset,
+      addEphemeralSourceNode: s.addEphemeralSourceNode,
+      addTextNode: s.addTextNode,
+      addAnnotation: s.addAnnotation,
+      createDraftBoardOnCanvas: s.createDraftBoardOnCanvas,
+      connectEdge: s.connectEdge,
+      duplicateNode: s.duplicateNode,
+      copySelected: s.copySelected,
+      deleteNodes: s.deleteNodes,
+      createGroup: s.createGroup,
+      moveNodeToGroup: s.moveNodeToGroup,
+      runNode: s.runNode,
+      archiveNodeToVault: s.archiveNodeToVault,
+    })),
+  )
+  const { ensureStickyHandles, setFocusNodeId, setTranscriptOpen, clearHistory } = useCanvasFlowStore(
+    useShallow((s) => ({
+      ensureStickyHandles: s.ensureStickyHandles,
+      setFocusNodeId: s.setFocusNodeId,
+      setTranscriptOpen: s.setTranscriptOpen,
+      clearHistory: s.clearHistory,
+    })),
+  )
   const {
     contextMenu,
     addNodeMenu,
@@ -118,11 +171,43 @@ export default function CanvasStage() {
     sendNodesToTimeline,
     setTimelineOpen,
     showToast,
-  } = useCanvasUiStore()
-  const { materials, uploadEphemeralBlob } = useCanvasVaultStore()
+  } = useCanvasUiStore(
+    useShallow((s) => ({
+      contextMenu: s.contextMenu,
+      addNodeMenu: s.addNodeMenu,
+      canvasPointerMode: s.canvasPointerMode,
+      setContextMenu: s.setContextMenu,
+      setAddNodeMenu: s.setAddNodeMenu,
+      setHoveredNodeId: s.setHoveredNodeId,
+      openHeroPreview: s.openHeroPreview,
+      openHeroCompare: s.openHeroCompare,
+      openWebcamCapture: s.openWebcamCapture,
+      openConfirm: s.openConfirm,
+      locateInVault: s.locateInVault,
+      sendNodesToTimeline: s.sendNodesToTimeline,
+      setTimelineOpen: s.setTimelineOpen,
+      showToast: s.showToast,
+    })),
+  )
+  const { projectId, materials, uploadEphemeralBlob, archiveRefToPersonalLibrary } = useCanvasVaultStore(
+    useShallow((s) => ({
+      projectId: s.projectId,
+      materials: s.materials,
+      uploadEphemeralBlob: s.uploadEphemeralBlob,
+      archiveRefToPersonalLibrary: s.archiveRefToPersonalLibrary,
+    })),
+  )
   const [hoveredAddToolId, setHoveredAddToolId] = useState<string | null>(null)
   const [hoveredAddModelId, setHoveredAddModelId] = useState<string | null>(null)
   const [ctxFlyout, setCtxFlyout] = useState<'group' | 'save' | null>(null)
+  const [saveSkillPop, setSaveSkillPop] = useState<{
+    x: number
+    y: number
+    name: string
+    prompt: string
+    defaultParams?: SkillDefaultParams
+    saving: boolean
+  } | null>(null)
 
   const vaultFolders = useMemo(
     () => materials.filter((m) => isContainerType(m.nodeType)),
@@ -140,19 +225,71 @@ export default function CanvasStage() {
     if (!contextMenu) setCtxFlyout(null)
   }, [contextMenu])
 
+  useEffect(() => {
+    if (!saveSkillPop) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setSaveSkillPop(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [saveSkillPop])
+
+  const submitSaveSkill = async () => {
+    if (!saveSkillPop || saveSkillPop.saving) return
+    const cleanName = saveSkillPop.name.trim()
+    const cleanPrompt = saveSkillPop.prompt.trim().slice(0, 400)
+    if (!cleanName || !cleanPrompt) return
+    setSaveSkillPop((cur) => (cur ? { ...cur, saving: true } : null))
+    try {
+      await createSkill({
+        name: cleanName,
+        skillType: 'STYLE',
+        promptFragment: cleanPrompt,
+        defaultParams: saveSkillPop.defaultParams,
+      })
+      void usePersonalizationStore.getState().refreshSkills()
+      setSaveSkillPop(null)
+      showToast('已存为个人技能')
+    } catch (e: any) {
+      setSaveSkillPop((cur) => (cur ? { ...cur, saving: false } : null))
+      showToast(e?.message || '存为个人技能失败')
+    }
+  }
+
   const stageRef = useRef<HTMLDivElement>(null)
   const worldRef = useRef<HTMLDivElement>(null)
   const localUploadRef = useRef<HTMLInputElement>(null)
   const uploadPosRef = useRef<{ x: number; y: number } | null>(null)
   const liveCamRef = useRef<WorkflowCamera>(cam)
+  const camCommitTimerRef = useRef<number | null>(null)
   const cancelGlideRef = useRef<(() => WorkflowCamera) | null>(null)
   const prevCamBeforeFitRef = useRef<WorkflowCamera | null>(null)
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    h: typeof window !== 'undefined' ? window.innerHeight : 900,
+  })
   const [panning, setPanning] = useState(false)
   const [spaceHeld, setSpaceHeld] = useState(false)
   const [draggingIds, setDraggingIds] = useState<string[]>([])
+  const [detachingNodeIds, setDetachingNodeIds] = useState<string[]>([])
+  const [detachingGhostRects, setDetachingGhostRects] = useState<
+    Record<string, { x: number; y: number; w: number; h: number }>
+  >({})
+  const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null)
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
   const [draftWire, setDraftWire] = useState<DraftWireState | null>(null)
   const draftWireRef = useRef<DraftWireState | null>(null)
+  const activeDragCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.()
+      activeDragCleanupRef.current = null
+    }
+  }, [])
 
   const setDraftWireSync = useCallback((next: DraftWireState | null) => {
     draftWireRef.current = next
@@ -170,14 +307,62 @@ export default function CanvasStage() {
     applyStageGridVars(stageRef.current, next)
   }, [])
 
+  /** 滚轮缩放期间仅直驱 DOM transform，120ms 防抖后再同步 store（消除逐像素整树重渲染与同步回流） */
+  const scheduleCamCommit = useCallback(
+    (delayMs = 120) => {
+      if (camCommitTimerRef.current != null) {
+        window.clearTimeout(camCommitTimerRef.current)
+      }
+      camCommitTimerRef.current = window.setTimeout(() => {
+        camCommitTimerRef.current = null
+        setCam(liveCamRef.current, false)
+      }, delayMs)
+    },
+    [setCam],
+  )
+
+  const flushCamCommit = useCallback(() => {
+    if (camCommitTimerRef.current != null) {
+      window.clearTimeout(camCommitTimerRef.current)
+      camCommitTimerRef.current = null
+    }
+    setCam(liveCamRef.current, false)
+  }, [setCam])
+
   /** 零跳变中断进行中的 rAF 运镜：立即停在当前真实视觉帧并同步回 store */
   const cancelActiveGlide = useCallback(() => {
+    if (camCommitTimerRef.current != null) {
+      window.clearTimeout(camCommitTimerRef.current)
+      camCommitTimerRef.current = null
+    }
     if (!cancelGlideRef.current) return
     const snapped = cancelGlideRef.current()
     cancelGlideRef.current = null
     liveCamRef.current = snapped
     setCam(snapped, false)
   }, [setCam])
+
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect
+      if (r && r.width > 0 && r.height > 0) {
+        setStageSize({ w: Math.round(r.width), h: Math.round(r.height) })
+      }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (camCommitTimerRef.current != null) {
+        window.clearTimeout(camCommitTimerRef.current)
+        camCommitTimerRef.current = null
+      }
+    }
+  }, [])
 
   // 非运镜态同步 store 相机到真实 DOM、语义缩放 LOD 与暗房点阵台面
   useEffect(() => {
@@ -287,19 +472,14 @@ export default function CanvasStage() {
       }
     }
 
-    const hiddenSet = new Set<string>()
-    for (const g of s.groups) {
-      if (s.collapsedGroups[g.id]) {
-        for (const id of g.nodeIds) hiddenSet.add(id)
-      }
-    }
-
     const computeFitAllCam = () => {
-      const visibleNodes = s.nodes.filter((n) => !hiddenSet.has(n.id))
-      const collapsedList = s.groups
-        .filter((g) => s.collapsedGroups[g.id])
-        .map((group) => ({ group, allNodes: s.nodes }))
-      const box = measureNodesWorldBox(visibleNodes, s.expandedIds, collapsedList)
+      const box = measureSceneWorldBox(
+        s.nodes,
+        s.groups,
+        s.annotations,
+        s.expandedIds,
+        s.collapsedGroups,
+      )
       if (!box) return null
       const insets = getSafeViewportInsets(ui, 'all')
       return {
@@ -310,6 +490,31 @@ export default function CanvasStage() {
 
     if (cameraRequest.kind === 'set' && cameraRequest.cam) {
       launchGlide(cameraRequest.cam, getSafeViewportInsets(ui, 'all'))
+      return
+    }
+
+    if (cameraRequest.kind === 'focus_world_box' && cameraRequest.box) {
+      const box = cameraRequest.box
+      if (
+        !Number.isFinite(box.minX) ||
+        !Number.isFinite(box.minY) ||
+        !Number.isFinite(box.maxX) ||
+        !Number.isFinite(box.maxY)
+      ) {
+        return
+      }
+      const insets = getSafeViewportInsets(ui, 'group')
+      if (cameraRequest.restrained && isBoxInSafeViewport(box, startCam, vw, vh, insets)) {
+        return
+      }
+      const target = computeFittedCamera(box, vw, vh, insets, {
+        maxScale: 1.05,
+        fillRatio: 0.88,
+      })
+      if (!isCameraNear(startCam, target)) {
+        prevCamBeforeFitRef.current = { ...startCam }
+      }
+      launchGlide(target, insets, { gentle: cameraRequest.gentle ?? true })
       return
     }
 
@@ -339,7 +544,7 @@ export default function CanvasStage() {
     if (cameraRequest.kind === 'focus_group' && cameraRequest.groupId) {
       const group = s.groups.find((g) => g.id === cameraRequest.groupId)
       if (!group) return
-      const box = measureGroupWorldBox(group, s.nodes, s.expandedIds)
+      const box = measureGroupWorldBox(group, s.nodes, s.expandedIds, s.annotations)
       if (!box) return
       const insets = getSafeViewportInsets(ui, 'group')
       const target = computeFittedCamera(box, vw, vh, insets, { maxScale: 2.35, fillRatio: 0.94 })
@@ -373,14 +578,18 @@ export default function CanvasStage() {
       const insets = getSafeViewportInsets(ui, isSingle ? 'node' : 'group')
 
       // 反射 1 · 克制跟焦：目标已在当前安全视口内时绝不硬拽镜头，只闪纯白脉冲提示
-      if (cameraRequest.restrained && isBoxInSafeViewport(box, startCam, vw, vh, insets)) {
+      // （例外：单张文本卡若当前缩放太远 < 0.78 看不清字，仍柔和拉近到舒适阅读比例）
+      const singleTextTooSmall = isSingle && targets[0].kind === 'DOCUMENT' && startCam.scale < 0.78
+      if (cameraRequest.restrained && !singleTextTooSmall && isBoxInSafeViewport(box, startCam, vw, vh, insets)) {
         s.triggerFramedPulse('node', targets.map((t) => t.id))
         return
       }
 
+      const maxScaleForTarget =
+        isSingle && targets[0].kind === 'DOCUMENT' ? 1.05 : isSingle ? 2.6 : 2.25
       const target = computeFittedCamera(box, vw, vh, insets, {
-        maxScale: isSingle ? 2.6 : 2.25,
-        fillRatio: 0.94,
+        maxScale: maxScaleForTarget,
+        fillRatio: isSingle && targets[0].kind === 'DOCUMENT' ? 0.9 : 0.94,
       })
 
       if (isCameraNear(startCam, target)) {
@@ -454,17 +663,19 @@ export default function CanvasStage() {
         const my = e.clientY - rect.top
         const next = computeZoomAroundPoint(cur, nextScale, mx, my)
         applyCameraDirect(next)
-        setCam(next, false)
+        scheduleCamCommit(120)
       }
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [setCam, cancelActiveGlide, applyCameraDirect])
+  }, [scheduleCamCommit, cancelActiveGlide, applyCameraDirect])
 
   // 舞台空白处鼠标按下：支持「平移模式(默认)/框选模式」、Shift 框选、Space/中键平移
   const handleStageMouseDown = (e: React.MouseEvent) => {
     setContextMenu(null)
     setAddNodeMenu(null)
+    setSaveSkillPop(null)
+    setSelectedAnnotationId(null)
     if (e.button !== 0 && e.button !== 1) return
 
     const wantMarquee = e.button === 0 && !spaceHeld && (e.shiftKey || canvasPointerMode === 'select')
@@ -490,7 +701,7 @@ export default function CanvasStage() {
         const st = useCanvasGraphStore.getState()
         const hit = st.nodes
           .filter((n) => {
-            const b = estimateFlowNodeBox(n, st.expandedIds.includes(n.id))
+            const b = estimateNodeBox(n, st.expandedIds.includes(n.id))
             return n.x + b.w >= p1.x && n.x <= p2.x && n.y + b.h >= p1.y && n.y <= p2.y
           })
           .map((n) => n.id)
@@ -516,33 +727,127 @@ export default function CanvasStage() {
         y: origCam.y + (ev.clientY - startY),
       }
       applyCameraDirect(next)
-      setCam(next, false)
     }
     const onUp = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      flushCamCommit()
       setPanning(false)
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
   }
 
-  // 拖拽节点（支持多选整批移动，120fps 跳过中间落盘，松手后单次持久化）
+  // 拖拽节点（支持多选整批移动、拖出展板自动脱离 >28px、拖入另一展板自动归入，120fps 跳过中间落盘，松手单帧 Undo + 单次持久化）
   const startDragNode = (nodeId: string, e: React.MouseEvent) => {
     if (e.button !== 0) return
+    activeDragCleanupRef.current?.()
+    activeDragCleanupRef.current = null
     cancelActiveGlide()
     setContextMenu(null)
     setAddNodeMenu(null)
     setHoveredNodeId(null)
     const st = useCanvasGraphStore.getState()
+    const DETACH_THRESHOLD = 28
     const movingIds = st.selectedIds.includes(nodeId) ? st.selectedIds : [nodeId]
-    const origins = new Map(
-      st.nodes.filter((n) => movingIds.includes(n.id)).map((n) => [n.id, { x: n.x, y: n.y }]),
-    )
+    const origins = new Map<string, { x: number; y: number; halfW: number; halfH: number }>()
+    for (const n of st.nodes) {
+      if (!movingIds.includes(n.id)) continue
+      const est = estimateNodeBox(n, st.expandedIds.includes(n.id))
+      const el = typeof document !== 'undefined' ? document.getElementById(`fcnode_${n.id}`) : null
+      const cardW = el && el.offsetWidth > 0 ? el.offsetWidth : est.w
+      const cardH = el && el.offsetHeight > 0 ? el.offsetHeight : est.h
+      origins.set(n.id, { x: n.x, y: n.y, halfW: cardW / 2, halfH: cardH / 2 })
+    }
+
+    // 记录所有未折叠展板的起拖初始世界矩形与被拖节点原本所属展板
+    const origGroupRects = new Map<string, { x: number; y: number; w: number; h: number }>()
+    const origGroupByNodeId = new Map<string, string>()
+    for (const g of st.groups) {
+      if (st.collapsedGroups[g.id]) continue
+      const rect = computeGroupFrameRect(g.nodeIds, st.nodes, st.expandedIds, st.annotations, g.id, {
+        headerStyle: g.headerStyle,
+        subtitle: g.subtitle,
+      })
+      if (rect) {
+        origGroupRects.set(g.id, { x: rect.x, y: rect.y, w: rect.w, h: rect.h })
+      }
+      for (const nid of g.nodeIds) {
+        if (origins.has(nid)) origGroupByNodeId.set(nid, g.id)
+      }
+    }
+
+    const isInsideRect = (
+      cx: number,
+      cy: number,
+      r: { x: number; y: number; w: number; h: number },
+    ) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h
+
+    const isOutsideWithMargin = (
+      cx: number,
+      cy: number,
+      r: { x: number; y: number; w: number; h: number },
+      margin: number,
+    ) =>
+      cx < r.x - margin ||
+      cx > r.x + r.w + margin ||
+      cy < r.y - margin ||
+      cy > r.y + r.h + margin
+
+    const findTargetGroup = (cx: number, cy: number, excludeGroupId?: string): string | null => {
+      let bestId: string | null = null
+      let bestArea = Infinity
+      for (const [gid, r] of origGroupRects.entries()) {
+        if (gid === excludeGroupId) continue
+        if (isInsideRect(cx, cy, r)) {
+          const area = r.w * r.h
+          if (area < bestArea) {
+            bestArea = area
+            bestId = gid
+          }
+        }
+      }
+      return bestId
+    }
+
+    const evaluateMembership = (dx: number, dy: number) => {
+      const nextDetaching: string[] = []
+      const targetByNode = new Map<string, string>()
+      for (const [id, orig] of origins.entries()) {
+        const cx = orig.x + dx + orig.halfW
+        const cy = orig.y + dy + orig.halfH
+        const origGid = origGroupByNodeId.get(id)
+        const origRect = origGid ? origGroupRects.get(origGid) : undefined
+        // 仅当节点原本散落或已离开原属展板范围时，才允许吸附进另一展板（防止重叠展板内微调被邻居误吸）
+        if (origGid && origRect && isInsideRect(cx, cy, origRect)) {
+          continue
+        }
+        const targetGid = findTargetGroup(cx, cy, origGid)
+        if (targetGid) {
+          targetByNode.set(id, targetGid)
+          if (origGid) nextDetaching.push(id)
+          continue
+        }
+        if (origGid && origRect && isOutsideWithMargin(cx, cy, origRect, DETACH_THRESHOLD)) {
+          nextDetaching.push(id)
+        }
+      }
+      const primaryTarget = targetByNode.get(nodeId) ?? (targetByNode.values().next().value || null)
+      return { nextDetaching, targetByNode, primaryTarget }
+    }
+
     const startX = e.clientX
     const startY = e.clientY
     let pushed = false
+    let finished = false
+    let lastDx = 0
+    let lastDy = 0
+    let prevDetachingKey = ''
+    let prevDropTarget: string | null = null
+    let ghostSnapshotCommitted = false
+
     const onMove = (ev: MouseEvent) => {
+      if (finished) return
       const scale = Math.max(0.15, liveCamRef.current.scale)
       const dx = (ev.clientX - startX) / scale
       const dy = (ev.clientY - startY) / scale
@@ -550,29 +855,83 @@ export default function CanvasStage() {
         pushed = true
         setDraggingIds(movingIds)
         useCanvasGraphStore.getState().pushUndo()
+        if (!ghostSnapshotCommitted && origGroupRects.size > 0) {
+          ghostSnapshotCommitted = true
+          setDetachingGhostRects(Object.fromEntries(origGroupRects.entries()))
+        }
       }
       if (!pushed) return
+      lastDx = dx
+      lastDy = dy
       const updates: Array<{ id: string; x: number; y: number }> = []
       for (const [id, orig] of origins.entries()) {
         updates.push({ id, x: orig.x + dx, y: orig.y + dy })
       }
       moveNodes(updates, false, true)
+
+      const { nextDetaching, primaryTarget } = evaluateMembership(dx, dy)
+      const nextKey = nextDetaching.join(',')
+      if (nextKey !== prevDetachingKey) {
+        prevDetachingKey = nextKey
+        setDetachingNodeIds(nextDetaching)
+      }
+      if (primaryTarget !== prevDropTarget) {
+        prevDropTarget = primaryTarget
+        setDropTargetGroupId(primaryTarget)
+      }
     }
-    const onUp = () => {
+
+    const detachListeners = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
+    }
+
+    const onUp = () => {
+      if (finished) return
+      finished = true
+      detachListeners()
+      if (activeDragCleanupRef.current === abortCleanup) {
+        activeDragCleanupRef.current = null
+      }
       setDraggingIds([])
+      setDetachingNodeIds([])
+      setDetachingGhostRects({})
+      setDropTargetGroupId(null)
       if (pushed) {
+        const { nextDetaching, targetByNode } = evaluateMembership(lastDx, lastDy)
+        const detachedSet = new Set(nextDetaching)
+        const storeNow = useCanvasGraphStore.getState()
+        for (const id of origins.keys()) {
+          const targetGid = targetByNode.get(id)
+          if (targetGid) {
+            storeNow.moveNodeToGroup(id, targetGid, { skipUndo: true })
+          } else if (detachedSet.has(id)) {
+            const origGid = origGroupByNodeId.get(id)
+            storeNow.removeNodeFromGroup(id, origGid, { skipUndo: true })
+          }
+        }
         void useCanvasGraphStore.getState().persistGraph()
       }
     }
+
+    const abortCleanup = () => {
+      if (finished) return
+      finished = true
+      detachListeners()
+    }
+
+    activeDragCleanupRef.current = abortCleanup
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onUp)
   }
 
-  // 拖拽整组（120fps 跳过中间落盘，松手后单次持久化）
-  const startDragGroup = (_groupId: string, nodeIds: string[], e: React.MouseEvent) => {
+  // 拖拽整组（同步带动归属该展板的内部分区线条与标题 120fps 随动，松手后单帧 Undo + 单次持久化；>4px 激活以兼容折叠胶囊点击展开）
+  const startDragGroup = (groupId: string, nodeIds: string[], e: React.MouseEvent) => {
     if (e.button !== 0) return
+    activeDragCleanupRef.current?.()
+    activeDragCleanupRef.current = null
     cancelActiveGlide()
     setContextMenu(null)
     setAddNodeMenu(null)
@@ -580,35 +939,65 @@ export default function CanvasStage() {
     const origins = new Map(
       st.nodes.filter((n) => nodeIds.includes(n.id)).map((n) => [n.id, { x: n.x, y: n.y }]),
     )
+    const annOrigins = new Map(
+      st.annotations
+        .filter((a) => a.groupId === groupId)
+        .map((a) => [a.id, { x: a.x, y: a.y }]),
+    )
     const startX = e.clientX
     const startY = e.clientY
     let pushed = false
+    let finished = false
     const onMove = (ev: MouseEvent) => {
+      if (finished) return
+      if (!pushed && Math.hypot(ev.clientX - startX, ev.clientY - startY) <= 4) return
       const scale = Math.max(0.15, liveCamRef.current.scale)
       const dx = (ev.clientX - startX) / scale
       const dy = (ev.clientY - startY) / scale
-      if (!pushed && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
+      if (!pushed) {
         pushed = true
         setDraggingIds(nodeIds)
         useCanvasGraphStore.getState().pushUndo()
       }
-      if (!pushed) return
       const updates: Array<{ id: string; x: number; y: number }> = []
       for (const [id, orig] of origins.entries()) {
         updates.push({ id, x: orig.x + dx, y: orig.y + dy })
       }
       moveNodes(updates, false, true)
+      if (annOrigins.size > 0) {
+        const annUpdates: Array<{ id: string; x: number; y: number }> = []
+        for (const [id, orig] of annOrigins.entries()) {
+          annUpdates.push({ id, x: orig.x + dx, y: orig.y + dy })
+        }
+        useCanvasGraphStore.getState().moveAnnotations(annUpdates, false, true)
+      }
     }
-    const onUp = () => {
+    const detachListeners = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
+    }
+    const onUp = () => {
+      if (finished) return
+      finished = true
+      detachListeners()
+      if (activeDragCleanupRef.current === abortCleanup) {
+        activeDragCleanupRef.current = null
+      }
       setDraggingIds([])
       if (pushed) {
         void useCanvasGraphStore.getState().persistGraph()
       }
     }
+    const abortCleanup = () => {
+      if (finished) return
+      finished = true
+      detachListeners()
+    }
+    activeDragCleanupRef.current = abortCleanup
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onUp)
   }
 
   const activeWireCleanupRef = useRef<(() => void) | null>(null)
@@ -678,7 +1067,7 @@ export default function CanvasStage() {
             x2 = pos.x
             y2 = pos.y
             snapped = true
-            snappedTarget = { nodeId: candId, slotKey: hitSlotPort?.dataset?.slotKey || undefined }
+            snappedTarget = { nodeId: candId, slotKey: hitSlotPort?.dataset?.slot || undefined }
           }
         }
       }
@@ -845,12 +1234,28 @@ export default function CanvasStage() {
     connectEdge(fromNodeId, w.anchorNodeId, w.slotKey)
   }
 
+  const resolveDroppedMediaKind = (f: File): ModalityKind | null => {
+    if (f.type.startsWith('video/') || /\.(mp4|mov|webm|mkv|m4v)$/i.test(f.name)) return 'VIDEO'
+    if (f.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(f.name)) return 'AUDIO'
+    if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(f.name)) return 'IMAGE'
+    return null
+  }
+
   // 从正式素材抽屉或桌面文件拖放上画布：
   // - .txt/.md → 0ms 本地直建一等公民 TEXT 宣纸节点
   // - 图像/视频/音频 → 走 uploadEphemeralBlob 画布临时工作区（不污染 Vault、0 自动 VLM）
+  // - .docx/.pdf 等暂不支持直解的二进制文档 → 明确提示，严禁误建假图片节点
   const handleStageDrop = async (e: React.DragEvent) => {
     e.preventDefault()
     const pos = screenToCanvas(e.clientX, e.clientY)
+    const libAssetIdRaw = e.dataTransfer.getData('application/x-flow-library-asset')
+    if (libAssetIdRaw) {
+      const asset = usePersonalizationStore
+        .getState()
+        .personalAssets.find((a) => a.id === Number(libAssetIdRaw))
+      if (asset) addSourceFromLibraryAsset(asset, { x: Math.round(pos.x - 180), y: Math.round(pos.y - 100) })
+      return
+    }
     const matIdRaw = e.dataTransfer.getData('application/x-flow-material')
     if (matIdRaw) {
       const mat = materials.find((m) => m.id === Number(matIdRaw))
@@ -871,13 +1276,13 @@ export default function CanvasStage() {
         showToast(`已载入文本节点：${f.name}`)
         continue
       }
+      const kind = resolveDroppedMediaKind(f)
+      if (!kind) {
+        showToast(`暂不支持直接拖入「${f.name}」，请拖入 .txt/.md 或复制正文后按 Ctrl+V`)
+        continue
+      }
       const up = await uploadEphemeralBlob(f, f.name)
       if (!up) continue
-      const kind: ModalityKind = f.type.startsWith('video/')
-        ? 'VIDEO'
-        : f.type.startsWith('audio/')
-          ? 'AUDIO'
-          : 'IMAGE'
       addEphemeralSourceNode({
         title: f.name.replace(/\.[^.]+$/, '') || '画布素材',
         kind,
@@ -902,13 +1307,13 @@ export default function CanvasStage() {
         addTextNode({ title: f.name.replace(/\.[^.]+$/, '') || '文本笔记', content: text, pos })
         continue
       }
+      const kind = resolveDroppedMediaKind(f)
+      if (!kind) {
+        showToast(`暂不支持直接上传「${f.name}」，请上传图片/音视频/.txt/.md 或直接 Ctrl+V 粘贴正文`)
+        continue
+      }
       const up = await uploadEphemeralBlob(f, f.name)
       if (!up) continue
-      const kind: ModalityKind = f.type.startsWith('video/')
-        ? 'VIDEO'
-        : f.type.startsWith('audio/')
-          ? 'AUDIO'
-          : 'IMAGE'
       addEphemeralSourceNode({
         title: f.name.replace(/\.[^.]+$/, '') || '本地素材',
         kind,
@@ -920,9 +1325,9 @@ export default function CanvasStage() {
   }
 
   /** 零成本平台画廊检索 → 直接以草稿分组落在单画布就近空位 + 舒缓航拍运镜 */
-  const quickShowInspiration = () => {
-    const excludeUrls = new Set(nodes.map((n) => n.outputUrl || ''))
-    const hits = searchPlatformGallery({ count: 4, excludeUrls })
+  const quickShowInspiration = async () => {
+    const excludeUrls = new Set(useCanvasGraphStore.getState().nodes.map((n) => n.outputUrl || ''))
+    const hits = await searchPlatformGalleryAsync({ count: 4, excludeUrls })
     const draftItems = hits.map((h, i) => galleryHitToDraftNode(h, i))
     createDraftBoardOnCanvas({
       groupLabel: '画廊灵感',
@@ -936,7 +1341,61 @@ export default function CanvasStage() {
   const addMenuFromNode = addNodeMenu?.fromNodeId
     ? nodes.find((n) => n.id === addNodeMenu.fromNodeId)
     : null
-  const draggingSet = new Set(draggingIds)
+  const draggingSet = useMemo(() => new Set(draggingIds), [draggingIds])
+
+  // 视口裁剪（1 倍视口外扩 overscan）：>12 个节点时，远距离屏节点仅保留外框占位，自动释放离屏图/视频解码压力
+  const inViewportIds = useMemo(() => {
+    if (nodes.length <= 12) return null
+    const vw = stageSize.w
+    const vh = stageSize.h
+    return getVisibleNodeIdsInViewport(
+      nodes,
+      expandedIds,
+      { x: cam.x + vw, y: cam.y + vh, scale: cam.scale },
+      vw * 3,
+      vh * 3,
+    )
+  }, [nodes, expandedIds, cam, stageSize.w, stageSize.h])
+
+  const startDragNodeRef = useRef(startDragNode)
+  startDragNodeRef.current = startDragNode
+  const startWireFromNodeRef = useRef(startWireFromNode)
+  startWireFromNodeRef.current = startWireFromNode
+  const startWireFromInPortRef = useRef(startWireFromInPort)
+  startWireFromInPortRef.current = startWireFromInPort
+  const finishWireToNodeRef = useRef(finishWireToNode)
+  finishWireToNodeRef.current = finishWireToNode
+  const finishWireToSourceRef = useRef(finishWireToSource)
+  finishWireToSourceRef.current = finishWireToSource
+
+  const handleStartDragNode = useCallback(
+    (nodeId: string, e: React.MouseEvent) => startDragNodeRef.current(nodeId, e),
+    [],
+  )
+  const handleStartWireFromNode = useCallback(
+    (fromNodeId: string, e: React.MouseEvent) => startWireFromNodeRef.current(fromNodeId, e),
+    [],
+  )
+  const handleStartWireFromInPort = useCallback(
+    (toNodeId: string, slotKey: string | undefined, e: React.MouseEvent) =>
+      startWireFromInPortRef.current(toNodeId, slotKey, e),
+    [],
+  )
+  const handleFinishWireToNode = useCallback(
+    (toNodeId: string, slotKey?: string) => finishWireToNodeRef.current(toNodeId, slotKey),
+    [],
+  )
+  const handleFinishWireToSource = useCallback(
+    (fromNodeId: string) => finishWireToSourceRef.current(fromNodeId),
+    [],
+  )
+  const handleNodeContextMenu = useCallback(
+    (id: string, ev: React.MouseEvent) => {
+      const pt = screenToCanvas(ev.clientX, ev.clientY)
+      setContextMenu({ x: ev.clientX, y: ev.clientY, canvasX: pt.x, canvasY: pt.y, nodeId: id })
+    },
+    [screenToCanvas, setContextMenu],
+  )
 
   const getWireHighlight = (node: (typeof nodes)[number]): 'compat' | 'dim' | null => {
     if (!draftWire || !wireAnchorNode) return null
@@ -958,7 +1417,7 @@ export default function CanvasStage() {
       onDoubleClick={(e) => {
         if (
           (e.target as HTMLElement).closest(
-            '.fc-node, .fc-group-bar, .fc-group-collapsed, .fc-empty-guide, .fc-ctx-menu, .fc-edge-hit, button, input, textarea, select',
+            '.fc-node, .fc-ann, .fc-group-bar, .fc-group-collapsed, .fc-empty-guide, .fc-ctx-menu, .fc-edge-hit, button, input, textarea, select',
           )
         ) {
           return
@@ -967,11 +1426,22 @@ export default function CanvasStage() {
         const st = useCanvasGraphStore.getState()
         const pt = screenToCanvas(e.clientX, e.clientY)
 
+        // 双击画布背景：收起所有节点的展开栏（含处理节点的左工具栏与右属性栏）及接入展开态
+        const hadExpanded =
+          st.expandedIds.length > 0 || Object.values(st.inputPanelOpen).some(Boolean)
+        if (st.expandedIds.length > 0) st.setExpandedIds([])
+        for (const [nid, isOpen] of Object.entries(st.inputPanelOpen)) {
+          if (isOpen) st.setInputPanelOpen(nid, false)
+        }
+
         // 1. 命中分组框内部空白（重叠时优先选最小面积分组；若携带配对关系自动同屏适配双侧）
         let hitGroup: { id: string; nodeIds: string[]; area: number } | null = null
         for (const g of st.groups) {
           if (st.collapsedGroups[g.id]) continue
-          const box = computeGroupFrameRect(g.nodeIds, st.nodes, st.expandedIds)
+          const box = computeGroupFrameRect(g.nodeIds, st.nodes, [], st.annotations, g.id, {
+            headerStyle: g.headerStyle,
+            subtitle: g.subtitle,
+          })
           if (box && pt.x >= box.x && pt.x <= box.x + box.w && pt.y >= box.y && pt.y <= box.y + box.h) {
             const area = box.w * box.h
             if (!hitGroup || area < hitGroup.area) {
@@ -981,17 +1451,26 @@ export default function CanvasStage() {
         }
         if (hitGroup) {
           st.setSelectedIds(hitGroup.nodeIds)
-          st.requestCamera({ kind: 'focus_group', groupId: hitGroup.id, toggleReturn: true })
+          const fireGroup = () =>
+            useCanvasGraphStore
+              .getState()
+              .requestCamera({ kind: 'focus_group', groupId: hitGroup!.id, toggleReturn: true })
+          if (hadExpanded) window.requestAnimationFrame(() => window.requestAnimationFrame(fireGroup))
+          else fireGroup()
           return
         }
 
-        // 2. 真正画布空白处：智能适配全画布（已在全画布态时再次双击返回原工作视野或 100% 锚点）
-        if (st.nodes.length > 0) {
-          st.requestCamera({
-            kind: 'fit_all',
-            toggleReturn: true,
-            anchorClient: { x: e.clientX, y: e.clientY },
-          })
+        // 2. 真正画布空白处：智能适配全画布（兼容纯标注画布；已在全画布态时再次双击返回原工作视野或 100% 锚点）
+        if (st.nodes.length > 0 || st.annotations.length > 0) {
+          const anchor = { x: e.clientX, y: e.clientY }
+          const fireFit = () =>
+            useCanvasGraphStore.getState().requestCamera({
+              kind: 'fit_all',
+              toggleReturn: true,
+              anchorClient: anchor,
+            })
+          if (hadExpanded) window.requestAnimationFrame(() => window.requestAnimationFrame(fireFit))
+          else fireFit()
         }
       }}
       onContextMenu={(e) => {
@@ -1003,7 +1482,7 @@ export default function CanvasStage() {
       onDrop={(e) => void handleStageDrop(e)}
     >
       {/* 空画布雕塑起手（纯黑白极简零噪） */}
-      {nodes.length === 0 && (
+      {nodes.length === 0 && annotations.length === 0 && (
         <div className="fc-empty-guide">
           <div className="fc-empty-orb-wrap" aria-hidden="true">
             <FlowOrbMark size={46} variant="light" />
@@ -1048,28 +1527,33 @@ export default function CanvasStage() {
           transform: `translate3d(${cam.x}px, ${cam.y}px, 0) scale(${cam.scale})`,
         }}
       >
-        <GroupFrameLayer onStartDragGroup={startDragGroup} />
+        <GroupFrameLayer
+          onStartDragGroup={startDragGroup}
+          detachingNodeIds={detachingNodeIds}
+          detachingGhostRects={detachingGhostRects}
+          dropTargetGroupId={dropTargetGroupId}
+        />
         <OpticalEdgeLayer draftWire={draftWire} />
+        <CanvasAnnotationLayer />
 
         {nodes.map((node) => {
           if (hiddenByCollapse.has(node.id)) return null
           const wh = getWireHighlight(node)
+          const isOffscreen = inViewportIds !== null && !inViewportIds.has(node.id)
           if (node.type === 'tool') {
             return (
               <DarkroomToolNode
                 key={node.id}
                 node={node}
                 isDragging={draggingSet.has(node.id)}
+                isOffscreen={isOffscreen}
                 wireHighlight={wh}
-                onStartDragNode={startDragNode}
-                onStartWireFromNode={startWireFromNode}
-                onStartWireFromInPort={startWireFromInPort}
-                onFinishWireToNode={finishWireToNode}
-                onFinishWireToSource={finishWireToSource}
-                onContextMenu={(id, ev) => {
-                  const pt = screenToCanvas(ev.clientX, ev.clientY)
-                  setContextMenu({ x: ev.clientX, y: ev.clientY, canvasX: pt.x, canvasY: pt.y, nodeId: id })
-                }}
+                onStartDragNode={handleStartDragNode}
+                onStartWireFromNode={handleStartWireFromNode}
+                onStartWireFromInPort={handleStartWireFromInPort}
+                onFinishWireToNode={handleFinishWireToNode}
+                onFinishWireToSource={handleFinishWireToSource}
+                onContextMenu={handleNodeContextMenu}
               />
             )
           }
@@ -1078,14 +1562,12 @@ export default function CanvasStage() {
               key={node.id}
               node={node}
               isDragging={draggingSet.has(node.id)}
+              isOffscreen={isOffscreen}
               wireHighlight={wh}
-              onStartDragNode={startDragNode}
-              onStartWireFromNode={startWireFromNode}
-              onFinishWireToSource={finishWireToSource}
-              onContextMenu={(id, ev) => {
-                const pt = screenToCanvas(ev.clientX, ev.clientY)
-                setContextMenu({ x: ev.clientX, y: ev.clientY, canvasX: pt.x, canvasY: pt.y, nodeId: id })
-              }}
+              onStartDragNode={handleStartDragNode}
+              onStartWireFromNode={handleStartWireFromNode}
+              onFinishWireToSource={handleFinishWireToSource}
+              onContextMenu={handleNodeContextMenu}
             />
           )
         })}
@@ -1273,7 +1755,64 @@ export default function CanvasStage() {
                     >
                       <span className="fc-ctx-left">
                         <SculptTextIcon size={14} />
-                        <span>文本</span>
+                        <span>文档 / 表格卡</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="fc-ctx-item"
+                      onMouseEnter={() => {
+                        setHoveredAddToolId(null)
+                        setHoveredAddModelId(null)
+                      }}
+                      onClick={() => {
+                        addAnnotation(
+                          {
+                            kind: 'text',
+                            x: Math.round(addNodeMenu.canvasX),
+                            y: Math.round(addNodeMenu.canvasY),
+                            w: 420,
+                            text: '章节标题',
+                            size: 'display',
+                            bold: true,
+                            tone: 'primary',
+                          },
+                          { select: true },
+                        )
+                        setAddNodeMenu(null)
+                      }}
+                    >
+                      <span className="fc-ctx-left">
+                        <span className="fc-ctx-mono-ico">Aa</span>
+                        <span>独立标题字</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="fc-ctx-item"
+                      onMouseEnter={() => {
+                        setHoveredAddToolId(null)
+                        setHoveredAddModelId(null)
+                      }}
+                      onClick={() => {
+                        addAnnotation(
+                          {
+                            kind: 'divider',
+                            x: Math.round(addNodeMenu.canvasX),
+                            y: Math.round(addNodeMenu.canvasY),
+                            w: 520,
+                            orientation: 'horizontal',
+                            weight: 2,
+                            tone: 'primary',
+                          },
+                          { select: true },
+                        )
+                        setAddNodeMenu(null)
+                      }}
+                    >
+                      <span className="fc-ctx-left">
+                        <span className="fc-ctx-mono-ico">—</span>
+                        <span>分割线</span>
                       </span>
                     </button>
                     <button
@@ -1414,7 +1953,11 @@ export default function CanvasStage() {
             left + menuW + 8 + subW <= vw - 12 ? left + menuW + 8 : Math.max(12, left - subW - 8)
           const vaultId = getVaultPointerId(ctxNode)
           const inAnyGroup = groups.some((g) => g.nodeIds.includes(ctxNode.id))
-          const canSaveMedia = Boolean(ctxNode.outputFileRef || ctxNode.outputUrl)
+          const canSaveMedia = Boolean(ctxNode.outputFileRef || ctxNode.outputUrl || ctxNode.kind === 'DOCUMENT')
+          const canSaveSkill =
+            ctxNode.type === 'tool' &&
+            (ctxNode.kind === 'IMAGE' || ctxNode.kind === 'VIDEO') &&
+            Boolean(ctxNode.params?.prompt?.trim())
 
           return (
             <motion.div
@@ -1540,7 +2083,7 @@ export default function CanvasStage() {
                   </button>
                 )}
 
-                {ctxNode.kind === 'VIDEO' && ctxNode.outputUrl && (
+                {(ctxNode.kind === 'VIDEO' || ctxNode.kind === 'IMAGE' || ctxNode.kind === 'AUDIO') && ctxNode.outputUrl && (
                   <button
                     type="button"
                     className="fc-ctx-item"
@@ -1590,23 +2133,35 @@ export default function CanvasStage() {
                   </span>
                 </button>
 
-                {ctxNode.outputUrl && (
+                {(ctxNode.outputUrl || ctxNode.kind === 'DOCUMENT') && (
                   <button
                     type="button"
                     className="fc-ctx-item"
                     onMouseEnter={() => setCtxFlyout(null)}
                     onClick={() => {
-                      const a = document.createElement('a')
-                      a.href = resolveMediaUrl(ctxNode.outputUrl!)
-                      a.download = ctxNode.title
-                      a.target = '_blank'
-                      a.click()
+                      if (ctxNode.kind === 'DOCUMENT') {
+                        const blob = new Blob([ctxNode.content ?? ctxNode.excerpt ?? ''], {
+                          type: 'text/markdown;charset=utf-8',
+                        })
+                        const url = URL.createObjectURL(blob)
+                        const a = document.createElement('a')
+                        a.href = url
+                        a.download = ctxNode.title.endsWith('.md') ? ctxNode.title : `${ctxNode.title || '文本笔记'}.md`
+                        a.click()
+                        URL.revokeObjectURL(url)
+                      } else if (ctxNode.outputUrl) {
+                        const a = document.createElement('a')
+                        a.href = resolveMediaUrl(ctxNode.outputUrl)
+                        a.download = ctxNode.title
+                        a.target = '_blank'
+                        a.click()
+                      }
                       setContextMenu(null)
                     }}
                   >
                     <span className="fc-ctx-left">
                       <SculptDownloadIcon size={13} />
-                      <span>下载</span>
+                      <span>{ctxNode.kind === 'DOCUMENT' ? '导出 Markdown' : '下载'}</span>
                     </span>
                   </button>
                 )}
@@ -1655,6 +2210,36 @@ export default function CanvasStage() {
                       <span>{vaultId != null ? '更新素材' : '存为素材'}</span>
                     </span>
                     <SculptChevronIcon size={11} dir="right" />
+                  </button>
+                )}
+
+                {canSaveSkill && (
+                  <button
+                    type="button"
+                    className="fc-ctx-item"
+                    onMouseEnter={() => setCtxFlyout(null)}
+                    onClick={() => {
+                      const promptText = (ctxNode.params?.prompt || '').trim().slice(0, 400)
+                      const dp: SkillDefaultParams = {}
+                      if (ctxNode.params?.ratio) dp.aspectRatio = ctxNode.params.ratio
+                      if (ctxNode.kind === 'VIDEO' && ctxNode.params?.durationSec) {
+                        dp.durationSec = ctxNode.params.durationSec
+                      }
+                      setSaveSkillPop({
+                        x: left,
+                        y: top,
+                        name: ctxNode.title || '我的风格配方',
+                        prompt: promptText,
+                        defaultParams: Object.keys(dp).length ? dp : undefined,
+                        saving: false,
+                      })
+                      setContextMenu(null)
+                    }}
+                  >
+                    <span className="fc-ctx-left">
+                      <SculptSparkIcon size={13} />
+                      <span>存为个人技能</span>
+                    </span>
                   </button>
                 )}
 
@@ -1786,6 +2371,32 @@ export default function CanvasStage() {
                           </span>
                         </button>
                       ))}
+                      {ctxNode.outputFileRef && (
+                        <>
+                          <div className="fc-ctx-sep" />
+                          <button
+                            type="button"
+                            className="fc-ctx-item"
+                            onClick={() => {
+                              const ref = ctxNode.outputFileRef
+                              if (!ref) return
+                              const ipKind: AssetIpKind = ctxNode.kind === 'AUDIO' ? 'VOICE' : 'STYLE'
+                              setContextMenu(null)
+                              void archiveRefToPersonalLibrary({
+                                fileRef: ref,
+                                name: ctxNode.title || '常驻资产',
+                                ipKind,
+                                sourceProjectId: projectId ?? undefined,
+                              })
+                            }}
+                          >
+                            <span className="fc-ctx-left">
+                              <SculptArchiveIcon size={13} />
+                              <span>收入常驻资产</span>
+                            </span>
+                          </button>
+                        </>
+                      )}
                     </>
                   )}
                 </motion.div>
@@ -1794,6 +2405,90 @@ export default function CanvasStage() {
           )
         })()}
       </AnimatePresence>
+
+      {/* 紧凑暗房浮层：从工具节点存为个人风格技能（STYLE） */}
+      {saveSkillPop &&
+        createPortal(
+          <div
+            className="fc-portal-root"
+            style={{ position: 'fixed', inset: 0, zIndex: 344 }}
+            onMouseDown={() => setSaveSkillPop(null)}
+          >
+            <motion.div
+              className="fc-skill-save-pop"
+              style={{
+                left: Math.max(14, Math.min(saveSkillPop.x, window.innerWidth - 318)),
+                top: Math.max(14, Math.min(saveSkillPop.y, window.innerHeight - 252)),
+              }}
+              initial={{ opacity: 0, y: -6, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="fc-skill-save-head">
+                <span>存为个人技能</span>
+                <button
+                  type="button"
+                  className="fc-drawer-icon-btn"
+                  aria-label="关闭"
+                  onClick={() => setSaveSkillPop(null)}
+                >
+                  <SculptCloseIcon size={12} />
+                </button>
+              </div>
+              <input
+                className="fc-skill-save-input"
+                autoFocus
+                placeholder="技能名称"
+                maxLength={64}
+                value={saveSkillPop.name}
+                onChange={(e) => setSaveSkillPop((cur) => (cur ? { ...cur, name: e.target.value } : null))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void submitSaveSkill()
+                  }
+                }}
+              />
+              <textarea
+                className="fc-skill-save-textarea"
+                placeholder="风格提示词片段（<=400字）"
+                maxLength={400}
+                value={saveSkillPop.prompt}
+                onChange={(e) => setSaveSkillPop((cur) => (cur ? { ...cur, prompt: e.target.value } : null))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    void submitSaveSkill()
+                  }
+                }}
+              />
+              <div className="fc-skill-save-foot">
+                <span className="fc-skill-save-hint tabular">{saveSkillPop.prompt.trim().length}/400</span>
+                <div className="fc-skill-save-acts">
+                  <button
+                    type="button"
+                    className="fc-hdr-pill"
+                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => setSaveSkillPop(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="fc-solid-cta"
+                    style={{ height: 28, padding: '0 12px', fontSize: 12 }}
+                    disabled={saveSkillPop.saving || !saveSkillPop.name.trim() || !saveSkillPop.prompt.trim()}
+                    onClick={() => void submitSaveSkill()}
+                  >
+                    {saveSkillPop.saving ? '保存中…' : '保存'}
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }

@@ -295,7 +295,8 @@ public class CompshareMiniMaxVideoAdapter implements ModelAdapter {
                 getStringParam(request, "ratio", hasRefs ? "adaptive" : "16:9"));
         body.put("ratio", mapRatio(ratio));
 
-        body.put("mute_audio", false);
+        boolean audioOn = !Boolean.FALSE.equals(getParam(request, "audioOn"));
+        body.put("mute_audio", !audioOn);
         body.put("aigc_watermark", false);
         // 提示词优化每条任务 +5 积分，默认关闭，需要时由调用方显式开启
         body.put("use_context_ir", "true".equalsIgnoreCase(getStringParam(request, "useContextIr", "false")));

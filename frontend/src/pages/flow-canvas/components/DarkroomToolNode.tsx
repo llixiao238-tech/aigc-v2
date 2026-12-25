@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { resolveMediaUrl } from '../../../lib/mediaUrl'
 import {
   findToolById,
@@ -8,7 +9,6 @@ import {
 import { resolveCropState } from '../../workspace/cropMath'
 import {
   isMediaGenTool,
-  isPortraitSideParams,
   mediaAspectCss,
 } from '../../workspace/mediaRatios'
 import {
@@ -34,19 +34,20 @@ import {
 } from '../../workspace/relightMath'
 import { getAllowedRefModalities } from '../../workspace/toolInputs'
 import { type WorkflowPromptRef, type WorkspaceNode } from '../../workspace/types'
-import HomeAgentRefMenu from '../../home/HomeAgentRefMenu'
-import { AGENT_REF_MAP, formatAgentRefSnippet, type AgentRefGroupKey, type HomeUserRef } from '../../home/homeData'
-import '../../home/home.css'
+import { formatAgentRefSnippet, type AgentRefGroupKey, type HomeUserRef } from '../../home/homeData'
+
+const LazyHomeAgentRefMenu = lazy(() => import('./LazyHomeAgentRefMenu'))
+
+const EMPTY_MATERIALS: WorkspaceNode[] = []
 import { useCanvasFlowStore } from '../stores/canvasFlowStore'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { useCanvasVaultStore } from '../stores/canvasVaultStore'
 import type { FlowCanvasNode } from '../types'
-import { getVaultPointerId, resolveFlowInputBindings } from '../utils/nodeDerivation'
+import { getVaultPointerId, isNodeStale, resolveFlowInputBindings } from '../utils/nodeDerivation'
 import {
   FlowMediaSettingsPopover,
   FlowModelPicker,
-  FlowSlotVaultPicker,
 } from './FlowNodePopovers'
 import {
   ANNOTATION_COLORS,
@@ -67,19 +68,22 @@ import {
   type EditAnnotation,
 } from './FlowProcessStudio'
 import { FlowRelightViewportStage } from './FlowRelightStudio'
+import AudioInlinePlayer from './AudioInlinePlayer'
+import NodeResizeCorners from './NodeResizeCorners'
+import VideoInlineScrubber, { pauseNodeMedia } from './VideoInlineScrubber'
 import {
   SculptApertureIcon,
-  SculptChevronIcon,
   SculptCloseIcon,
   SculptPlayIcon,
-  SculptPlugIcon,
   SculptUndoIcon,
 } from './FlowSculptIcons'
 import FlowToolComposer, { type FlowRefPickItem } from './FlowToolComposer'
+import FlowUnifiedInputStrip from './FlowUnifiedInputStrip'
 
 interface Props {
   node: FlowCanvasNode
   isDragging?: boolean
+  isOffscreen?: boolean
   wireHighlight?: 'compat' | 'dim' | null
   onStartDragNode: (nodeId: string, e: React.MouseEvent) => void
   onStartWireFromNode: (nodeId: string, e: React.MouseEvent) => void
@@ -90,6 +94,76 @@ interface Props {
 }
 
 const PROMPTLESS_TOOLS = new Set(['audio.process'])
+
+/** 极简暗房空画幅 1.4px 几何轮廓图标（画幅取景框 / 35mm 胶片门 / 声波条，55% 缩放下依然清晰锐利） */
+function EmptyFrameGlyph({ kind }: { kind: FlowCanvasNode['kind'] }) {
+  if (kind === 'VIDEO') {
+    return (
+      <svg
+        className="fc-empty-frame-icon"
+        width="26"
+        height="26"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <rect x="3" y="5" width="18" height="14" rx="2.2" />
+        <line x1="7" y1="5" x2="7" y2="19" />
+        <line x1="17" y1="5" x2="17" y2="19" />
+        <line x1="3" y1="9.5" x2="7" y2="9.5" />
+        <line x1="3" y1="14.5" x2="7" y2="14.5" />
+        <line x1="17" y1="9.5" x2="21" y2="9.5" />
+        <line x1="17" y1="14.5" x2="21" y2="14.5" />
+      </svg>
+    )
+  }
+  if (kind === 'AUDIO') {
+    return (
+      <svg
+        className="fc-empty-frame-icon"
+        width="26"
+        height="26"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        aria-hidden="true"
+      >
+        <line x1="4.5" y1="10.5" x2="4.5" y2="13.5" />
+        <line x1="8.25" y1="7.5" x2="8.25" y2="16.5" />
+        <line x1="12" y1="5" x2="12" y2="19" />
+        <line x1="15.75" y1="8.25" x2="15.75" y2="15.75" />
+        <line x1="19.5" y1="10.5" x2="19.5" y2="13.5" />
+      </svg>
+    )
+  }
+  return (
+    <svg
+      className="fc-empty-frame-icon"
+      width="26"
+      height="26"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="5" width="18" height="14" rx="2.2" />
+      <path d="M7.5 10V8.5H9" />
+      <path d="M16.5 10V8.5H15" />
+      <path d="M7.5 14V15.5H9" />
+      <path d="M16.5 14V15.5H15" />
+      <circle cx="12" cy="12" r="1.2" />
+    </svg>
+  )
+}
 
 function appendPromptSnippet(current: string, snippet: string): string {
   const cleanSnippet = snippet.trim()
@@ -112,9 +186,10 @@ function removePromptSnippet(current: string, snippet: string): string {
     .trim()
 }
 
-export default function DarkroomToolNode({
+function DarkroomToolNode({
   node,
   isDragging = false,
+  isOffscreen = false,
   wireHighlight = null,
   onStartDragNode,
   onStartWireFromNode,
@@ -126,36 +201,87 @@ export default function DarkroomToolNode({
   const {
     nodes,
     edges,
-    selectedIds,
-    expandedIds,
-    inputPanelOpen,
+    selected,
+    expanded,
+    isFramedPulse,
+    cam,
     setSelectedIds,
     toggleSelectId,
     toggleExpandedId,
-    setInputPanelOpen,
     updateNodeParams,
     selectProcessSubTool,
-    unbindSlotSource,
+    deleteEdge,
     addSourceFromMaterial,
     addEphemeralSourceNode,
     connectEdge,
     runNode,
     cancelNodeRun,
     requestCamera,
-    framedPulse,
-  } = useCanvasGraphStore()
+  } = useCanvasGraphStore(
+    useShallow((s) => {
+      const isExp = s.expandedIds.includes(node.id)
+      return {
+        nodes: s.nodes,
+        edges: s.edges,
+        selected: s.selectedIds.includes(node.id),
+        expanded: isExp,
+        isFramedPulse: s.framedPulse?.kind === 'node' && s.framedPulse.ids.includes(node.id),
+        cam: isExp ? s.cam : null,
+        setSelectedIds: s.setSelectedIds,
+        toggleSelectId: s.toggleSelectId,
+        toggleExpandedId: s.toggleExpandedId,
+        updateNodeParams: s.updateNodeParams,
+        selectProcessSubTool: s.selectProcessSubTool,
+        deleteEdge: s.deleteEdge,
+        addSourceFromMaterial: s.addSourceFromMaterial,
+        addEphemeralSourceNode: s.addEphemeralSourceNode,
+        connectEdge: s.connectEdge,
+        runNode: s.runNode,
+        cancelNodeRun: s.cancelNodeRun,
+        requestCamera: s.requestCamera,
+      }
+    }),
+  )
   const {
     showIndexBadges,
-    stickyHandleByNodeId,
-    candidateBadges,
-    dangerPreviewIds,
-    readyRunIds,
-    searchHighlightIds,
+    handleNum,
+    candidateNum,
+    isDanger,
+    isReadyRun,
+    isSearchHit,
     recordPointerHover,
     setFocusNodeId,
-  } = useCanvasFlowStore()
-  const { materials, materializeLocalAssetUrl } = useCanvasVaultStore()
-  const { openHeroPreview, locateInVault, setHoveredNodeId } = useCanvasUiStore()
+  } = useCanvasFlowStore(
+    useShallow((s) => ({
+      showIndexBadges: s.showIndexBadges,
+      handleNum: s.stickyHandleByNodeId[node.id],
+      candidateNum: s.candidateBadges[node.id],
+      isDanger: s.dangerPreviewIds.includes(node.id),
+      isReadyRun: s.readyRunIds.includes(node.id),
+      isSearchHit: s.searchHighlightIds.includes(node.id),
+      recordPointerHover: s.recordPointerHover,
+      setFocusNodeId: s.setFocusNodeId,
+    })),
+  )
+  const materials = useCanvasVaultStore((s) => (expanded ? s.materials : EMPTY_MATERIALS))
+  const materializeLocalAssetUrl = useCanvasVaultStore((s) => s.materializeLocalAssetUrl)
+  const {
+    openHeroPreview,
+    locateInVault,
+    setHoveredNodeId,
+    vaultDrawerOpen,
+    spatialMaskRequest,
+    clearSpatialMaskRequest,
+  } = useCanvasUiStore(
+    useShallow((s) => ({
+      openHeroPreview: s.openHeroPreview,
+      locateInVault: s.locateInVault,
+      setHoveredNodeId: s.setHoveredNodeId,
+      vaultDrawerOpen: expanded ? s.vaultDrawerOpen : false,
+      spatialMaskRequest: s.spatialMaskRequest?.nodeId === node.id ? s.spatialMaskRequest : null,
+      clearSpatialMaskRequest: s.clearSpatialMaskRequest,
+    })),
+  )
 
   // 电影光学预设菜单（复用首页 6 类固定专业术语卡）
   const [refMenuOpen, setRefMenuOpen] = useState(false)
@@ -168,29 +294,23 @@ export default function DarkroomToolNode({
   const [srcNaturalSize, setSrcNaturalSize] = useState<OutpaintSize | null>(null)
   const [relightLiveLights, setRelightLiveLights] = useState<RelightLight[] | null>(null)
   const [activeRelightId, setActiveRelightId] = useState<string>('')
+  const [insertRefTrigger, setInsertRefTrigger] = useState<{ seq: number; nodeId: string } | null>(null)
+  const [sideFlippedLeft, setSideFlippedLeft] = useState<boolean>(false)
   const relightTweenRef = useRef<number | null>(null)
   const relightLightsRef = useRef<RelightLight[]>([])
+  const videoRef = useRef<HTMLVideoElement | null>(null)
   const nameDownRef = useRef<{ x: number; y: number } | null>(null)
   const nameClickTimerRef = useRef<number | undefined>(undefined)
 
-  const selected = selectedIds.includes(node.id)
-  const expanded = expandedIds.includes(node.id)
-  const inputsOpen = Boolean(inputPanelOpen[node.id])
-  const isDanger = dangerPreviewIds.includes(node.id)
-  const isReadyRun = readyRunIds.includes(node.id)
-  const isSearchHit = searchHighlightIds.includes(node.id)
   const isRunning = node.status === 'running'
   const vaultId = getVaultPointerId(node)
-  const isFramedPulse = framedPulse?.kind === 'node' && framedPulse.ids.includes(node.id)
-  const handleNum = stickyHandleByNodeId[node.id]
-  const candidateNum = candidateBadges[node.id]
 
   const toolDef = node.toolId ? findToolById(node.toolId) : undefined
   const toolId = toolDef?.id || node.toolId || 'image.generate'
   const isProc = isProcessTool(node.toolId)
   const activeSub = isProc ? resolveProcessSubTool(node.toolId, node.params?.extra?.subTool) : null
   const isProcExpanded = Boolean(isProc && expanded && activeSub)
-  const isSideParams = Boolean(!isProc && expanded && isPortraitSideParams(node.toolId, node.params?.ratio))
+  const isSideParams = Boolean(!isProc && expanded && node.params)
 
   const isOutpaintStage = Boolean(isProcExpanded && activeSub?.id === 'outpaint' && node.kind === 'IMAGE')
   const isCropStage = Boolean(isProcExpanded && activeSub?.id === 'crop')
@@ -218,12 +338,18 @@ export default function DarkroomToolNode({
     return out
   }, [bindings])
 
-  // 处理节点尚未生成产物时，自动把首个接入的上游媒体回显在视口中供直接交互编辑
+  // 处理节点尚未生成产物时，优先取显式绑定的底图/源视频槽位回显，避免误把参考图当底图
   const processSourcePreview = useMemo(() => {
     if (!isProc || (node.status === 'done' && node.outputUrl)) return null
-    const primary = bindings[0]?.nodes?.[0] || upstreamNodes.find((u) => Boolean(u.outputUrl))
+    const baseBinding = bindings.find((b) => b.param.key === 'baseImage' || b.param.key === 'srcVideo')
+    const primary =
+      baseBinding?.nodes?.[0] ||
+      bindings[0]?.nodes?.[0] ||
+      upstreamNodes.find((u) => Boolean(u.outputUrl))
     return primary?.outputUrl ? primary : null
   }, [isProc, node.status, node.outputUrl, bindings, upstreamNodes])
+
+  const stale = useMemo(() => isNodeStale(node, nodes, edges), [node, nodes, edges])
 
   const stageMediaUrl =
     node.status === 'done' && node.outputUrl
@@ -271,6 +397,15 @@ export default function DarkroomToolNode({
       setHoveredAnnotN(null)
     }
   }, [isProcExpanded, activeSub?.id])
+
+  // 响应语音/工具 open_spatial_mask: true 请求：自动激活原位涂抹画笔
+  useEffect(() => {
+    if (!spatialMaskRequest || spatialMaskRequest.nodeId !== node.id) return
+    if (isProc && expanded && activeSub?.id === 'edit') {
+      setDrawTool('brush')
+      clearSpatialMaskRequest()
+    }
+  }, [spatialMaskRequest, node.id, isProc, expanded, activeSub?.id, clearSpatialMaskRequest])
 
   // 绘制模式下按 Esc 优先退出绘制态
   useEffect(() => {
@@ -321,18 +456,67 @@ export default function DarkroomToolNode({
     (node.toolId === 'image.generate' ||
       node.toolId === 'video.generate' ||
       node.toolId === 'image.process' ||
-      node.toolId === 'video.process') &&
-    (!modelItem || modelItem.backendReady === true || isProc)
+      node.toolId === 'video.process' ||
+      node.toolId === 'audio.tts') &&
+    (!modelItem || modelItem.backendReady === true || isProc || node.toolId === 'audio.tts')
 
-  const mediaUrl = node.outputUrl ? resolveMediaUrl(node.outputUrl) : ''
-  const procSrcUrl = processSourcePreview?.outputUrl ? resolveMediaUrl(processSourcePreview.outputUrl) : ''
+  useEffect(() => {
+    if (isOffscreen && node.kind === 'VIDEO') {
+      pauseNodeMedia(node.id)
+    }
+  }, [isOffscreen, node.id, node.kind])
+
+  const mediaUrl = node.outputUrl
+    ? resolveMediaUrl(node.outputUrl, node.kind === 'IMAGE' ? { w: 1280, kind: 'image' } : undefined)
+    : ''
+  const procSrcUrl = processSourcePreview?.outputUrl
+    ? resolveMediaUrl(
+        processSourcePreview.outputUrl,
+        node.kind === 'IMAGE' ? { w: 1280, kind: 'image' } : undefined,
+      )
+    : ''
+  const cullMedia = isOffscreen && !selected && !expanded && !isRunning && !isDragging
   const processPreviewStyle = isProc ? buildProcessPreviewStyle(node, expanded) : undefined
 
-  // 节点宽度：处理节点展开时给予舒适的 520px 工作室宽幅，竖屏生成节点收敛为 336px，其余维持默认宽度
+  // 节点宽度：处理节点展开时保持最低 480px 可用宽，常规生成节点尊重用户手动缩放宽度
   const computedWidth = (() => {
-    if (isProc && expanded) return Math.max(node.w || 412, 520)
-    if (isSideParams) return 336
+    if (isProc && expanded) return Math.max(node.w || 412, 480)
     return node.w || 412
+  })()
+
+  // 右栏超出屏幕右边缘（扣除右侧抽屉）时自动翻到左栏，带 24px 滞回缓冲防边缘闪跳
+  useEffect(() => {
+    if (!expanded || !cam) {
+      setSideFlippedLeft(false)
+      return
+    }
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1440
+    const safeRight = vw - (vaultDrawerOpen ? 364 : 0) - 14
+    const safeLeft = 68 + 14
+    const panelW = isProcExpanded ? 264 : 344
+    const gap = 12
+    const rightPanelEnd = cam.x + (node.x + computedWidth + gap + panelW) * cam.scale
+    const leftPanelStart = cam.x + (node.x - gap - panelW) * cam.scale
+    setSideFlippedLeft((prev) => {
+      if (!prev) {
+        return rightPanelEnd > safeRight && leftPanelStart >= safeLeft - 48
+      }
+      return rightPanelEnd > safeRight - 24
+    })
+  }, [expanded, isProcExpanded, cam, node.x, computedWidth, vaultDrawerOpen])
+
+  const removeUpstreamConnection = (srcId: string) => {
+    const matches = edges.filter((e) => e.from === srcId && e.to === node.id)
+    for (const e of matches) deleteEdge(e.id)
+  }
+
+  const toolAspectRatio = (() => {
+    const r = node.params?.ratio
+    if (r && r.includes(':')) {
+      const [rw, rh] = r.split(':').map(Number)
+      if (Number.isFinite(rw) && Number.isFinite(rh) && rw > 0 && rh > 0) return rw / rh
+    }
+    return 16 / 9
   })()
 
   const selectedAgentRefIds = useMemo(() => {
@@ -545,6 +729,15 @@ export default function DarkroomToolNode({
       connectEdge(srcId, node.id)
     } else if (item.source === 'vault' && item.vaultMat) {
       srcId = bindVaultMaterialToSlot(item.vaultMat)
+    } else if (item.source === 'library' && item.libraryAsset) {
+      const existing = nodes.find((n) => n.libraryAssetId === item.libraryAsset!.id)
+      srcId =
+        existing?.id ||
+        useCanvasGraphStore.getState().addSourceFromLibraryAsset(item.libraryAsset, {
+          x: Math.round(node.x - 420),
+          y: Math.round(node.y),
+        })
+      connectEdge(srcId, node.id)
     }
     if (!srcId) return null
     const existingRefs = node.params?.refs || []
@@ -559,27 +752,31 @@ export default function DarkroomToolNode({
     return nextRef
   }
 
-  const handleToggleAgentPreset = (presetId: string) => {
+  const handleToggleAgentPreset = async (presetId: string) => {
+    const { AGENT_REF_MAP } = await import('../../home/agentRefData')
     const preset = AGENT_REF_MAP.get(presetId)
-    if (!preset || !node.params) return
-    let nextPrompt = node.params.prompt || ''
-    const isOn = selectedAgentRefIds.includes(presetId)
+    const latestNode = useCanvasGraphStore.getState().nodes.find((n) => n.id === node.id)
+    if (!preset || !latestNode?.params) return
+    const latestExtra = (latestNode.params.extra || {}) as Record<string, unknown>
+    const currentIds = Array.isArray(latestExtra.agentRefIds) ? (latestExtra.agentRefIds as string[]) : []
+    let nextPrompt = latestNode.params.prompt || ''
+    const isOn = currentIds.includes(presetId)
     let nextIds: string[]
     if (isOn) {
-      nextIds = selectedAgentRefIds.filter((id) => id !== presetId)
+      nextIds = currentIds.filter((id) => id !== presetId)
       nextPrompt = removePromptSnippet(nextPrompt, formatAgentRefSnippet(preset))
     } else {
-      const sameGroup = selectedAgentRefIds.filter((id) => AGENT_REF_MAP.get(id)?.group === preset.group)
+      const sameGroup = currentIds.filter((id) => AGENT_REF_MAP.get(id)?.group === preset.group)
       for (const oldId of sameGroup) {
         const oldPreset = AGENT_REF_MAP.get(oldId)
         if (oldPreset) nextPrompt = removePromptSnippet(nextPrompt, formatAgentRefSnippet(oldPreset))
       }
-      nextIds = [...selectedAgentRefIds.filter((id) => !sameGroup.includes(id)), presetId]
+      nextIds = [...currentIds.filter((id) => !sameGroup.includes(id)), presetId]
       nextPrompt = appendPromptSnippet(nextPrompt, formatAgentRefSnippet(preset))
     }
     updateNodeParams(node.id, {
       prompt: nextPrompt,
-      extra: { ...(node.params.extra || {}), agentRefIds: nextIds },
+      extra: { ...latestExtra, agentRefIds: nextIds },
     })
   }
 
@@ -631,7 +828,7 @@ export default function DarkroomToolNode({
       id={`fcnode_${node.id}`}
       className={`fc-node is-tool ${selected ? 'is-selected' : ''} ${expanded ? 'is-expanded' : ''} ${
         isSideParams ? 'is-side-params' : ''
-      } ${isProcExpanded ? 'is-process-expanded' : ''} ${
+      } ${sideFlippedLeft ? 'is-side-left' : ''} ${isProcExpanded ? 'is-process-expanded' : ''} ${
         isDragging ? 'is-dragging' : ''
       } ${isRunning ? 'is-running' : ''} ${isDanger ? 'is-danger' : ''} ${isReadyRun ? 'is-ready-run' : ''} ${
         isSearchHit ? 'is-search-hit' : ''
@@ -651,7 +848,7 @@ export default function DarkroomToolNode({
         if (e.button !== 0) return
         if (
           (e.target as HTMLElement).closest(
-            'button, input, textarea, select, [contenteditable], .fc-port-out, .fc-port-in, .fc-video-tl, .fc-proc-rail, .fc-proc-panel, .fc-proc-bottom-dock, .fc-proc-overlay, .fc-outpaint-stage, .fc-crop-stage, .fc-relight-stage',
+            'button, input, textarea, select, [contenteditable], .fc-port-out, .fc-port-in, .fc-video-tl, .fc-audio-player, .fc-proc-rail, .fc-proc-panel, .fc-proc-bottom-dock, .fc-proc-overlay, .fc-outpaint-stage, .fc-crop-stage, .fc-relight-stage',
           )
         ) {
           return
@@ -717,6 +914,18 @@ export default function DarkroomToolNode({
         </div>
 
         <div className="fc-node-head-right">
+          {stale && (
+            <button
+              type="button"
+              className="fc-stale-dot-btn"
+              title="上游已更新，点击重新生成"
+              aria-label="上游已更新，点击重新生成"
+              onClick={(e) => {
+                e.stopPropagation()
+                void runNode(node.id)
+              }}
+            />
+          )}
           {vaultId != null && (
             <button
               type="button"
@@ -735,8 +944,36 @@ export default function DarkroomToolNode({
         </div>
       </div>
 
-      {/* 1. 无框画幅视口壳层（处理节点展开自动切入 扩图 / 裁切 / 3D重打光 / 原位标注 交互舞台） */}
+      {/* 1. 无框画幅视口壳层（左侧唯一统一接入圆点 + 右侧输出圆点，对称居中；四角同心圆弧伸缩手柄） */}
       <div className="fc-viewport-shell">
+        <NodeResizeCorners
+          nodeId={node.id}
+          nodeX={node.x}
+          nodeY={node.y}
+          nodeW={computedWidth}
+          mode="aspect"
+          aspectRatio={toolAspectRatio}
+          cornerRadius={20}
+          minW={isProc && expanded ? 480 : 320}
+          maxW={1280}
+          tone="light"
+        />
+        <span
+          className={`fc-port-in ${allBoundNodes.length > 0 ? 'is-bound' : ''} ${
+            wireHighlight === 'compat' ? 'is-wire-ready' : ''
+          }`}
+          data-port="in"
+          onMouseDown={(e) => {
+            if (e.button !== 0) return
+            e.stopPropagation()
+            e.preventDefault()
+            onStartWireFromInPort(node.id, undefined, e)
+          }}
+          onMouseUp={(e) => {
+            e.stopPropagation()
+            onFinishWireToNode(node.id)
+          }}
+        />
         <span
           className={`fc-port-out ${wireHighlight === 'compat' ? 'is-wire-ready' : ''}`}
           data-port="out"
@@ -760,7 +997,7 @@ export default function DarkroomToolNode({
           onDoubleClick={(e) => {
             if (
               (e.target as HTMLElement).closest(
-                'button, input, textarea, select, .fc-outpaint-stage, .fc-crop-stage, .fc-relight-stage, .fc-proc-overlay.is-drawing',
+                'button, input, textarea, select, .fc-outpaint-stage, .fc-crop-stage, .fc-relight-stage, .fc-proc-overlay.is-drawing, .fc-audio-player',
               )
             ) {
               return
@@ -802,8 +1039,13 @@ export default function DarkroomToolNode({
               onLiveUpdateLight={handleLiveUpdateRelight}
               onCommitLight={handleCommitRelight}
             />
+          ) : cullMedia ? (
+            <div className="fc-placeholder">
+              <span className="fc-placeholder-ring" aria-hidden="true" />
+            </div>
           ) : mediaUrl && node.kind === 'VIDEO' ? (
             <video
+              ref={videoRef}
               className="fc-media"
               src={mediaUrl}
               muted
@@ -817,13 +1059,28 @@ export default function DarkroomToolNode({
                 if (v.videoWidth > 0 && v.videoHeight > 0) {
                   setSrcNaturalSize({ w: v.videoWidth, h: v.videoHeight })
                 }
+                if (Number.isFinite(v.duration) && v.duration > 0) {
+                  const rounded = Number(v.duration.toFixed(2))
+                  if (node.mediaDurationSec !== rounded) {
+                    useCanvasGraphStore.getState().updateNode(node.id, { mediaDurationSec: rounded }, { skipUndo: true })
+                  }
+                }
               }}
+            />
+          ) : mediaUrl && node.kind === 'AUDIO' ? (
+            <AudioInlinePlayer
+              nodeId={node.id}
+              src={mediaUrl}
+              markInSec={node.markInSec}
+              markOutSec={node.markOutSec}
             />
           ) : mediaUrl ? (
             <img
               className="fc-media"
               src={mediaUrl}
               alt={node.title}
+              loading="lazy"
+              decoding="async"
               draggable={false}
               style={processPreviewStyle}
               onLoad={(e) => {
@@ -857,6 +1114,8 @@ export default function DarkroomToolNode({
                   className="fc-media"
                   src={procSrcUrl}
                   alt={processSourcePreview?.title || node.title}
+                  loading="lazy"
+                  decoding="async"
                   draggable={false}
                   style={processPreviewStyle}
                   onLoad={(e) => {
@@ -870,8 +1129,15 @@ export default function DarkroomToolNode({
               <span className="fc-vp-src-pill">底图预览</span>
             </>
           ) : (
-            <div className="fc-placeholder">
-              <span className="fc-placeholder-ring" aria-hidden="true" />
+            <div className="fc-empty-frame">
+              <EmptyFrameGlyph kind={node.kind} />
+              <span className="fc-empty-frame-spec tabular">
+                {node.kind === 'AUDIO'
+                  ? 'AUDIO'
+                  : node.kind === 'VIDEO'
+                    ? `${node.params?.ratio || '16:9'}${node.params?.durationSec ? ` · ${node.params.durationSec}s` : ''}`
+                    : node.params?.ratio || '16:9'}
+              </span>
             </div>
           )}
 
@@ -933,126 +1199,18 @@ export default function DarkroomToolNode({
         </div>
       </div>
 
-      {/* 2. 接入参数栏 */}
-      <div className="fc-inputs">
-        <button
-          type="button"
-          className="fc-inputs-head"
-          onClick={(e) => {
-            e.stopPropagation()
-            setInputPanelOpen(node.id, !inputsOpen)
-          }}
-        >
-          {!inputsOpen && (
-            <span
-              className={`fc-port-in ${allBoundNodes.length > 0 ? 'is-bound' : ''} ${
-                wireHighlight === 'compat' ? 'is-wire-ready' : ''
-              }`}
-              data-port="in"
-              onMouseDown={(e) => {
-                if (e.button !== 0) return
-                e.stopPropagation()
-                e.preventDefault()
-                onStartWireFromInPort(node.id, undefined, e)
-              }}
-              onMouseUp={(e) => {
-                e.stopPropagation()
-                onFinishWireToNode(node.id)
-              }}
-            />
-          )}
+      {/* 1.5 原地视频内嵌播放打点条（悬停/选中/播放/已打标时显示，打通非全屏语音打标与播控） */}
+      {!cullMedia && mediaUrl && node.kind === 'VIDEO' && !isProcExpanded && (
+        <VideoInlineScrubber
+          nodeId={node.id}
+          videoRef={videoRef}
+          markInSec={node.markInSec}
+          markOutSec={node.markOutSec}
+          compact
+        />
+      )}
 
-          <SculptPlugIcon size={13} active={allBoundNodes.length > 0} className="fc-inputs-ico" />
-          <span className="fc-inputs-label">接入</span>
-
-          <div className="fc-inputs-preview">
-            {allBoundNodes.slice(0, 4).map((u) => (
-              <span key={u.id} className="fc-inputs-mini-thumb" title={u.title}>
-                {u.outputUrl && u.kind === 'VIDEO' ? (
-                  <video src={resolveMediaUrl(u.outputUrl)} muted playsInline />
-                ) : u.outputUrl ? (
-                  <img src={resolveMediaUrl(u.outputUrl)} alt="" />
-                ) : (
-                  <span>{u.title.slice(0, 1)}</span>
-                )}
-              </span>
-            ))}
-            {allBoundNodes.length > 4 && (
-              <span className="fc-inputs-more tabular">+{allBoundNodes.length - 4}</span>
-            )}
-          </div>
-
-          <SculptChevronIcon size={12} dir={inputsOpen ? 'up' : 'down'} className="fc-inputs-chev" />
-        </button>
-
-        {inputsOpen && (
-          <div className="fc-inputs-body">
-            {bindings.map((b) => (
-              <div
-                key={b.param.key}
-                className="fc-input-row"
-                onMouseUp={(e) => {
-                  e.stopPropagation()
-                  onFinishWireToNode(node.id, b.param.key)
-                }}
-              >
-                <span
-                  className={`fc-port-in ${b.nodes.length > 0 ? 'is-bound' : ''} ${
-                    wireHighlight === 'compat' ? 'is-wire-ready' : ''
-                  }`}
-                  data-port="in"
-                  data-slot={b.param.key}
-                  onMouseDown={(e) => {
-                    if (e.button !== 0) return
-                    e.stopPropagation()
-                    e.preventDefault()
-                    onStartWireFromInPort(node.id, b.param.key, e)
-                  }}
-                  onMouseUp={(e) => {
-                    e.stopPropagation()
-                    onFinishWireToNode(node.id, b.param.key)
-                  }}
-                />
-                <span className="fc-input-name">{b.param.label}</span>
-                <div className="fc-input-slots">
-                  {b.nodes.map((u) => (
-                    <div key={u.id} className="fc-input-thumb" title={u.title}>
-                      {u.outputUrl && u.kind === 'VIDEO' ? (
-                        <video src={resolveMediaUrl(u.outputUrl)} muted playsInline />
-                      ) : u.outputUrl ? (
-                        <img src={resolveMediaUrl(u.outputUrl)} alt={u.title} />
-                      ) : (
-                        <span className="fc-input-thumb-txt">{u.title.slice(0, 2)}</span>
-                      )}
-                      <button
-                        type="button"
-                        className="fc-input-thumb-rm"
-                        aria-label="解除"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          unbindSlotSource(node.id, b.param.key, u.id)
-                        }}
-                      >
-                        <SculptCloseIcon size={9} />
-                      </button>
-                    </div>
-                  ))}
-                  <FlowSlotVaultPicker
-                    accepts={[b.param.modality]}
-                    vaultMaterials={materials}
-                    canvasNodes={nodes}
-                    excludeNodeIds={new Set([node.id, ...b.nodes.map((x) => x.id)])}
-                    onPickCanvasNode={(picked) => connectEdge(picked.id, node.id, b.param.key)}
-                    onPickMaterial={(mat) => void bindVaultMaterialToSlot(mat, b.param.key)}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* 3A. 处理节点三段式编辑工作室（左工具细栏 + 右动态属性栏 + 底外置执行/绘制浮栏） */}
+      {/* 2. 处理节点三段式编辑工作室（左工具细栏 + 右/左自动翻转属性栏 + 底外置执行/绘制浮栏） */}
       {isProcExpanded && activeSub && (
         <>
           <FlowProcessToolRail
@@ -1072,6 +1230,7 @@ export default function DarkroomToolNode({
             node={node}
             upstream={upstreamNodes}
             subTool={activeSub}
+            sideLeft={sideFlippedLeft}
             srcNaturalSize={srcNaturalSize}
             relightLights={effectiveRelightLights}
             activeRelightId={effectiveActiveRelightId}
@@ -1087,22 +1246,9 @@ export default function DarkroomToolNode({
             onUpdateParams={(patch) => updateNodeParams(node.id, patch)}
             onUpdateExtra={updateExtraBatch}
             onPickRefItem={handlePickComposerRef}
-            onBindMaterial={(key, mat) => void bindVaultMaterialToSlot(mat, key)}
-            onBindCanvasNode={(key, srcId) => connectEdge(srcId, node.id, key)}
-            onUnbindInput={(key, srcId) => unbindSlotSource(node.id, key, srcId)}
-            onSubmitRun={() => {
-              if (!isRunning) void runNode(node.id)
-            }}
-          />
-
-          <FlowProcessBottomDock
-            node={node}
-            subTool={activeSub}
-            drawTool={drawTool}
-            brushSize={brushSize}
-            annotationCount={editAnnotations.length}
-            areaAnnotationCount={areaAnnotationCount}
-            invertMask={editInvertMask}
+            onAddCanvasNode={(picked) => connectEdge(picked.id, node.id)}
+            onAddMaterial={(mat) => void bindVaultMaterialToSlot(mat)}
+            onRemoveUpstream={removeUpstreamConnection}
             outpaintInfo={
               outpaintResolved
                 ? {
@@ -1121,40 +1267,69 @@ export default function DarkroomToolNode({
                   }
                 : null
             }
+            onResetOutpaint={handleResetOutpaint}
+            onResetCrop={handleResetCrop}
+            onSubmitRun={() => {
+              if (!isRunning) void runNode(node.id)
+            }}
+          />
+
+          <FlowProcessBottomDock
+            drawTool={drawTool}
+            brushSize={brushSize}
+            annotationCount={editAnnotations.length}
+            areaAnnotationCount={areaAnnotationCount}
+            invertMask={editInvertMask}
             onSetDrawTool={setDrawTool}
             onSetBrushSize={setBrushSize}
             onToggleInvertMask={handleToggleInvertMask}
             onUndoAnnotation={handleUndoAnnotation}
             onClearAnnotations={handleClearAnnotations}
-            onResetOutpaint={handleResetOutpaint}
-            onResetCrop={handleResetCrop}
-            onRun={() => void runNode(node.id)}
           />
         </>
       )}
 
-      {/* 3B. 普通工具节点提示词输入区（承袭旧版无内框一体化布局，竖屏自动侧置右侧，暗房质感升级） */}
+      {/* 3. 生成节点统一侧栏（右栏优先，超出画面自动翻左栏，垂直居中；接入素材无分割线挂在输入栏上方） */}
       {!isProc && expanded && node.params && (
         <div
-          className="fc-params-drawer"
+          className={`fc-params-drawer ${sideFlippedLeft ? 'is-side-left' : ''}`}
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
         >
           <div className="fc-prompt-box">
+            <FlowUnifiedInputStrip
+              nodeId={node.id}
+              upstreams={upstreamNodes}
+              allNodes={nodes}
+              vaultMaterials={materials}
+              accepts={getAllowedRefModalities(node) || ['IMAGE', 'VIDEO', 'AUDIO']}
+              onAddCanvasNode={(picked) => connectEdge(picked.id, node.id)}
+              onAddMaterial={(mat) => void bindVaultMaterialToSlot(mat)}
+              onRemoveUpstream={removeUpstreamConnection}
+              onClickInsertRef={(srcNode) =>
+                setInsertRefTrigger((prev) => ({ seq: (prev?.seq || 0) + 1, nodeId: srcNode.id }))
+              }
+            />
             {!PROMPTLESS_TOOLS.has(toolId) && (
               <div className="fc-prompt-editor-wrap">
                 <FlowToolComposer
                   nodeId={node.id}
                   value={node.params.prompt || ''}
-                  placeholder="输入你的提示词，键入 @ 引用素材…"
+                  placeholder={
+                    toolId === 'audio.tts' || node.kind === 'AUDIO'
+                      ? '输入配音台词，键入 @ 或拖入参考音频…'
+                      : '输入你的提示词，键入 @ 引用素材或 / 装载技能…'
+                  }
                   refs={node.params.refs || []}
-                  skills={node.params.skills || []}
+                  skills={toolId === 'audio.tts' || node.kind === 'AUDIO' ? [] : node.params.skills || []}
                   upstreams={upstreamNodes}
                   allowedModalities={getAllowedRefModalities(node)}
+                  disableSkills={toolId === 'audio.tts' || node.kind === 'AUDIO'}
                   hasCornerButton={node.kind === 'IMAGE' || node.kind === 'VIDEO'}
                   onChange={(next) => updateNodeParams(node.id, { prompt: next }, { skipUndo: true })}
                   onSkillsChange={(next) => updateNodeParams(node.id, { skills: next })}
                   onPickRefItem={handlePickComposerRef}
+                  insertRefTrigger={insertRefTrigger}
                   onSubmitRun={() => {
                     if (!isRunning && isBackendRunnable) void runNode(node.id)
                   }}
@@ -1212,20 +1387,24 @@ export default function DarkroomToolNode({
         </div>
       )}
 
-      {/* 复用首页 6 类固定专业影视术语二级界面 */}
+      {/* 复用首页 6 类固定专业影视术语二级界面（按需懒加载，不阻塞画布首屏） */}
       {refMenuOpen && (
-        <HomeAgentRefMenu
-          open={refMenuOpen}
-          activeGroup={refMenuGroup}
-          onGroupChange={setRefMenuGroup}
-          initialDetailPresetId={null}
-          selectedIds={selectedAgentRefIds}
-          onTogglePreset={handleToggleAgentPreset}
-          userRefUrls={upstreamUrls}
-          onToggleDemoAsUserRef={(ref) => void handleToggleDemoRef(ref)}
-          onClose={() => setRefMenuOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <LazyHomeAgentRefMenu
+            open={refMenuOpen}
+            activeGroup={refMenuGroup}
+            onGroupChange={setRefMenuGroup}
+            initialDetailPresetId={null}
+            selectedIds={selectedAgentRefIds}
+            onTogglePreset={(presetId) => void handleToggleAgentPreset(presetId)}
+            userRefUrls={upstreamUrls}
+            onToggleDemoAsUserRef={(ref) => void handleToggleDemoRef(ref)}
+            onClose={() => setRefMenuOpen(false)}
+          />
+        </Suspense>
       )}
     </div>
   )
 }
+
+export default memo(DarkroomToolNode)

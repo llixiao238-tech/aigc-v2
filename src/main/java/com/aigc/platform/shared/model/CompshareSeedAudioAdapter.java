@@ -100,8 +100,14 @@ public class CompshareSeedAudioAdapter implements ModelAdapter {
             throw new IllegalArgumentException("配音文本为空，Seed Audio 不接受空文本");
         }
 
-        log.info("Calling Compshare Seed Audio scene={} model={} textLen={} keySource={}",
-                scene, model, prompt.length(), cred.userOwned() ? "USER" : "PLATFORM");
+        log.info("Calling Compshare Seed Audio scene={} model={} textLen={} refs={} keySource={}",
+                scene, model, prompt.length(),
+                request.getReferences() == null ? 0 : request.getReferences().size(),
+                cred.userOwned() ? "USER" : "PLATFORM");
+        if (request.getReferences() != null && !request.getReferences().isEmpty()) {
+            log.warn("Compshare Seed Audio /audio/v1/speech/jobs 暂未开放参考音频字段，已忽略 {} 条 refAudio（使用默认音色）",
+                    request.getReferences().size());
+        }
 
         try {
             Map<String, Object> body = new LinkedHashMap<>();
@@ -255,7 +261,10 @@ public class CompshareSeedAudioAdapter implements ModelAdapter {
                 throw new RuntimeException("下载配音音频失败, HTTP " + resp.statusCode());
             }
             try (InputStream is = Files.newInputStream(tempFile)) {
-                String ownerKey = request.getJobId() != null ? String.valueOf(request.getJobId()) : "default";
+                Object pidParam = request.getParams() != null ? request.getParams().get("projectId") : null;
+                String ownerKey = pidParam != null && !String.valueOf(pidParam).isBlank()
+                        ? String.valueOf(pidParam).trim()
+                        : (request.getJobId() != null ? String.valueOf(request.getJobId()) : "default");
                 return assetStorage.put(is, "audio/mpeg", "voice", ownerKey);
             } finally {
                 Files.deleteIfExists(tempFile);

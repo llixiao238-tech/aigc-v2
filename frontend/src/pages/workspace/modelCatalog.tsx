@@ -6,6 +6,7 @@
    3. 节点顶栏与收起态品牌图标标识
    ============================================================================ */
 import React from 'react'
+import { resolveMediaUrl } from '../../lib/mediaUrl'
 import type { ModalityKind } from './atomicTools'
 
 export type ModelVendor =
@@ -801,6 +802,24 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
 
   /* ===================== 音频（国内主力 + 海外标杆） ===================== */
   {
+    id: 'doubao-seed-audio-1-5-261128',
+    name: '豆包 Seed Audio 1.5',
+    shortName: 'Seed Audio 1.5',
+    vendor: 'bytedance',
+    vendorLabel: '优云智算 · 字节跳动',
+    toolIds: ['audio.tts'],
+    outputKind: 'AUDIO',
+    summary: '字节跳动 Seed Audio 1.5 影视配音与旁白引擎，中文语感自然克制，支持角色对白与音色参考。',
+    eta: '约 4 秒',
+    cost: 5,
+    formatSpec: 'MP3 / WAV · 48kHz',
+    qualitySpec: '中文影视配音 · 高自然度',
+    multimodalSpec: '台本 + 可选音色参考音频',
+    badges: ['平台默认', '已接通'],
+    backendReady: true,
+    samples: [IMG.portraitVinyl, IMG.filmstrip, IMG.wabi],
+  },
+  {
     id: 'minimax-speech-02',
     name: 'MiniMax Speech 02',
     shortName: 'Speech 02',
@@ -1155,6 +1174,9 @@ export const MODEL_PARAM_SPECS: Record<string, ModelParamSpec> = {
   // HappyWan：480P-1080P，2-45 秒
   'alibaba/happywan-prime': { aspects: BASE_ASPECTS, resolutions: ['480P', '720P', '1080P'], minSec: 2, maxSec: 45 },
   'alibaba/happywan': { aspects: BASE_ASPECTS, resolutions: ['480P', '720P', '1080P'], minSec: 2, maxSec: 45 },
+
+  /* ---------- 音频：Seed Audio 1.5（TTS 不使用画面画幅与图像分辨率） ---------- */
+  'doubao-seed-audio-1-5-261128': { aspects: [], resolutions: [] },
 }
 
 /** 清晰度档位排序，用于切换模型时把旧值收敛到最近的合法档位 */
@@ -1389,10 +1411,11 @@ export function ModelBrandIcon({
         }}
       >
         <img
-          src={logo.src}
+          src={resolveMediaUrl(logo.src)}
           alt=""
           width={size}
           height={size}
+          decoding="async"
           draggable={false}
           style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
         />

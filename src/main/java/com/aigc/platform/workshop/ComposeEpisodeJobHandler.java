@@ -242,6 +242,8 @@ public class ComposeEpisodeJobHandler implements JobHandler {
             cmd.add("20");
             cmd.add("-pix_fmt");
             cmd.add("yuv420p");
+            cmd.add("-movflags");
+            cmd.add("+faststart");
             cmd.add("-an");
             cmd.add(outputPath.toAbsolutePath().toString());
             ProcessBuilder pb = new ProcessBuilder(cmd);

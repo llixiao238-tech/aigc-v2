@@ -6,6 +6,7 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { api } from '../api/client'
 import { Spinner } from '../components/motion'
+import { resolveMediaUrl } from '../lib/mediaUrl'
 
 marked.setOptions({ gfm: true, breaks: true })
 
@@ -489,16 +490,26 @@ export default function SkillsPage({ embedded = false }: { embedded?: boolean })
                 >
                   <div
                     style={{
+                      position: 'relative',
                       height: 108,
-                      background: skill.coverUrl
-                        ? `center / cover no-repeat url(${skill.coverUrl})`
-                        : 'linear-gradient(135deg, var(--accent-light), var(--bg-secondary))',
+                      background: 'linear-gradient(135deg, var(--accent-light), var(--bg-secondary))',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
+                      overflow: 'hidden',
                     }}
                   >
-                    {!skill.coverUrl && <Sparkles size={26} style={{ color: 'var(--accent)' }} />}
+                    {skill.coverUrl ? (
+                      <img
+                        src={resolveMediaUrl(skill.coverUrl, { w: 480 })}
+                        alt={skill.name}
+                        loading="lazy"
+                        decoding="async"
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                      />
+                    ) : (
+                      <Sparkles size={26} style={{ color: 'var(--accent)' }} />
+                    )}
                   </div>
                   <div style={{ padding: '12px 14px 14px', display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

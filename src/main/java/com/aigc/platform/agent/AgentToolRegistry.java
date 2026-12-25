@@ -330,9 +330,9 @@ public class AgentToolRegistry {
         try {
             return switch (call.name()) {
                 case "read_workspace_node" -> execReadNode(session.getProjectId(), args);
-                case "search_skills" -> execSearchSkills(args);
-                case "load_skill" -> execLoadSkill(args);
-                case "load_skill_reference" -> execLoadSkillRef(args);
+                case "search_skills" -> execSearchSkills(session.getUserId(), args);
+                case "load_skill" -> execLoadSkill(session.getUserId(), args);
+                case "load_skill_reference" -> execLoadSkillRef(session.getUserId(), args);
                 case "create_container" -> execCreateContainer(session.getProjectId(), args);
                 case "write_document" -> execWriteDocument(session.getProjectId(), args);
                 case "upsert_asset_node" -> execUpsertAsset(session.getProjectId(), args);
@@ -383,22 +383,26 @@ public class AgentToolRegistry {
         return ToolOutcome.ok(toJson(out), false);
     }
 
-    private ToolOutcome execSearchSkills(JsonNode args) {
+    private ToolOutcome execSearchSkills(Long userId, JsonNode args) {
         String query = args.path("query").asText("").trim();
         String category = args.path("category").asText("").trim();
 
         List<SkillLibraryItem> hits = skillLibraryRepository
-                .search(query, category, PageRequest.of(0, 6))
+                .searchVisible(userId, "all", "", category, query, PageRequest.of(0, 6))
                 .getContent();
 
         // 若多词未命中，按空格拆分首个关键词回退
         if (hits.isEmpty() && query.contains(" ")) {
             String first = query.split("\\s+")[0];
-            hits = skillLibraryRepository.search(first, category, PageRequest.of(0, 6)).getContent();
+            hits = skillLibraryRepository
+                    .searchVisible(userId, "all", "", category, first, PageRequest.of(0, 6))
+                    .getContent();
         }
         // 仍然空则按热门/前 6 条兜底
         if (hits.isEmpty()) {
-            hits = skillLibraryRepository.search("", category, PageRequest.of(0, 6)).getContent();
+            hits = skillLibraryRepository
+                    .searchVisible(userId, "all", "", category, "", PageRequest.of(0, 6))
+                    .getContent();
         }
 
         List<Map<String, Object>> items = new ArrayList<>();
@@ -418,9 +422,11 @@ public class AgentToolRegistry {
         return ToolOutcome.ok(toJson(Map.of("count", items.size(), "skills", items)), false);
     }
 
-    private ToolOutcome execLoadSkill(JsonNode args) {
+    private ToolOutcome execLoadSkill(Long userId, JsonNode args) {
         String skillId = args.path("skill_id").asText("").trim();
-        SkillLibraryItem skill = skillLibraryRepository.findByExternalId(skillId).orElse(null);
+        SkillLibraryItem skill = skillLibraryRepository.findByExternalId(skillId)
+                .filter(s -> s.getOwnerId() == null || Objects.equals(s.getOwnerId(), userId))
+                .orElse(null);
         if (skill == null) {
             return ToolOutcome.ok(toJson(Map.of("error", "未找到技能 skill_id=" + skillId)), false);
         }
@@ -433,7 +439,9 @@ public class AgentToolRegistry {
                         "available", r.getContentMd() != null && !r.getContentMd().isBlank()
                 ))
                 .toList();
-        String md = skill.getContentMd() != null ? skill.getContentMd() : "";
+        String md = skill.getContentMd() != null && !skill.getContentMd().isBlank()
+                ? skill.getContentMd()
+                : (skill.getPromptFragment() != null ? skill.getPromptFragment() : "");
         if (md.length() > 14000) {
             md = md.substring(0, 14000) + "\n...(正文过长已截断)";
         }
@@ -446,9 +454,15 @@ public class AgentToolRegistry {
         return ToolOutcome.ok(toJson(res), false);
     }
 
-    private ToolOutcome execLoadSkillRef(JsonNode args) {
+    private ToolOutcome execLoadSkillRef(Long userId, JsonNode args) {
         String skillId = args.path("skill_id").asText("").trim();
         String refName = args.path("ref_name").asText("").trim();
+        SkillLibraryItem ownerCheck = skillLibraryRepository.findByExternalId(skillId)
+                .filter(s -> s.getOwnerId() == null || Objects.equals(s.getOwnerId(), userId))
+                .orElse(null);
+        if (ownerCheck == null) {
+            return ToolOutcome.ok(toJson(Map.of("error", "未找到技能 skill_id=" + skillId)), false);
+        }
         List<SkillReferenceItem> all = skillReferenceRepository.findBySkillExternalIdOrderBySortOrderAsc(skillId);
         SkillReferenceItem found = all.stream()
                 .filter(r -> r.getName().equalsIgnoreCase(refName))
@@ -923,10 +937,9 @@ public class AgentToolRegistry {
                     .input(toJson(jobInput))
                     .build();
 
-            jobSubmissionGuard.assertSubmittable(job);
-
-            GenerationJob savedJob = sqliteBusyRetry.execute("agent.submit-job", () ->
-                    transactionTemplate.execute(s -> jobRepository.save(job)));
+            GenerationJob savedJob = jobSubmissionGuard.checkAndSubmit(job, () ->
+                    sqliteBusyRetry.execute("agent.submit-job", () ->
+                            transactionTemplate.execute(s -> jobRepository.save(job))));
 
             // 立刻往目标工作台节点插入 GENERATING 占位版本，让用户在画布/列表秒看正在生成
             Map<String, Object> placeholderTake = new LinkedHashMap<>();

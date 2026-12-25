@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
+import { useShallow } from 'zustand/react/shallow'
 import '../styles/flow-canvas.css'
 import { useCanvasFlowStore } from '../stores/canvasFlowStore'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
@@ -26,16 +27,40 @@ export default function FlowCanvasPage() {
   const { projectId: rawPid } = useParams<{ projectId: string }>()
   const pid = Number(rawPid) || null
 
-  const { loadProjectVault, loading, error } = useCanvasVaultStore()
-  const { loadGraph, disconnectSse } = useCanvasGraphStore()
-  const { resetForProject, toggleDebugOpen } = useCanvasFlowStore()
+  const { loadProjectVault, loading, error } = useCanvasVaultStore(
+    useShallow((s) => ({
+      loadProjectVault: s.loadProjectVault,
+      loading: s.loading,
+      error: s.error,
+    })),
+  )
+  const { loadGraph, disconnectSse } = useCanvasGraphStore(
+    useShallow((s) => ({
+      loadGraph: s.loadGraph,
+      disconnectSse: s.disconnectSse,
+    })),
+  )
+  const { hydrateForProject, toggleDebugOpen } = useCanvasFlowStore(
+    useShallow((s) => ({
+      hydrateForProject: s.hydrateForProject,
+      toggleDebugOpen: s.toggleDebugOpen,
+    })),
+  )
   const {
     confirmDialog,
     closeConfirm,
     toastMsg,
     toggleVaultDrawer,
     resetTransientUi,
-  } = useCanvasUiStore()
+  } = useCanvasUiStore(
+    useShallow((s) => ({
+      confirmDialog: s.confirmDialog,
+      closeConfirm: s.closeConfirm,
+      toastMsg: s.toastMsg,
+      toggleVaultDrawer: s.toggleVaultDrawer,
+      resetTransientUi: s.resetTransientUi,
+    })),
+  )
   const [confirmBusy, setConfirmBusy] = useState(false)
 
   // 画布路由专属：解除全局 body { zoom: 1.2 }，保证 1:1 物理像素坐标精准无漂移
@@ -46,11 +71,11 @@ export default function FlowCanvasPage() {
     }
   }, [])
 
-  // 加载项目正式素材 Vault + 画布工作流图谱 + 实时 SSE 通道
+  // 加载项目正式素材 Vault + 画布工作流图谱 + 恢复项目会话记忆 + 实时 SSE 通道
   useEffect(() => {
     if (!pid) return
     let cancelled = false
-    resetForProject()
+    hydrateForProject(pid)
     resetTransientUi()
 
     void loadProjectVault(pid).then((mats) => {
@@ -62,7 +87,7 @@ export default function FlowCanvasPage() {
       cancelled = true
       disconnectSse()
     }
-  }, [pid, loadProjectVault, loadGraph, disconnectSse, resetForProject, resetTransientUi])
+  }, [pid, loadProjectVault, loadGraph, disconnectSse, hydrateForProject, resetTransientUi])
 
   // 全局画布快捷键（输入框内不拦截）
   useEffect(() => {
@@ -110,10 +135,6 @@ export default function FlowCanvasPage() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
         e.preventDefault()
         if (g.selectedIds.length >= 2) g.createGroup(g.selectedIds)
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-        if (g.selectedIds.length > 0) g.copySelected()
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
-        if (g.clipboard.length > 0) g.pasteClipboard()
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && g.selectedIds.length > 0) {
         e.preventDefault()
         const ids = [...g.selectedIds]
@@ -134,8 +155,28 @@ export default function FlowCanvasPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [toggleDebugOpen, toggleVaultDrawer])
 
-  // 全局系统剪贴板粘贴（Ctrl+V 粘图走 upload-ephemeral；粘大段文案 0ms 直建 TEXT 节点）
+  // 全局复制/粘贴解耦：
+  // - Ctrl+C 复制画布节点时写入轻量内部标记，避免永久劫持外部剧本/文案的 Ctrl+V 粘贴
+  // - Ctrl+V 优先识别粘贴图片文件或外部纯文本（>=8字直建 TEXT 宣纸卡），仅内部标记或空外部剪贴板才粘画布节点
   useEffect(() => {
+    const INTERNAL_CLIP_MARKER = '__FLOW_CANVAS_NODES_CLIP__'
+
+    const onCopy = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable]')) return
+      const sel = window.getSelection()?.toString()
+      if (sel && sel.trim().length > 0) return
+      const g = useCanvasGraphStore.getState()
+      if (g.selectedIds.length === 0) return
+      e.preventDefault()
+      g.copySelected()
+      try {
+        e.clipboardData?.setData('text/plain', INTERNAL_CLIP_MARKER)
+      } catch {
+        // ignore clipboard write failure
+      }
+    }
+
     const onPaste = async (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null
       if (target?.closest('input, textarea, select, [contenteditable]')) return
@@ -144,7 +185,6 @@ export default function FlowCanvasPage() {
 
       const g = useCanvasGraphStore.getState()
       const v = useCanvasVaultStore.getState()
-      const ui = useCanvasUiStore.getState()
 
       // 1. 优先识别粘贴图片文件（走 upload-ephemeral，0 自动 VLM）
       const imageFiles = Array.from(cd.files || []).filter((f) => f.type.startsWith('image/'))
@@ -165,18 +205,32 @@ export default function FlowCanvasPage() {
         return
       }
 
-      // 2. 粘贴纯文本（>= 8 字符）直接 0ms 创建 TEXT 宣纸卡
-      if (g.clipboard.length === 0) {
-        const text = (cd.getData('text/plain') || '').trim()
-        if (text.length >= 8) {
+      // 2. 识别纯文本：内部节点拷贝标记 → 粘画布节点；外部剧本/大纲文本（>=8字）→ 永远 0ms 直建 TEXT 宣纸卡
+      const text = (cd.getData('text/plain') || '').trim()
+      if (text === INTERNAL_CLIP_MARKER) {
+        if (g.clipboard.length > 0) {
           e.preventDefault()
-          const id = g.addTextNode({ content: text })
-          g.requestCamera({ kind: 'focus', nodeIds: [id], restrained: true })
+          g.pasteClipboard()
         }
+        return
+      }
+      if (text.length >= 8) {
+        e.preventDefault()
+        const id = g.addTextNode({ content: text })
+        g.requestCamera({ kind: 'focus', nodeIds: [id], restrained: true })
+        return
+      }
+      if (!text && g.clipboard.length > 0) {
+        e.preventDefault()
+        g.pasteClipboard()
       }
     }
+    window.addEventListener('copy', onCopy)
     window.addEventListener('paste', onPaste)
-    return () => window.removeEventListener('paste', onPaste)
+    return () => {
+      window.removeEventListener('copy', onCopy)
+      window.removeEventListener('paste', onPaste)
+    }
   }, [])
 
   return (

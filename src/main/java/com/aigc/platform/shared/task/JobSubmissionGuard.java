@@ -11,6 +11,8 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /**
  * 任务提交守卫
@@ -19,6 +21,9 @@ import java.util.List;
  * 2. 同一对象上已有同类活跃任务（PENDING/RUNNING）→ 拒绝重复提交；
  * 3. 单用户活跃任务总数超过上限 → 拒绝并提示等待。
  * 游离产出（targetId 为空或 ≤0）不做同类去重，因为所有自由画布生成共享 0 占位。
+ *
+ * 并发保护：通过固定 256 分段锁（按 userId + 目标/wfNodeId 升序加锁，无死锁、零内存泄漏），
+ * 将「校验」与「落库」包裹在同一进程内临界区（{@link #checkAndSubmit}），彻底消除 TOCTOU 双提交双扣费竞态。
  */
 @Slf4j
 @Component
@@ -28,9 +33,35 @@ public class JobSubmissionGuard {
     /** 单用户活跃任务上限（排队 + 生成中） */
     public static final int MAX_ACTIVE_JOBS_PER_USER = 12;
 
+    /** 进程内分段互斥锁数量（固定槽位，避免 ConcurrentHashMap 无限膨胀） */
+    private static final int LOCK_STRIPES = 256;
+
     private final GenerationJobRepository jobRepository;
     private final ObjectMapper objectMapper;
     private final PlatformModelCatalog platformModelCatalog;
+
+    private final ReentrantLock[] lockStripes = initLockStripes();
+
+    private static ReentrantLock[] initLockStripes() {
+        ReentrantLock[] locks = new ReentrantLock[LOCK_STRIPES];
+        for (int i = 0; i < LOCK_STRIPES; i++) {
+            locks[i] = new ReentrantLock();
+        }
+        return locks;
+    }
+
+    /**
+     * 原子化「校验 + 落库」入口（推荐所有任务提交方使用）：
+     * 在 userId 与目标对象（含 WF_NODE 级 wfNodeId）的分段锁保护下串行执行查重与写入，
+     * 直到 submitAction 提交事务完成才释放锁，彻底消除高并发双击/多端并发穿透守卫导致双扣费。
+     * 注意：不在本方法上开外层写事务，避免读快照升级引发 SQLite BUSY_SNAPSHOT。
+     */
+    public <T> T checkAndSubmit(GenerationJob job, Supplier<T> submitAction) {
+        return withSubmissionLock(job, () -> {
+            checkSubmittableInternal(job);
+            return submitAction.get();
+        });
+    }
 
     /**
      * REQUIRES_NEW：把「查重 + 计数」放进独立只读事务，读完立刻结束。
@@ -38,6 +69,13 @@ public class JobSubmissionGuard {
      */
     @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
     public void assertSubmittable(GenerationJob job) {
+        withSubmissionLock(job, () -> {
+            checkSubmittableInternal(job);
+            return null;
+        });
+    }
+
+    private void checkSubmittableInternal(GenerationJob job) {
         if (job == null) {
             return;
         }
@@ -74,6 +112,61 @@ public class JobSubmissionGuard {
                     "该对象已有同类任务在进行中（任务 #" + running.get(0).getId()
                             + "），请等待其完成或先取消该任务");
         }
+    }
+
+    /** 按严格升序分段索引加锁（最多 2 把锁：userId 槽 + target/wfNode 槽），数学保证零死锁 */
+    private <T> T withSubmissionLock(GenerationJob job, Supplier<T> action) {
+        if (job == null) {
+            return action.get();
+        }
+        int userStripe = job.getUserId() != null ? stripeIndex("u:" + job.getUserId()) : -1;
+        int targetStripe = -1;
+        if (job.getTargetType() != null && job.getTargetId() != null && job.getTargetId() > 0) {
+            String targetKey = ("WF_NODE".equals(job.getTargetType())
+                    && job.getWfNodeId() != null && !job.getWfNodeId().isBlank())
+                    ? "wf:" + job.getTargetId() + ":" + job.getWfNodeId()
+                    : "t:" + job.getTargetType() + ":" + job.getTargetId();
+            targetStripe = stripeIndex(targetKey);
+        }
+
+        int first = -1;
+        int second = -1;
+        if (userStripe >= 0 && targetStripe >= 0) {
+            if (userStripe == targetStripe) {
+                first = userStripe;
+            } else {
+                first = Math.min(userStripe, targetStripe);
+                second = Math.max(userStripe, targetStripe);
+            }
+        } else if (userStripe >= 0) {
+            first = userStripe;
+        } else if (targetStripe >= 0) {
+            first = targetStripe;
+        }
+
+        if (first < 0) {
+            return action.get();
+        }
+        ReentrantLock l1 = lockStripes[first];
+        ReentrantLock l2 = second >= 0 ? lockStripes[second] : null;
+        l1.lock();
+        try {
+            if (l2 != null) {
+                l2.lock();
+                try {
+                    return action.get();
+                } finally {
+                    l2.unlock();
+                }
+            }
+            return action.get();
+        } finally {
+            l1.unlock();
+        }
+    }
+
+    private static int stripeIndex(String key) {
+        return (key.hashCode() & 0x7fffffff) % LOCK_STRIPES;
     }
 
     /**

@@ -1,9 +1,16 @@
 package com.aigc.platform.flow;
 
 import com.aigc.platform.account.PlatformModelCatalog;
+import com.aigc.platform.account.RoleGuard;
 import com.aigc.platform.agent.AgentLlmClient;
+import com.aigc.platform.agent.VisualReferenceVlmService;
+import com.aigc.platform.personalization.PersonalizationContextService;
+import com.aigc.platform.personalization.PersonalizationDtos;
 import com.aigc.platform.shared.common.BusinessException;
+import com.aigc.platform.shared.common.ErrorResponse;
 import com.aigc.platform.shared.common.FileController;
+import com.aigc.platform.shared.common.GlobalExceptionHandler;
+import com.aigc.platform.shared.model.ApiKeyResolver;
 import com.aigc.platform.shared.storage.AssetStorage;
 import com.aigc.platform.shared.task.GenerationJob;
 import com.aigc.platform.shared.task.GenerationJobRepository;
@@ -14,6 +21,7 @@ import com.aigc.platform.skills.SkillLibraryRepository;
 import com.aigc.platform.workshop.AssetRepository;
 import com.aigc.platform.workshop.ProjectAccessGuard;
 import com.aigc.platform.workshop.WorkflowSseHub;
+import com.aigc.platform.workshop.WorkspaceNodeController;
 import com.aigc.platform.workshop.WorkspaceNodeRepository;
 import com.aigc.platform.workshop.WorkspaceNodeService;
 import com.aigc.platform.workshop.WorkspaceWorkflowGraph;
@@ -21,16 +29,29 @@ import com.aigc.platform.workshop.WorkspaceWorkflowGraphRepository;
 import com.aigc.platform.workshop.WorkspaceWorkflowService;
 import com.aigc.platform.workshop.WorkspaceWorkflowVersion;
 import com.aigc.platform.workshop.WorkspaceWorkflowVersionRepository;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.apache.catalina.connector.ClientAbortException;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.springframework.web.socket.WebSocketSession;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -39,11 +60,14 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /**
- * M5 后端核心底座回归测试：
+ * Flow 后端核心底座回归测试（覆盖 Batch 1.5 单一主脑架构收束契约）：
  * 1. 同项目多画布节点真并行提交（WF_NODE 细粒度查重）与同节点防重复点击
  * 2. workspace_workflow_graph CAS 乐观锁防覆盖 + 历史快照恢复
  * 3. FileController 默认拒绝与 workspace/{projectId} 隔离
- * 4. FlowToolSchemas 20 工具静态契约与 Phase 2 新增原语完整性
+ * 4. FlowToolSchemas 16 正交工具契约 + ToolSpec 单一元数据真源 + content_edits + 解耦 say
+ * 5. FlowVoiceController SSE 异常帧收敛 + /analyze-image 缺失/坏图显式 422 错误态
+ * 6. 字幕截断无伪问号 & 表格竖线/列表前缀清理 + PlatformModelCatalog 中文名去回声
+ * 7. sessionMemory 静态前缀位（置于 recentTurns 前）与幽灵 autonomyMode 清理 + thinkingBudget 动态解析
  */
 class FlowCanvasBackendRefactorTest {
 
@@ -55,7 +79,6 @@ class FlowCanvasBackendRefactorTest {
         PlatformModelCatalog catalog = mock(PlatformModelCatalog.class);
         when(catalog.isDisabled(any())).thenReturn(false);
         when(repo.countActiveByUser(1L)).thenReturn(2L);
-        // nodeA 已有活跃任务，nodeB / nodeC 无活跃任务
         GenerationJob activeA = GenerationJob.builder().id(101L).wfNodeId("nodeA").status(JobStatus.RUNNING).build();
         when(repo.findActiveByTypeAndWfNode(JobType.WORKSPACE_GENERATE_IMAGE, "WF_NODE", 10L, "nodeA"))
                 .thenReturn(List.of(activeA));
@@ -133,23 +156,20 @@ class FlowCanvasBackendRefactorTest {
                 mock(AssetRepository.class), mock(AssetStorage.class),
                 jobRepo, mock(JobSubmissionGuard.class),
                 objectMapper, retry, tx,
-                mock(AgentLlmClient.class), mock(SkillLibraryRepository.class)
+                mock(AgentLlmClient.class), mock(SkillLibraryRepository.class),
+                mock(PersonalizationContextService.class), mock(FileController.class)
         );
 
-        // 1. 过时 expectedVersion=2 提交必须被 409 CONFLICT 拦截
         BusinessException conflict = assertThrows(BusinessException.class,
                 () -> svc.saveGraph(42L, "{\"nodes\":[{\"id\":\"stale\"}]}", 2L, false));
         assertEquals("CONFLICT", conflict.getCode());
 
-        // 2. 正确 expectedVersion=3 提交成功并递增到 4
         Map<String, Object> ok = svc.saveGraph(42L, "{\"nodes\":[{\"id\":\"n2\"}]}", 3L, false);
         assertEquals(4L, ok.get("version"));
 
-        // 3. 旧版 /legacy 未传 expectedVersion 时兼容放行并递增到 5
         Map<String, Object> legacyOk = svc.saveGraph(42L, "{\"nodes\":[{\"id\":\"n3\"}]}", null, false);
         assertEquals(5L, legacyOk.get("version"));
 
-        // 4. 恢复快照 9 自动触发 PRE_RESTORE 备份并广播 SSE
         Map<String, Object> restored = svc.restoreVersion(42L, 9L);
         assertEquals(6L, restored.get("version"));
         assertEquals("{\"nodes\":[]}", stored.get().getGraphJson());
@@ -179,57 +199,529 @@ class FlowCanvasBackendRefactorTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void flowToolSchemasExposesAll20StaticOrthogonalTools() {
+    void flowToolSchemasExposes16StaticOrthogonalToolsAndSingleSourceMetadata() {
         List<Map<String, Object>> tools = FlowToolSchemas.openAiTools();
-        assertEquals(20, tools.size());
+        assertEquals(16, tools.size());
+        assertEquals(16, FlowToolSchemas.manifest().size());
         Set<String> names = tools.stream()
                 .map(t -> String.valueOf(((Map<String, Object>) t.get("function")).get("name")))
                 .collect(Collectors.toSet());
-        assertEquals(20, names.size());
-        assertTrue(names.contains("canvas_search_nodes"));
-        assertFalse(names.contains("canvas_branch_compare"), "branch compare is composed from atomic ops");
-        assertTrue(names.contains("canvas_media_control"));
-        assertTrue(names.contains("flow_clarify"));
-        assertTrue(names.contains("flow_deep_think"));
+        assertEquals(16, names.size());
 
-        Map<String, Object> fitFn = (Map<String, Object>) tools.stream()
-                .map(t -> (Map<String, Object>) t.get("function"))
-                .filter(fn -> "canvas_fit_viewport".equals(fn.get("name")))
-                .findFirst().orElseThrow();
-        Map<String, Object> fitProps = (Map<String, Object>) ((Map<String, Object>) fitFn.get("parameters")).get("properties");
-        Map<String, Object> modeProp = (Map<String, Object>) fitProps.get("mode");
-        assertTrue(((List<?>) modeProp.get("enum")).contains("compare"), "canvas_fit_viewport must support explicit compare mode");
+        assertEquals(Set.of(
+                "canvas_create_tool_node",
+                "canvas_update_node",
+                "canvas_rewire_input",
+                "canvas_duplicate_node",
+                "canvas_group_manage",
+                "canvas_inspiration_board",
+                "canvas_fit_viewport",
+                "canvas_inspect_nodes",
+                "canvas_undo_redo",
+                "canvas_prepare_run",
+                "canvas_delete_nodes",
+                "flow_clarify",
+                "toolbox_analyze_image_style",
+                "canvas_search_nodes",
+                "canvas_media_control",
+                "canvas_layout_element"
+        ), names);
 
-        Map<String, Object> clarifyFn = (Map<String, Object>) tools.stream()
-                .map(t -> (Map<String, Object>) t.get("function"))
-                .filter(fn -> "flow_clarify".equals(fn.get("name")))
-                .findFirst().orElseThrow();
-        Map<String, Object> props = (Map<String, Object>) ((Map<String, Object>) clarifyFn.get("parameters")).get("properties");
-        assertTrue(props.containsKey("visual_swatches"), "flow_clarify must expose visual_swatches");
+        // 已砍掉的重叠与慢脑工具绝不可回流
+        assertFalse(names.contains("canvas_batch_search_replace"));
+        assertFalse(names.contains("canvas_open_tool"));
+        assertFalse(names.contains("canvas_add_material_node"));
+        assertFalse(names.contains("canvas_select_nodes"));
+        assertFalse(names.contains("canvas_branch_compare"));
+        assertFalse(names.contains("flow_deep_think"));
 
-        Map<String, Object> createFn = (Map<String, Object>) tools.stream()
-                .map(t -> (Map<String, Object>) t.get("function"))
-                .filter(fn -> "canvas_create_tool_node".equals(fn.get("name")))
-                .findFirst().orElseThrow();
-        Map<String, Object> createProps = (Map<String, Object>) ((Map<String, Object>) createFn.get("parameters")).get("properties");
-        assertTrue(createProps.containsKey("items"), "canvas_create_tool_node must expose heterogeneous items[]");
-        assertTrue(createProps.containsKey("group_label"), "canvas_create_tool_node must expose group_label");
+        // 1. canvas_create_tool_node：剥离 items[] 与 say，保留 material_id/connect_to/展板参数 + 新增 group_subtitle，收紧 caption
+        Map<String, Object> createFn = findToolFunction(tools, "canvas_create_tool_node");
+        Map<String, Object> createParams = (Map<String, Object>) createFn.get("parameters");
+        Map<String, Object> createProps = (Map<String, Object>) createParams.get("properties");
+        assertFalse(createProps.containsKey("items"), "items[] batch array must stay removed");
+        assertFalse(createProps.containsKey("say"), "say must be stripped from canvas_create_tool_node (decoupled to flow_clarify)");
+        assertTrue(createProps.containsKey("material_id"));
+        assertTrue(createProps.containsKey("connect_to"));
+        assertTrue(createProps.containsKey("group_label"));
+        assertTrue(createProps.containsKey("group_subtitle"), "canvas_create_tool_node must expose group_subtitle");
+        assertEquals("string", ((Map<String, Object>) createProps.get("group_subtitle")).get("type"));
+        assertTrue(createProps.containsKey("audio_on"), "canvas_create_tool_node must expose audio_on");
+        assertEquals("boolean", ((Map<String, Object>) createProps.get("audio_on")).get("type"));
+        assertTrue(createProps.containsKey("scale"), "canvas_create_tool_node must expose scale");
+        assertEquals("string", ((Map<String, Object>) createProps.get("scale")).get("type"));
+        String createSubToolDesc = String.valueOf(((Map<String, Object>) createProps.get("sub_tool")).get("description"));
+        String createSubToolSupportedPart = createSubToolDesc.split("不支持")[0];
+        assertTrue(createSubToolSupportedPart.contains("edit/enhance"),
+                "video.process sub_tool must expose edit/enhance");
+        assertFalse(createSubToolSupportedPart.contains("lipsync"),
+                "canvas_create_tool_node sub_tool must not list lipsync as supported");
+        assertFalse(createSubToolSupportedPart.contains("character_drive"),
+                "canvas_create_tool_node sub_tool must not list character_drive as supported");
+        assertFalse(createSubToolSupportedPart.contains("video.crop"),
+                "canvas_create_tool_node sub_tool must not list video.crop as supported");
+        assertTrue(String.valueOf(((Map<String, Object>) createProps.get("caption")).get("description")).contains("勿填caption"));
+        assertTrue(createProps.containsKey("target_group"));
+        assertNull(createParams.get("required"));
+
+        // 1b. canvas_group_manage：新增 subtitle 展板简介
+        Map<String, Object> groupFn = findToolFunction(tools, "canvas_group_manage");
+        Map<String, Object> groupProps = (Map<String, Object>) ((Map<String, Object>) groupFn.get("parameters")).get("properties");
+        assertTrue(groupProps.containsKey("subtitle"), "canvas_group_manage must expose subtitle");
+        assertEquals("string", ((Map<String, Object>) groupProps.get("subtitle")).get("type"));
+
+        // 2. canvas_update_node：剥离 say，新增原子多处局部替换 content_edits + Batch 4 audio_on/scale 与诚实 sub_tool 边界
+        Map<String, Object> updateFn = findToolFunction(tools, "canvas_update_node");
+        Map<String, Object> updateProps = (Map<String, Object>) ((Map<String, Object>) updateFn.get("parameters")).get("properties");
+        assertFalse(updateProps.containsKey("say"));
+        assertTrue(updateProps.containsKey("keep_old_compare"));
+        assertTrue(updateProps.containsKey("caption"));
+        assertTrue(updateProps.containsKey("audio_on"), "canvas_update_node must expose audio_on");
+        assertEquals("boolean", ((Map<String, Object>) updateProps.get("audio_on")).get("type"));
+        assertTrue(updateProps.containsKey("scale"), "canvas_update_node must expose scale");
+        assertEquals("string", ((Map<String, Object>) updateProps.get("scale")).get("type"));
+        String updateSubToolDesc = String.valueOf(((Map<String, Object>) updateProps.get("sub_tool")).get("description"));
+        assertTrue(updateSubToolDesc.contains("edit/enhance"));
+        assertFalse(updateSubToolDesc.contains("lipsync"),
+                "canvas_update_node sub_tool must not contain lipsync");
+        assertFalse(updateSubToolDesc.contains("character_drive"),
+                "canvas_update_node sub_tool must not contain character_drive");
+        assertFalse(updateSubToolDesc.contains("video.crop"),
+                "canvas_update_node sub_tool must not contain video.crop");
+        assertTrue(updateProps.containsKey("content_append"));
+        assertTrue(updateProps.containsKey("content_replace_from"));
+        assertTrue(updateProps.containsKey("content_edits"), "canvas_update_node must expose content_edits");
+        Map<String, Object> editsSchema = (Map<String, Object>) updateProps.get("content_edits");
+        assertEquals("array", editsSchema.get("type"));
+        Map<String, Object> editItemProps = (Map<String, Object>) ((Map<String, Object>) editsSchema.get("items")).get("properties");
+        assertTrue(editItemProps.containsKey("from"));
+        assertTrue(editItemProps.containsKey("to"));
+
+        // 3. flow_clarify：<=20字 + 并发口语出口（含陈述短答）+ visual_swatches 严限色相歧义
+        Map<String, Object> clarifyFn = findToolFunction(tools, "flow_clarify");
+        Map<String, Object> clarifyProps = (Map<String, Object>) ((Map<String, Object>) clarifyFn.get("parameters")).get("properties");
+        assertTrue(clarifyProps.containsKey("visual_swatches"));
+        String clarifyDesc = String.valueOf(clarifyFn.get("description"));
+        assertTrue(clarifyDesc.contains("<=20字"));
+        assertTrue(clarifyDesc.contains("并发"));
+        assertTrue(clarifyDesc.contains("visual_swatches"));
+        String questionDesc = String.valueOf(((Map<String, Object>) clarifyProps.get("question")).get("description"));
+        assertTrue(questionDesc.contains("短答"), "flow_clarify.question must allow concurrent short answers alongside canvas ops");
+
+        // 4. ToolSpec 单一元数据真源校验
+        assertTrue(FlowToolSchemas.isReadOnly("canvas_inspect_nodes"));
+        assertTrue(FlowToolSchemas.isReadOnly("toolbox_analyze_image_style"));
+        assertTrue(FlowToolSchemas.isReadOnly("canvas_search_nodes"));
+        assertFalse(FlowToolSchemas.isReadOnly("canvas_create_tool_node"));
+        assertEquals("落卡中", FlowToolSchemas.stageLabel("canvas_create_tool_node"));
+        assertEquals("读稿中", FlowToolSchemas.stageLabel("canvas_inspect_nodes"));
+        assertEquals("识图中", FlowToolSchemas.stageLabel("toolbox_analyze_image_style"));
+        assertNull(FlowToolSchemas.stageLabel("flow_clarify"));
+        assertEquals(384, FlowToolSchemas.thinkingBudgetHint("canvas_inspect_nodes"));
+        assertEquals(384, FlowToolSchemas.thinkingBudgetHint("toolbox_analyze_image_style"));
+        assertEquals(0, FlowToolSchemas.thinkingBudgetHint("canvas_create_tool_node"));
+        assertNotNull(JobType.WORKSPACE_GENERATE_AUDIO);
     }
 
     @Test
-    void deepThinkJsonParserHandlesFencedJsonAndProseFallback() {
-        String fenced = "```json\n{\"summary\":\"雨夜方案\",\"textCards\":[{\"title\":\"方向一\",\"content\":\"反转结局\"}]}\n```";
-        Map<String, Object> parsed = FlowFastRouterService.parseDeepThinkJson(fenced, "plan_script", "测试", objectMapper);
-        assertEquals("雨夜方案", parsed.get("summary"));
-        assertInstanceOf(List.class, parsed.get("textCards"));
+    void flowVoiceControllerRouteStreamEmitsSseErrorAndAnalyzeImageReturns422OnFailure() {
+        FlowFastRouterService routerService = mock(FlowFastRouterService.class);
+        FlowAsrProxyHandler asrProxyHandler = mock(FlowAsrProxyHandler.class);
+        FlowTraceLogger traceLogger = mock(FlowTraceLogger.class);
+        ProjectAccessGuard accessGuard = mock(ProjectAccessGuard.class);
+        FileController fileController = mock(FileController.class);
+        RoleGuard roleGuard = mock(RoleGuard.class);
 
-        Map<String, Object> refined = FlowFastRouterService.parseDeepThinkJson(
-                "电影级低角度仰拍，@主角林晚 站在雨夜霓虹街角，[区域1] 换成生锈铁门",
-                "refine_prompt",
-                "润色",
+        FlowVoiceController controller = new FlowVoiceController(
+                routerService, asrProxyHandler, traceLogger, accessGuard, fileController, roleGuard
+        );
+
+        // 1. 项目不存在/无权限抛 BusinessException 时：不外抛 500，返回已发 event:error 并 complete 的 SseEmitter
+        doThrow(new BusinessException("NOT_FOUND", "项目不存在")).when(accessGuard).checkProject(999999L);
+        HttpServletResponse resp1 = mock(HttpServletResponse.class);
+        FlowFastRouterService.FlowRouteRequest req1 = new FlowFastRouterService.FlowRouteRequest();
+        req1.setTranscript("删掉#1");
+
+        SseEmitter emitter1 = assertDoesNotThrow(() -> controller.routeStream(999999L, req1, resp1));
+        assertNotNull(emitter1);
+        verify(resp1).setHeader("X-Accel-Buffering", "no");
+        verify(resp1).setHeader("Cache-Control", "no-cache");
+        verify(routerService, never()).routeStream(anyLong(), any(), any(), any());
+
+        // 2. 空请求体校验失败同样走 SSE event:error
+        HttpServletResponse resp2 = mock(HttpServletResponse.class);
+        SseEmitter emitter2 = assertDoesNotThrow(() -> controller.routeStream(10L, null, resp2));
+        assertNotNull(emitter2);
+        verify(routerService, never()).routeStream(eq(10L), any(), any(), any());
+
+        // 3. 合法项目校验通过时委托 routerService.routeStream
+        doNothing().when(accessGuard).checkProject(10L);
+        when(accessGuard.requireUserId()).thenReturn(7L);
+        HttpServletResponse resp3 = mock(HttpServletResponse.class);
+        SseEmitter emitter3 = controller.routeStream(10L, req1, resp3);
+        assertNotNull(emitter3);
+        verify(routerService, times(1)).routeStream(eq(10L), eq(7L), eq(req1), eq(emitter3));
+
+        // 4. /analyze-image：坏图/文件缺失返回 HTTP 422 + {ok:false, error}，成功返回 HTTP 200 + {ok:true, answer}
+        when(fileController.canAccess(eq("workspace/10/missing.png"), any())).thenReturn(true);
+        when(routerService.analyzeStandaloneImageResult("workspace/10/missing.png", "什么风格"))
+                .thenReturn(FlowFastRouterService.ImageAnalysisResult.failure("图片文件不存在或尚未生成完成，无法识图"));
+        FlowVoiceController.AnalyzeImageRequest badImgReq = new FlowVoiceController.AnalyzeImageRequest();
+        badImgReq.setFileRef("workspace/10/missing.png");
+        badImgReq.setQuestion("什么风格");
+        ResponseEntity<Map<String, Object>> errResp = controller.analyzeImage(10L, badImgReq);
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, errResp.getStatusCode());
+        assertNotNull(errResp.getBody());
+        assertEquals(Boolean.FALSE, errResp.getBody().get("ok"));
+        assertTrue(String.valueOf(errResp.getBody().get("error")).contains("不存在"));
+
+        when(fileController.canAccess(eq("workspace/10/ok.png"), any())).thenReturn(true);
+        when(routerService.analyzeStandaloneImageResult("workspace/10/ok.png", "什么风格"))
+                .thenReturn(FlowFastRouterService.ImageAnalysisResult.success("冷暖霓虹对比，低角度广角"));
+        FlowVoiceController.AnalyzeImageRequest okImgReq = new FlowVoiceController.AnalyzeImageRequest();
+        okImgReq.setFileRef("workspace/10/ok.png");
+        okImgReq.setQuestion("什么风格");
+        ResponseEntity<Map<String, Object>> okResp = controller.analyzeImage(10L, okImgReq);
+        assertEquals(HttpStatus.OK, okResp.getStatusCode());
+        assertNotNull(okResp.getBody());
+        assertEquals(Boolean.TRUE, okResp.getBody().get("ok"));
+        assertEquals("冷暖霓虹对比，低角度广角", okResp.getBody().get("answer"));
+    }
+
+    @Test
+    void analyzeStandaloneImageResultDistinguishesMissingEmptyAndVlmFailure() throws Exception {
+        AssetStorage storage = mock(AssetStorage.class);
+        VisualReferenceVlmService vlm = mock(VisualReferenceVlmService.class);
+        FlowFastRouterService svc = newRouterService(storage, vlm);
+
+        // 1. 文件不存在
+        when(storage.exists("workspace/1/404.png")).thenReturn(false);
+        FlowFastRouterService.ImageAnalysisResult missing = svc.analyzeStandaloneImageResult("workspace/1/404.png", "光影");
+        assertFalse(missing.ok());
+        assertNotNull(missing.error());
+
+        // 2. 文件为空（0 字节坏图）
+        when(storage.exists("workspace/1/empty.png")).thenReturn(true);
+        when(storage.get("workspace/1/empty.png")).thenReturn(new ByteArrayInputStream(new byte[0]));
+        FlowFastRouterService.ImageAnalysisResult empty = svc.analyzeStandaloneImageResult("workspace/1/empty.png", "光影");
+        assertFalse(empty.ok());
+        assertTrue(empty.error().contains("空") || empty.error().contains("损坏"));
+
+        // 3. VLM 返回空
+        when(storage.exists("workspace/1/vlm_empty.png")).thenReturn(true);
+        when(storage.get("workspace/1/vlm_empty.png")).thenReturn(new ByteArrayInputStream(new byte[]{1, 2, 3}));
+        when(vlm.analyzeImageStyle(any(), eq("光影"))).thenReturn(Optional.empty());
+        FlowFastRouterService.ImageAnalysisResult vlmEmpty = svc.analyzeStandaloneImageResult("workspace/1/vlm_empty.png", "光影");
+        assertFalse(vlmEmpty.ok());
+
+        // 4. VLM 正常识别
+        when(storage.exists("workspace/1/good.png")).thenReturn(true);
+        when(storage.get("workspace/1/good.png")).thenReturn(new ByteArrayInputStream(new byte[]{1, 2, 3}));
+        when(vlm.analyzeImageStyle(any(), eq("光影"))).thenReturn(Optional.of("冷蓝雨夜逆光"));
+        FlowFastRouterService.ImageAnalysisResult good = svc.analyzeStandaloneImageResult("workspace/1/good.png", "光影");
+        assertTrue(good.ok());
+        assertEquals("冷蓝雨夜逆光", good.answer());
+    }
+
+    @Test
+    void sanitizeSubtitleNeverFabricatesQuestionMarkAndCleansPipesAndLists() {
+        PlatformModelCatalog catalog = new PlatformModelCatalog("", "", "", "", "", "");
+
+        // 1. 原文尾有问号但被截断的是前半段陈述句：严禁强拼伪问号
+        String truncatedDeclarative = FlowFastRouterService.sanitizeSubtitle(
+                "平台支持海螺H3、即梦2.5、通义万相，请问你更想先试哪一个？", 24, catalog);
+        assertEquals("平台支持海螺H3、即梦2.5、通义万相", truncatedDeclarative);
+        assertFalse(truncatedDeclarative.endsWith("？"), "truncated declarative clause must never get a fabricated question mark");
+
+        // 2. 无分句标点的超长问句按码点截断：以省略号收尾而非伪问号
+        String noClauseBreak = FlowFastRouterService.sanitizeSubtitle(
+                "这个雨夜长镜头光影反差非常强烈要不要改成冷青色主调？", 14, catalog);
+        assertTrue(noClauseBreak.endsWith("…"));
+        assertFalse(noClauseBreak.endsWith("？"));
+
+        // 3. 截取窗口内本身是完整问句时保留真实问号
+        String completeQuestion = FlowFastRouterService.sanitizeSubtitle(
+                "你想改色调吗？我可以给你出冷蓝和暖金两版参考图。", 20, catalog);
+        assertEquals("你想改色调吗？", completeQuestion);
+
+        // 4. 清理 Markdown 表格竖线 |、分隔行与行首/行中列表前缀 ` - `
+        String tableAndList = FlowFastRouterService.sanitizeSubtitle(
+                "| 模型 | 速度 |\n|---|---|\n- MiniMax H3 - doubao-seedance-2-5-260628", 40, catalog);
+        assertFalse(tableAndList.contains("|"));
+        assertFalse(tableAndList.contains(" - "));
+        assertTrue(tableAndList.contains("海螺H3"));
+        assertTrue(tableAndList.contains("即梦2.5"));
+
+        // 5. 截断处残留未闭合左括号/破折号自动剥离
+        String unclosedParen = FlowFastRouterService.trimToMaxCodePoints("支持海螺H3（仅限1080P高帧率版本）", 12);
+        assertFalse(unclosedParen.contains("（"));
+        assertTrue(unclosedParen.startsWith("支持海螺H3"));
+    }
+
+    @Test
+    void humanizeInternalModelIdsMapsCatalogSpacesAndDeduplicatesEchoes() {
+        PlatformModelCatalog catalog = new PlatformModelCatalog("", "", "", "", "", "");
+
+        assertEquals("海螺H3", FlowFastRouterService.humanizeInternalModelIds("MiniMax H3", catalog));
+        assertEquals("海螺H3", FlowFastRouterService.humanizeInternalModelIds("海螺H3（MiniMax H3）", catalog));
+        assertEquals("海螺H3", FlowFastRouterService.humanizeInternalModelIds("海螺H3(MiniMax-H3)", catalog));
+        assertEquals("即梦2.5", FlowFastRouterService.humanizeInternalModelIds("即梦2.5（doubao-seedance-2-5-260628）", catalog));
+        assertEquals("NanoBanana", FlowFastRouterService.humanizeInternalModelIds("NanoBanana(nano-banana)", catalog));
+        assertEquals("支持 通义万相。", FlowFastRouterService.humanizeInternalModelIds(
+                "支持 wan3.0-video-prime、alibaba/happywan、qwen4-35b-a3b。", catalog));
+        assertEquals("", FlowFastRouterService.humanizeInternalModelIds("（kimi-k3）", catalog));
+    }
+
+    @Test
+    void buildMessagesPlacesSessionMemoryInStaticPrefixAndDropsGhostAutonomyMode() {
+        FlowFastRouterService svc = newRouterService(mock(AssetStorage.class), mock(VisualReferenceVlmService.class));
+
+        FlowFastRouterService.FlowRouteRequest req = new FlowFastRouterService.FlowRouteRequest();
+        req.setAutonomyMode("director");
+        req.setSessionMemory("【核心目标】赛博雨夜短片\n【创作禁忌】禁用荧光粉");
+        req.setRecentTurns(List.of(Map.of("user", "先建一张主视觉图", "reply", "偏冷蓝还是暖金？")));
+        req.setTopologyText("[画布拓扑]\n#1 主视觉");
+        req.setTranscript("改成冷蓝逆光");
+
+        List<Map<String, Object>> msgs = svc.buildMessages(req, "无", "", "改成冷蓝逆光", null);
+        assertEquals(4, msgs.size());
+        assertEquals("system", msgs.get(0).get("role"));
+        String sysContent = String.valueOf(msgs.get(0).get("content"));
+        assertTrue(sysContent.contains("[创作备忘录]"), "sessionMemory must be placed in static system prefix before recentTurns");
+        assertTrue(sysContent.contains("赛博雨夜短片"));
+
+        assertEquals("user", msgs.get(1).get("role"));
+        assertEquals("先建一张主视觉图", msgs.get(1).get("content"));
+        assertEquals("assistant", msgs.get(2).get("role"));
+
+        String tailUser = String.valueOf(msgs.get(3).get("content"));
+        assertFalse(tailUser.contains("[创作备忘录]"), "sessionMemory must not be duplicated into volatile tail user message");
+        assertFalse(tailUser.contains("[当前模式]"), "ghost autonomyMode must not be injected into prompt");
+        assertFalse(tailUser.contains("director"), "ghost autonomyMode value must not leak into prompt");
+
+        // sanitizeToolArguments 剥离建卡/改卡的 say 字段
+        Map<String, Object> cleanedCreate = svc.sanitizeToolArguments("canvas_create_tool_node", Map.of("tool_id", "text.note", "say", "已建好"));
+        assertFalse(cleanedCreate.containsKey("say"));
+        Map<String, Object> cleanedUpdate = svc.sanitizeToolArguments("canvas_update_node", Map.of("target", "#1", "say", "已改好"));
+        assertFalse(cleanedUpdate.containsKey("say"));
+
+        // resolveThinkingBudget：默认 256，识图/读稿后升至 384
+        assertEquals(256, FlowFastRouterService.resolveThinkingBudget(req));
+        req.setReactSteps(List.of(Map.of("tool_calls", List.of(Map.of("name", "toolbox_analyze_image_style", "result", "冷蓝霓虹")))));
+        assertEquals(384, FlowFastRouterService.resolveThinkingBudget(req));
+        req.setReactSteps(List.of(Map.of("tool_calls", List.of(Map.of("name", "canvas_create_tool_node", "result", "ok")))));
+        assertEquals(256, FlowFastRouterService.resolveThinkingBudget(req));
+
+        // Batch 2.5：故事板起手严格节制（总建卡数 <= 7 张，严禁一次性倾倒 8 张及以上）
+        assertTrue(sysContent.contains("总建卡数 <= 7 张"), "STATIC_SYSTEM_PROMPT must cap single-turn storyboard creation to <= 7 cards");
+        assertTrue(sysContent.contains("严禁一次性倾倒 8 张"));
+
+        // Batch 4：audio_on=false 契约 + video.process 诚实边界（sub_tool 枚举不再列出 lipsync / character_drive）
+        assertTrue(sysContent.contains("audio_on=false"), "STATIC_SYSTEM_PROMPT must document audio_on=false");
+        String subToolEnumLine = sysContent.lines()
+                .filter(line -> line.contains("sub_tool:"))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing sub_tool enum line in STATIC_SYSTEM_PROMPT"));
+        assertTrue(subToolEnumLine.contains("enhance"), "sub_tool enum line must retain enhance");
+        assertFalse(subToolEnumLine.contains("lipsync"), "sub_tool enum must not list lipsync as available");
+        assertFalse(subToolEnumLine.contains("character_drive"), "sub_tool enum must not list character_drive as available");
+    }
+
+    @Test
+    void runCanvasToolNodeRoutesStartFrameWithExtraRefToReferenceMode() throws Exception {
+        WorkspaceWorkflowGraphRepository graphRepo = mock(WorkspaceWorkflowGraphRepository.class);
+        WorkspaceWorkflowVersionRepository verRepo = mock(WorkspaceWorkflowVersionRepository.class);
+        WorkflowSseHub sseHub = mock(WorkflowSseHub.class);
+        GenerationJobRepository jobRepo = mock(GenerationJobRepository.class);
+        JobSubmissionGuard guard = mock(JobSubmissionGuard.class);
+        when(guard.checkAndSubmit(any(), any())).thenAnswer(inv -> {
+            java.util.function.Supplier<?> sup = inv.getArgument(1);
+            return sup.get();
+        });
+        TransactionTemplate tx = mock(TransactionTemplate.class);
+        when(tx.execute(any())).thenAnswer(inv -> {
+            TransactionCallback<?> cb = inv.getArgument(0);
+            return cb.doInTransaction(null);
+        });
+        PersonalizationContextService persCtx = mock(PersonalizationContextService.class);
+        when(persCtx.resolveGenerationDefaults(1L, false)).thenReturn(PersonalizationDtos.GenerationDefaults.EMPTY);
+        when(persCtx.resolveActiveSkillIds(1L, "VIDEO", false)).thenReturn(List.of());
+        when(persCtx.applyToGenerationPrompt(eq(1L), eq("VIDEO"), eq("video.generate"), anyString(), anyBoolean(), eq(false)))
+                .thenAnswer(inv -> inv.getArgument(3));
+
+        AtomicLong jobIdSeq = new AtomicLong(500L);
+        when(jobRepo.save(any())).thenAnswer(inv -> {
+            GenerationJob j = inv.getArgument(0);
+            j.setId(jobIdSeq.getAndIncrement());
+            return j;
+        });
+
+        WorkspaceWorkflowService svc = new WorkspaceWorkflowService(
+                graphRepo, verRepo, sseHub,
+                mock(WorkspaceNodeRepository.class), mock(WorkspaceNodeService.class),
+                mock(AssetRepository.class), mock(AssetStorage.class),
+                jobRepo, guard, objectMapper, new com.aigc.platform.shared.common.SqliteBusyRetry(), tx,
+                mock(AgentLlmClient.class), mock(SkillLibraryRepository.class),
+                persCtx, mock(FileController.class)
+        );
+
+        // 1. hasStartFrame=true 且传 2 张参考图（首帧 + 角色参考）→ 路由到 reference，防止静默丢弃第 2 张角色参考
+        WorkspaceNodeController.RunCanvasToolRequest multiRefReq = new WorkspaceNodeController.RunCanvasToolRequest();
+        multiRefReq.setWfNodeId("node-vid-multi");
+        multiRefReq.setMediaType("VIDEO");
+        multiRefReq.setToolId("video.generate");
+        multiRefReq.setPrompt("@林深 在雨夜回眸");
+        multiRefReq.setHasStartFrame(true);
+        multiRefReq.setHasEndFrame(false);
+        multiRefReq.setAudioOn(false);
+        multiRefReq.setReferenceFileRefs(List.of("workspace/10/start.png", "workspace/10/char_ref.png"));
+        multiRefReq.setReferenceLabels(List.of("@首帧", "@林深定妆照"));
+
+        Map<String, Object> multiOut = svc.runCanvasToolNode(10L, 1L, multiRefReq);
+        assertEquals("reference", multiOut.get("mode"),
+                "hasStartFrame=true with 2 refs must route to reference mode to preserve all refs");
+
+        // 2. hasStartFrame=true 且仅 1 张参考图 → 保持 first-frame
+        WorkspaceNodeController.RunCanvasToolRequest singleStartReq = new WorkspaceNodeController.RunCanvasToolRequest();
+        singleStartReq.setWfNodeId("node-vid-start");
+        singleStartReq.setMediaType("VIDEO");
+        singleStartReq.setToolId("video.generate");
+        singleStartReq.setPrompt("镜头缓慢推进");
+        singleStartReq.setHasStartFrame(true);
+        singleStartReq.setHasEndFrame(false);
+        singleStartReq.setReferenceFileRefs(List.of("workspace/10/start.png"));
+        singleStartReq.setReferenceLabels(List.of("@首帧"));
+
+        Map<String, Object> singleOut = svc.runCanvasToolNode(10L, 1L, singleStartReq);
+        assertEquals("first-frame", singleOut.get("mode"),
+                "hasStartFrame=true with 1 ref must keep first-frame mode");
+
+        // 3. hasStartFrame=true + hasEndFrame=true 且 2 张参考图 → 保持 first-last-frame
+        WorkspaceNodeController.RunCanvasToolRequest flfReq = new WorkspaceNodeController.RunCanvasToolRequest();
+        flfReq.setWfNodeId("node-vid-flf");
+        flfReq.setMediaType("VIDEO");
+        flfReq.setToolId("video.generate");
+        flfReq.setPrompt("从天台穿云落到楼下");
+        flfReq.setHasStartFrame(true);
+        flfReq.setHasEndFrame(true);
+        flfReq.setReferenceFileRefs(List.of("workspace/10/start.png", "workspace/10/end.png"));
+        flfReq.setReferenceLabels(List.of("@首帧", "@尾帧"));
+
+        Map<String, Object> flfOut = svc.runCanvasToolNode(10L, 1L, flfReq);
+        assertEquals("first-last-frame", flfOut.get("mode"),
+                "hasStartFrame + hasEndFrame with 2 refs must keep first-last-frame mode");
+
+        ArgumentCaptor<GenerationJob> jobCap = ArgumentCaptor.forClass(GenerationJob.class);
+        verify(jobRepo, times(3)).save(jobCap.capture());
+        List<GenerationJob> savedJobs = jobCap.getAllValues();
+
+        JsonNode input0 = objectMapper.readTree(savedJobs.get(0).getInput());
+        assertEquals("reference", input0.get("mode").asText());
+        assertFalse(input0.get("audioOn").asBoolean());
+        assertEquals(2, input0.get("referenceFileRefs").size());
+
+        JsonNode input1 = objectMapper.readTree(savedJobs.get(1).getInput());
+        assertEquals("first-frame", input1.get("mode").asText());
+        assertTrue(input1.get("audioOn").asBoolean());
+        assertEquals(1, input1.get("referenceFileRefs").size());
+
+        JsonNode input2 = objectMapper.readTree(savedJobs.get(2).getInput());
+        assertEquals("first-last-frame", input2.get("mode").asText());
+        assertEquals(2, input2.get("referenceFileRefs").size());
+    }
+
+    @Test
+    void flowAsrStandbyTtlAndPreAudio1007SilentRebuildGuard() {
+        assertEquals(15_000L, FlowAsrProxyHandler.STANDBY_ACCEPT_MAX_AGE_MS);
+        assertTrue(FlowAsrProxyHandler.STANDBY_REUSE_MAX_AGE_MS <= 12_000L);
+        assertTrue(FlowAsrProxyHandler.STANDBY_TTL_MS <= 16_000L);
+
+        FlowAsrProxyHandler handler = new FlowAsrProxyHandler(mock(FlowTraceLogger.class), objectMapper);
+        try {
+            WebSocketSession browser = mock(WebSocketSession.class);
+            when(browser.isOpen()).thenReturn(true);
+            when(browser.getAttributes()).thenReturn(Map.of("userId", 1L));
+
+            FlowAsrProxyHandler.UpstreamRelay relay = handler.new UpstreamRelay("sid-1", browser);
+            relay.standbyHit = true;
+
+            // session.update 仅记录不置 hasSentAudio
+            handler.inspectOutgoingMessage(relay, "{\"type\":\"session.update\",\"session\":{}}");
+            assertFalse(relay.hasSentAudio);
+            assertNotNull(relay.lastSessionUpdatePayload);
+
+            // 非 1007 关闭不静默重建
+            assertFalse(handler.shouldRebuildStandbyOnClose(relay, 1000));
+            // 未发音频的 standby 收到 1007 允许静默重建 1 次，且严格限 1 次防死循环
+            assertTrue(handler.shouldRebuildStandbyOnClose(relay, 1007));
+            assertFalse(handler.shouldRebuildStandbyOnClose(relay, 1007));
+
+            // 已发音频后收到 1007 不静默重建
+            FlowAsrProxyHandler.UpstreamRelay audioRelay = handler.new UpstreamRelay("sid-2", browser);
+            audioRelay.standbyHit = true;
+            handler.inspectOutgoingMessage(audioRelay, "{\"type\":\"input_audio_buffer.append\",\"audio\":\"AAA=\"}");
+            assertTrue(audioRelay.hasSentAudio);
+            assertFalse(handler.shouldRebuildStandbyOnClose(audioRelay, 1007));
+
+            // 非 standby 连接不走 standby 重建
+            FlowAsrProxyHandler.UpstreamRelay directRelay = handler.new UpstreamRelay("sid-3", browser);
+            directRelay.standbyHit = false;
+            assertFalse(handler.shouldRebuildStandbyOnClose(directRelay, 1007));
+        } finally {
+            handler.shutdown();
+        }
+    }
+
+    @Test
+    void globalExceptionHandlerSilencesSseAndClientAbortIoExceptions() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+
+        assertNull(handler.handleClientDisconnect(new ClientAbortException("broken pipe")));
+        assertNull(handler.handleClientDisconnect(new AsyncRequestNotUsableException("stream closed")));
+
+        HttpServletRequest sseReq = mock(HttpServletRequest.class);
+        HttpServletResponse sseResp = mock(HttpServletResponse.class);
+        when(sseResp.getContentType()).thenReturn("text/event-stream;charset=UTF-8");
+        when(sseResp.isCommitted()).thenReturn(false);
+        assertNull(handler.handleIoException(new IOException("Connection reset by peer"), sseReq, sseResp));
+
+        HttpServletRequest committedReq = mock(HttpServletRequest.class);
+        HttpServletResponse committedResp = mock(HttpServletResponse.class);
+        when(committedResp.isCommitted()).thenReturn(true);
+        assertNull(handler.handleIoException(new IOException("socket closed"), committedReq, committedResp));
+        assertNull(handler.handleGeneric(new RuntimeException("late error"), committedReq, committedResp));
+
+        // 普通未提交 JSON 请求仍保留统一 500 ErrorResponse（零回归）
+        HttpServletRequest jsonReq = mock(HttpServletRequest.class);
+        HttpServletResponse jsonResp = mock(HttpServletResponse.class);
+        when(jsonResp.isCommitted()).thenReturn(false);
+        when(jsonResp.getContentType()).thenReturn("application/json");
+        ResponseEntity<ErrorResponse> normalErr = handler.handleGeneric(new RuntimeException("boom"), jsonReq, jsonResp);
+        assertNotNull(normalErr);
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, normalErr.getStatusCode());
+        assertNotNull(normalErr.getBody());
+        assertEquals("INTERNAL_ERROR", normalErr.getBody().getCode());
+    }
+
+    private FlowFastRouterService newRouterService(AssetStorage storage, VisualReferenceVlmService vlm) {
+        return new FlowFastRouterService(
+                mock(WorkspaceNodeService.class),
+                mock(ApiKeyResolver.class),
+                storage,
+                vlm,
+                mock(FlowTraceLogger.class),
+                mock(PersonalizationContextService.class),
+                new PlatformModelCatalog("", "", "", "", "", ""),
                 objectMapper
         );
-        assertTrue(String.valueOf(refined.get("refinedPrompt")).contains("@主角林晚"));
-        assertTrue(String.valueOf(refined.get("refinedPrompt")).contains("[区域1]"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> findToolFunction(List<Map<String, Object>> tools, String name) {
+        return tools.stream()
+                .map(t -> (Map<String, Object>) t.get("function"))
+                .filter(fn -> name.equals(fn.get("name")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing tool schema: " + name));
     }
 }

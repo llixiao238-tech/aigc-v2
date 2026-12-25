@@ -9,23 +9,73 @@ import {
   SculptPlayIcon,
 } from './FlowSculptIcons'
 
-/** 轻量全局视频句柄表：供语音 L0 <10ms 「标记」实时读取当前播放头秒数与控制播放/暂停 */
-const activeVideoEls = new Map<string, HTMLVideoElement>()
+/** 轻量全局音视频句柄表：供语音 L0 <10ms 「标记」与播控实时操作视频与音频节点 */
+const activeMediaEls = new Map<string, HTMLMediaElement>()
+/** 画布并发播放视频预算（HeroPreviewStage 并排审看独立，不进入此表） */
+const MAX_CONCURRENT_CANVAS_VIDEOS = 2
+const activeVideoOrder: string[] = []
 
-export function registerNodeVideoEl(nodeId: string, el: HTMLVideoElement | null) {
-  if (el) activeVideoEls.set(nodeId, el)
-  else activeVideoEls.delete(nodeId)
+export function registerNodeMediaEl(nodeId: string, el: HTMLMediaElement | null) {
+  if (el) {
+    activeMediaEls.set(nodeId, el)
+  } else {
+    activeMediaEls.delete(nodeId)
+    const idx = activeVideoOrder.indexOf(nodeId)
+    if (idx >= 0) activeVideoOrder.splice(idx, 1)
+  }
 }
 
-export function getNodeVideoEl(nodeId: string): HTMLVideoElement | null {
-  return activeVideoEls.get(nodeId) || null
+export function pauseNodeMedia(nodeId: string) {
+  const el = activeMediaEls.get(nodeId)
+  if (el && !el.paused) {
+    el.pause()
+  }
+  const idx = activeVideoOrder.indexOf(nodeId)
+  if (idx >= 0) activeVideoOrder.splice(idx, 1)
 }
 
-export function getAnyPlayingVideoNodeId(): string | null {
-  for (const [id, el] of activeVideoEls.entries()) {
+function claimCanvasVideoSlot(nodeId: string) {
+  const existing = activeVideoOrder.indexOf(nodeId)
+  if (existing >= 0) activeVideoOrder.splice(existing, 1)
+  activeVideoOrder.push(nodeId)
+  while (activeVideoOrder.length > MAX_CONCURRENT_CANVAS_VIDEOS) {
+    const oldestId = activeVideoOrder.shift()
+    if (!oldestId || oldestId === nodeId) continue
+    const el = activeMediaEls.get(oldestId)
+    if (el instanceof HTMLVideoElement && !el.paused) {
+      el.pause()
+    }
+  }
+}
+
+function releaseCanvasVideoSlot(nodeId: string) {
+  const idx = activeVideoOrder.indexOf(nodeId)
+  if (idx >= 0) activeVideoOrder.splice(idx, 1)
+}
+
+export function getNodeMediaEl(nodeId: string): HTMLMediaElement | null {
+  return activeMediaEls.get(nodeId) || null
+}
+
+export function getAnyPlayingMediaNodeId(): string | null {
+  for (const [id, el] of activeMediaEls.entries()) {
     if (!el.paused && !el.ended) return id
   }
   return null
+}
+
+/** 兼容既有视频句柄 API 别名 */
+export function registerNodeVideoEl(nodeId: string, el: HTMLVideoElement | null) {
+  registerNodeMediaEl(nodeId, el)
+}
+
+export function getNodeVideoEl(nodeId: string): HTMLVideoElement | null {
+  const el = getNodeMediaEl(nodeId)
+  return el instanceof HTMLVideoElement ? el : null
+}
+
+export function getAnyPlayingVideoNodeId(): string | null {
+  return getAnyPlayingMediaNodeId()
 }
 
 function fmtSec(sec: number): string {
@@ -53,8 +103,9 @@ export default function VideoInlineScrubber({
   markOutSec,
   compact = false,
 }: Props) {
-  const { setNodeVideoMark } = useCanvasGraphStore()
-  const { openWebcamCapture, showToast } = useCanvasUiStore()
+  const setNodeVideoMark = useCanvasGraphStore((s) => s.setNodeVideoMark)
+  const openWebcamCapture = useCanvasUiStore((s) => s.openWebcamCapture)
+  const showToast = useCanvasUiStore((s) => s.showToast)
   const [curTime, setCurTime] = useState(0)
   const [duration, setDuration] = useState(9)
   const [playing, setPlaying] = useState(false)
@@ -66,10 +117,26 @@ export default function VideoInlineScrubber({
     registerNodeVideoEl(nodeId, v)
     const onTime = () => setCurTime(v.currentTime || 0)
     const onMeta = () => {
-      if (Number.isFinite(v.duration) && v.duration > 0) setDuration(v.duration)
+      if (Number.isFinite(v.duration) && v.duration > 0) {
+        setDuration(v.duration)
+        const curNode = useCanvasGraphStore.getState().nodes.find((n) => n.id === nodeId)
+        if (curNode && curNode.mediaDurationSec !== Number(v.duration.toFixed(2))) {
+          useCanvasGraphStore.getState().updateNode(
+            nodeId,
+            { mediaDurationSec: Number(v.duration.toFixed(2)) },
+            { skipUndo: true },
+          )
+        }
+      }
     }
-    const onPlay = () => setPlaying(true)
-    const onPause = () => setPlaying(false)
+    const onPlay = () => {
+      claimCanvasVideoSlot(nodeId)
+      setPlaying(true)
+    }
+    const onPause = () => {
+      releaseCanvasVideoSlot(nodeId)
+      setPlaying(false)
+    }
     v.addEventListener('timeupdate', onTime)
     v.addEventListener('loadedmetadata', onMeta)
     v.addEventListener('play', onPlay)
@@ -88,8 +155,12 @@ export default function VideoInlineScrubber({
     e.stopPropagation()
     const v = videoRef.current
     if (!v) return
-    if (v.paused) void v.play().catch(() => {})
-    else v.pause()
+    if (v.paused) {
+      claimCanvasVideoSlot(nodeId)
+      void v.play().catch(() => releaseCanvasVideoSlot(nodeId))
+    } else {
+      v.pause()
+    }
   }
 
   const seekByClientX = (clientX: number) => {

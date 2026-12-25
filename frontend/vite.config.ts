@@ -99,8 +99,53 @@ function landingDevMiddleware(): Plugin {
   }
 }
 
+/**
+ * 生产构建启用 VITE_MEDIA_CDN_BASE 时，跳过已由 CDN 托管的重型公共媒体目录（避免把 ~1.9GB 拷贝进 dist/），
+ * 同时保留根目录静态文件、brand-logos 与 CSS url() 直接引用的 craft-assets。
+ */
+const CDN_OFFLOAD_PUBLIC_DIRS = new Set([
+  'eyecandy-assets',
+  'vs-assets',
+  'homepage-assets',
+  'glossary-assets',
+  'home-showcase',
+  'home-reels',
+  'models',
+  'skill-covers',
+])
+
+function selectivePublicCopyPlugin(cdnBase: string): Plugin {
+  const publicDir = path.resolve(__dirname, 'public')
+  let outDir = path.resolve(__dirname, 'dist')
+  return {
+    name: 'flow-selective-public-copy',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir)
+    },
+    closeBundle() {
+      if (!cdnBase || !fs.existsSync(publicDir)) return
+      for (const entry of fs.readdirSync(publicDir, { withFileTypes: true })) {
+        if (entry.isDirectory() && CDN_OFFLOAD_PUBLIC_DIRS.has(entry.name)) continue
+        const src = path.join(publicDir, entry.name)
+        const dst = path.join(outDir, entry.name)
+        fs.cpSync(src, dst, { recursive: true })
+      }
+    },
+  }
+}
+
+const HAS_CDN_BASE = Boolean(String(process.env.VITE_MEDIA_CDN_BASE || '').trim())
+
 export default defineConfig({
-  plugins: [react(), landingDevMiddleware()],
+  plugins: [
+    react(),
+    landingDevMiddleware(),
+    ...(HAS_CDN_BASE ? [selectivePublicCopyPlugin(String(process.env.VITE_MEDIA_CDN_BASE || '').trim())] : []),
+  ],
+  build: {
+    copyPublicDir: !HAS_CDN_BASE,
+  },
   server: {
     host: '0.0.0.0',
     port: 5173,

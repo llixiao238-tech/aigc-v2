@@ -11,17 +11,26 @@ import com.aigc.platform.shared.task.GenerationJob;
 import com.aigc.platform.shared.task.GenerationJobRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * 项目服务
@@ -40,7 +49,14 @@ public class ProjectService {
     private final ShotAssetSnapshotRepository snapshotRepository;
     private final CanvasLayoutRepository canvasLayoutRepository;
     private final ScriptRepository scriptRepository;
+    private final WorkspaceWorkflowGraphRepository workspaceWorkflowGraphRepository;
+    private final WorkspaceWorkflowVersionRepository workspaceWorkflowVersionRepository;
+    private final WorkspaceNodeRepository workspaceNodeRepository;
+    private final AssetRepository assetRepository;
     private final ObjectMapper objectMapper;
+
+    @Value("${app.storage.root-dir:data}")
+    private String storageRootDir = "data";
 
     /**
      * 获取当前登录用户 ID（数据隔离），未登录直接抛错
@@ -255,7 +271,7 @@ public class ProjectService {
     }
 
     /**
-     * 彻底删除（仅在回收站中允许）：级联清理剧本、分集、分镜与快照、画布布局、设定。
+     * 彻底删除（仅在回收站中允许）：级联清理剧本、分集、分镜与快照、画布布局、设定及 Flow 工作流画布数据。
      */
     @Transactional
     public void purgeProject(Long id) {
@@ -267,27 +283,137 @@ public class ProjectService {
     }
 
     /**
-     * 删除项目（级联删除剧本、分集及其分镜/快照、画布布局、设定）。
-     * 项目级删除不受「主画布不可删除」保护——整个项目已不存在，主画布分集随之清理，
-     * 避免孤儿分集在 SQLite 复用项目 id 后寄生到新项目。
+     * 删除项目（级联删除剧本、分集及其分镜/快照、画布布局、设定、项目素材、关联任务、Flow 画布工作流图/历史快照、工作台节点及磁盘目录）。
+     * 项目级删除不受「主画布不可删除」保护——整个项目已不存在，所有关联数据库记录与磁盘目录随之彻底清理，
+     * 避免 SQLite 复用已删项目 ID 后将旧画布/快照/任务/文件寄生泄漏给新项目。
      */
     @Transactional
     public void deleteProject(Long id) {
         Project project = getProject(id);
-        scriptRepository.findByProjectId(id).forEach(scriptRepository::delete);
+
+        // 提前收集子实体 ID，用于完整级联清理 generation_job（不影响 token_record 历史账单审计）
+        List<WorkspaceNode> wsNodes = workspaceNodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(id);
+        List<Long> wsNodeIds = wsNodes.stream().map(WorkspaceNode::getId).toList();
+        List<Script> scripts = scriptRepository.findByProjectId(id);
+        List<Long> scriptIds = scripts.stream().map(Script::getId).toList();
         List<Episode> episodes = episodeRepository.findByProjectIdOrderBySortOrderAsc(id);
+        List<Long> episodeIds = episodes.stream().map(Episode::getId).toList();
+        List<Shot> shots = episodeIds.isEmpty() ? List.of() : shotRepository.findByEpisodeIdIn(episodeIds);
+        List<Long> shotIds = shots.stream().map(Shot::getId).toList();
+
+        // 1. 清理该项目及其子实体关联的全部 generation_job，防止 SQLite ID 复用后 nodeRuns 寄生复活
+        deleteJobsForTargets("WF_NODE", List.of(id));
+        deleteJobsForTargets("Project", List.of(id));
+        deleteJobsForTargets("WORKSPACE_NODE", wsNodeIds);
+        deleteJobsForTargets("Script", scriptIds);
+        deleteJobsForTargets("Episode", episodeIds);
+        deleteJobsForTargets("EPISODE", episodeIds);
+        deleteJobsForTargets("Shot", shotIds);
+
+        // 2. 清理该项目归属的 asset 记录（个人常驻库 projectId=null 的资产不受影响）
+        List<Asset> projectAssets = assetRepository.findByScopeInAndProjectId(
+                List.of(Asset.Scope.PROJECT, Asset.Scope.LIBRARY), id);
+        if (!projectAssets.isEmpty()) {
+            assetRepository.deleteAll(projectAssets);
+        }
+
+        // 3. 清理 Flow 工作流历史快照、工作流画布图与工作台正式节点
+        List<WorkspaceWorkflowVersion> wfVersions =
+                workspaceWorkflowVersionRepository.findByProjectIdOrderByCreatedAtDescIdDesc(id);
+        if (!wfVersions.isEmpty()) {
+            workspaceWorkflowVersionRepository.deleteAll(wfVersions);
+        }
+        workspaceWorkflowGraphRepository.findByProjectId(id)
+                .ifPresent(workspaceWorkflowGraphRepository::delete);
+        workspaceNodeRepository.deleteByProjectId(id);
+
+        // 4. 清理传统剧集链路与设定
+        if (!scripts.isEmpty()) {
+            scriptRepository.deleteAll(scripts);
+        }
         if (!episodes.isEmpty()) {
-            List<Long> episodeIds = episodes.stream().map(Episode::getId).toList();
-            List<Shot> shots = shotRepository.findByEpisodeIdIn(episodeIds);
             for (Shot shot : shots) {
                 snapshotRepository.deleteByShotId(shot.getId());
             }
-            shotRepository.deleteByEpisodeIdIn(episodeIds);
+            if (!shots.isEmpty()) {
+                shotRepository.deleteByEpisodeIdIn(episodeIds);
+            }
             episodeIds.forEach(canvasLayoutRepository::deleteByEpisodeId);
             episodeRepository.deleteAll(episodes);
         }
         settingRepository.findByProjectId(id).forEach(settingRepository::delete);
         projectRepository.delete(project);
+
+        // 5. 事务提交后同步清理项目专属磁盘目录（workspace / voice / project / subtitle），严防路径穿越与事务回滚误删
+        final Long projectIdToClean = id;
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    cleanupProjectStorageDirectories(projectIdToClean);
+                }
+            });
+        } else {
+            cleanupProjectStorageDirectories(projectIdToClean);
+        }
+    }
+
+    private void deleteJobsForTargets(String targetType, List<Long> targetIds) {
+        if (targetIds == null || targetIds.isEmpty()) {
+            return;
+        }
+        for (Long tid : targetIds) {
+            if (tid == null) continue;
+            List<GenerationJob> jobs = jobRepository.findByTargetTypeAndTargetIdOrderByCreatedAtDesc(targetType, tid);
+            if (!jobs.isEmpty()) {
+                jobRepository.deleteAll(jobs);
+            }
+        }
+    }
+
+    /**
+     * 安全递归删除项目专属磁盘目录（data/workspace/{id}、data/voice/{id}、data/project/{id}、data/subtitle/{id}）：
+     * - 强校验 projectId 为正整数；
+     * - 对每个目录与子项执行 normalize + startsWith 边界检查并跳过符号链接，杜绝路径穿越；
+     * - 不触碰 personal/、canvas/、library/ 等个人常驻或平台公共资产目录。
+     */
+    private void cleanupProjectStorageDirectories(Long projectId) {
+        if (projectId == null || projectId <= 0) {
+            return;
+        }
+        String safeId = String.valueOf(projectId);
+        Path root = Paths.get(storageRootDir != null && !storageRootDir.isBlank() ? storageRootDir : "data")
+                .toAbsolutePath()
+                .normalize();
+        for (String scope : List.of("workspace", "voice", "project", "subtitle")) {
+            Path scopeDir = root.resolve(scope).normalize();
+            if (!scopeDir.startsWith(root) || scopeDir.equals(root)) {
+                continue;
+            }
+            Path targetDir = scopeDir.resolve(safeId).normalize();
+            if (!targetDir.startsWith(scopeDir) || targetDir.equals(scopeDir)) {
+                continue;
+            }
+            if (Files.isSymbolicLink(targetDir) || !Files.isDirectory(targetDir)) {
+                continue;
+            }
+            try (Stream<Path> walk = Files.walk(targetDir)) {
+                List<Path> paths = walk.sorted(Comparator.reverseOrder()).toList();
+                for (Path p : paths) {
+                    Path norm = p.toAbsolutePath().normalize();
+                    if (!norm.startsWith(targetDir)) {
+                        continue;
+                    }
+                    try {
+                        Files.deleteIfExists(norm);
+                    } catch (IOException ex) {
+                        log.warn("Failed to delete project storage entry {}: {}", norm, ex.getMessage());
+                    }
+                }
+            } catch (IOException ex) {
+                log.warn("Failed to walk project storage dir {}: {}", targetDir, ex.getMessage());
+            }
+        }
     }
 
     /**

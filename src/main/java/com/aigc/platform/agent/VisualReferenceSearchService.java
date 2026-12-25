@@ -3,6 +3,7 @@ package com.aigc.platform.agent;
 import com.aigc.platform.account.SystemApiConfigService;
 import com.aigc.platform.account.SystemApiSlots;
 import com.aigc.platform.shared.common.BusinessException;
+import com.aigc.platform.shared.context.UserContext;
 import com.aigc.platform.shared.storage.AssetStorage;
 import com.aigc.platform.workshop.Asset;
 import com.aigc.platform.workshop.AssetRepository;
@@ -639,9 +640,13 @@ public class VisualReferenceSearchService {
 
     private List<Asset> loadLibraryImageAssets() {
         try {
+            Long currentUid = UserContext.get();
             List<Asset> all = assetRepository.findByScope(Asset.Scope.LIBRARY);
             List<Asset> images = new ArrayList<>();
             for (Asset a : all) {
+                if (a.getOwnerId() != null && !Objects.equals(a.getOwnerId(), currentUid)) {
+                    continue;
+                }
                 String ref = nz(a.getFileRef());
                 if (ref.isEmpty() || ref.startsWith("mock:") || ref.startsWith("http")) continue;
                 String ct = nz(a.getContentType()).toLowerCase(Locale.ROOT);
