@@ -2506,6 +2506,404 @@
   transform: scaleX(1);
 }
 
+.fh-arm-meta-note {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.fh-arm-hero-swatch {
+  display: inline-grid;
+  grid-template-columns: repeat(5, 28px);
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  margin-top: 4px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+
+/* ==================== 动态阈值章节分隔行（>= 24 条的大维度） ==================== */
+.fh-arm-sections-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.fh-arm-section-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fh-arm-section-divider {
+  grid-column: 1 / -1;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fh-arm-section-title {
+  font-size: 11.5px;
+  font-weight: 560;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.58);
+  white-space: nowrap;
+}
+
+.fh-arm-section-count {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.28);
+}
+
+.fh-arm-section-line {
+  flex: 1;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+/* ==================== 07 色彩专属：左侧 4×4 画布同款填充拖动条 + 右侧 3 列色卡 ==================== */
+.fh-arm-color-studio {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  gap: 0;
+  overflow: hidden;
+}
+
+.fh-arm-color-mixer {
+  width: 212px;
+  flex-shrink: 0;
+  padding: 6px 16px 18px 24px;
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.fh-arm-color-mixer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.fh-arm-color-mixer-title {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: rgba(255, 255, 255, 0.48);
+  letter-spacing: 0.02em;
+}
+
+.fh-arm-color-reset {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.55);
+  cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.fh-arm-color-reset:hover {
+  color: #ffffff;
+}
+
+/* 1:1 复刻画布媒体处理节点 FlowFillSlider 拖动条样式 */
+.fh-arm-cslider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.fh-arm-cslider {
+  position: relative;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.048);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  overflow: hidden;
+  cursor: ew-resize;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.fh-arm-cslider:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.fh-arm-cslider.is-active {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.fh-arm-cslider.is-dragging,
+.fh-arm-cslider:focus-visible {
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.fh-arm-cslider-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.14);
+  pointer-events: none;
+  transition: width 140ms var(--fh-ease-expo), background-color 120ms ease;
+}
+
+.fh-arm-cslider.is-dragging .fh-arm-cslider-bar {
+  transition: background-color 120ms ease;
+  background: rgba(255, 255, 255, 0.21);
+}
+
+.fh-arm-cslider:hover .fh-arm-cslider-bar {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.fh-arm-cslider-knob {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2.5px;
+  height: 14px;
+  border-radius: 99px;
+  background: #ffffff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.55);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.fh-arm-cslider-bar.is-tiny .fh-arm-cslider-knob {
+  opacity: 0;
+}
+
+.fh-arm-cslider.is-dragging .fh-arm-cslider-knob {
+  transform: translateY(-50%) scaleY(1.15);
+}
+
+.fh-arm-cslider-ticks {
+  position: absolute;
+  left: 25%;
+  right: 25%;
+  bottom: 3px;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.fh-arm-cslider-ticks i {
+  width: 2px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.fh-arm-cslider-label,
+.fh-arm-cslider-val {
+  position: relative;
+  z-index: 1;
+  font-size: 11.5px;
+  line-height: 1;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.fh-arm-cslider-label {
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.fh-arm-cslider-val {
+  font-weight: 580;
+  color: rgba(255, 255, 255, 0.44);
+  transition: color 140ms ease;
+}
+
+.fh-arm-cslider.is-active .fh-arm-cslider-val {
+  color: #ffffff;
+}
+
+.fh-arm-body.is-color-pane {
+  padding: 6px 24px 18px 18px;
+}
+
+.fh-arm-l2-grid.is-three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 14px;
+}
+
+/* 色彩卡底边：严格 5 等宽主次光学色带 */
+.fh-arm-swatch-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  pointer-events: none;
+  transition: height 180ms var(--fh-ease-expo);
+}
+
+.fh-arm-l2-card:hover .fh-arm-swatch-bar {
+  height: 6px;
+}
+
+/* Hover 0.5px 纯白光学取景器几何辅助线 */
+.fh-arm-vf-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 220ms var(--fh-ease-expo);
+}
+
+.fh-arm-l2-card:hover .fh-arm-vf-svg,
+.fh-arm-l2-card:focus-within .fh-arm-vf-svg {
+  opacity: 0.72;
+}
+
+/* 静态生图模式下对动态词条的极克制轻提示 */
+.fh-arm-motion-tag {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(8, 8, 12, 0.64);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 10px;
+  font-weight: 500;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.fh-arm-l2-card:hover .fh-arm-motion-tag {
+  opacity: 1;
+}
+
+/* ==================== Dock 右侧已选风格缩略图芯片 + 白盒融合按钮 ==================== */
+.fh-agent-sq-tile {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #141418;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 150ms ease, transform 160ms var(--fh-ease-expo);
+}
+
+.fh-agent-sq-tile:hover {
+  border-color: rgba(255, 255, 255, 0.45);
+  transform: translateY(-1px);
+}
+
+.fh-agent-sq-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.fh-agent-sq-rm {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(0, 0, 0, 0.72);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+
+.fh-agent-sq-tile:hover .fh-agent-sq-rm {
+  opacity: 1;
+}
+
+.fh-agent-sq-rm:hover {
+  background: #ffffff;
+  color: #08080a;
+}
+
+.fh-fuse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 11.5px;
+  font-weight: 560;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, transform 160ms ease;
+}
+
+.fh-fuse-btn:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #08080a;
+}
+
+.fh-fuse-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.fh-fuse-revert-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease;
+}
+
+.fh-fuse-revert-btn:hover {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.32);
+}
+
 /* 二级：3/4 列单张代表图画廊 + 居中纯名称 + 悬停中央动效加号 & 右下角打开图标 */
 .fh-arm-l2-grid {
   display: grid;
@@ -3576,6 +3974,33 @@
 
   .fh-arm-rail-item {
     flex: 0 0 54px;
+  }
+
+  .fh-arm-color-studio {
+    flex-direction: column;
+  }
+
+  .fh-arm-color-mixer {
+    width: 100%;
+    padding: 4px 14px 10px;
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex-shrink: 0;
+  }
+
+  .fh-arm-cslider-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .fh-arm-body.is-color-pane {
+    padding: 8px 14px 16px;
+  }
+
+  .fh-arm-l2-grid.is-three-col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
   }
 
   .fh-arm-body {

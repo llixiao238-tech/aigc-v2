@@ -34,6 +34,7 @@ const AccountPage = lazy(loadAccountPage)
 const MyCoursesPanel = lazy(loadMyCoursesPanel)
 const AdminPage = lazy(loadAdminPage)
 const CraftShowcasePage = lazy(loadCraftShowcasePage)
+const StyleAuditPage = lazy(() => import('./pages/home/StyleAuditPage'))
 
 function PageLoading() {
   return (
@@ -301,11 +302,19 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [isAuthed])
 
-  // 独立全幅标杆路由（零入侵业务鉴权，随时直接打开 /craft-showcase 验收）
+  // 独立全幅标杆路由（零入侵业务鉴权，随时直接打开验收）
   if (location.pathname === '/craft-showcase') {
     return (
       <Suspense fallback={<PageLoading />}>
         <CraftShowcasePage />
+      </Suspense>
+    )
+  }
+
+  if (location.pathname === '/style-audit') {
+    return (
+      <Suspense fallback={<PageLoading />}>
+        <StyleAuditPage />
       </Suspense>
     )
   }

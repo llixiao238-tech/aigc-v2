@@ -12,7 +12,6 @@ import { HomeHeroRow, HomeWaterfallBlock } from './HomeFeedCards'
 import type { HomeMediaParams } from './HomeMediaControls'
 import {
   HOME_FEED_BLOCKS,
-  formatAgentRefSnippet,
   type AgentRefPreset,
   type HomeComposerSeed,
   type HomeUserRef,
@@ -40,31 +39,46 @@ interface ToastNotice {
   actionPath?: string
 }
 
-function appendPromptSnippet(current: string, snippet: string): string {
-  const cleanSnippet = snippet.trim()
-  if (!cleanSnippet) return current
-  if (current.includes(cleanSnippet)) return current
-  const trimmed = current.trimEnd()
-  if (!trimmed) return cleanSnippet
-  return `${trimmed}\n${cleanSnippet}`
+const DIM_ORDER: Record<string, number> = {
+  shotSize: 1,
+  angle: 2,
+  composition: 3,
+  lens: 4,
+  movement: 5,
+  lighting: 6,
+  color: 7,
+  vfx: 8,
+  artStyle: 9,
+  editing: 10,
 }
 
-function removePromptSnippet(current: string, snippet: string): string {
-  const cleanSnippet = snippet.trim()
-  if (!cleanSnippet || !current.includes(cleanSnippet)) return current
-  return current
-    .split('\n')
-    .map((line) =>
-      line
-        .split(cleanSnippet)
-        .join('')
-        .replace(/[，,、；;]\s*[，,、；;]+/g, '，')
-        .replace(/^[，,、；;\s]+/, '')
-        .replace(/[，,、；;\s]+$/, '')
-        .trim(),
-    )
+/**
+ * 白盒风格融合：按影视分镜语序（景别/机位/构图 → 镜头/运镜 → 布光/色彩 → 特效/画风/剪辑）
+ * 将用户画面草稿与已选风格词的高服从度指令自然融合为一段完整通顺的中文提示词，供用户在输入框内肉眼审阅与编辑。
+ */
+function buildWhiteboxFusedPrompt(draft: string, presets: AgentRefPreset[]): string {
+  const cleanDraft = draft.trim()
+  if (presets.length === 0) return cleanDraft
+
+  const ordered = [...presets].sort((a, b) => {
+    const oa = DIM_ORDER[a.dimensions[0]] ?? 99
+    const ob = DIM_ORDER[b.dimensions[0]] ?? 99
+    return oa - ob
+  })
+
+  const directives = ordered
+    .map((p) => {
+      const text = (p.promptText || p.description || p.label).trim()
+      return text.replace(/[。；;]+$/, '')
+    })
     .filter(Boolean)
-    .join('\n')
+
+  if (!cleanDraft) {
+    return `${directives.join('；')}。`
+  }
+
+  const normalizedDraft = cleanDraft.replace(/[。；;]+$/, '')
+  return `${normalizedDraft}。影像执行要求：${directives.join('；')}。`
 }
 
 const DEFAULT_MEDIA_PARAMS: HomeMediaParams = {
@@ -94,6 +108,8 @@ export default function HomePage() {
   const [pickedCardId, setPickedCardId] = useState<string | null>(null)
 
   const [prompt, setPrompt] = useState('')
+  const [preMergePrompt, setPreMergePrompt] = useState<string | null>(null)
+  const [fusing, setFusing] = useState(false)
   const [mediaParams, setMediaParams] = useState<HomeMediaParams>(DEFAULT_MEDIA_PARAMS)
   const [userRefs, setUserRefs] = useState<HomeUserRef[]>([])
   const [agentRefIds, setAgentRefIds] = useState<string[]>([])
@@ -419,50 +435,37 @@ export default function HomePage() {
     }, 820)
     window.setTimeout(() => textareaRef.current?.focus(), 60)
 
-    const applyRefMap = (map: Map<string, AgentRefPreset>, isAsync: boolean) => {
+    const applyRefMap = (map: Map<string, AgentRefPreset>) => {
       if (pickReqSeqRef.current !== reqSeq) return
-      const seenGroups = new Set<string>()
+      const seenMutex = new Set<string>()
       const dedupedIds: string[] = []
-      for (const id of seed.agentRefIds) {
-        const preset = map.get(id)
-        if (!preset || seenGroups.has(preset.group)) continue
-        seenGroups.add(preset.group)
-        dedupedIds.push(id)
-        if (dedupedIds.length >= 6) break
+      for (const rawId of seed.agentRefIds) {
+        const preset = map.get(rawId)
+        if (!preset) continue
+        if (preset.mutexGroup) {
+          if (seenMutex.has(preset.mutexGroup)) continue
+          seenMutex.add(preset.mutexGroup)
+        }
+        if (!dedupedIds.includes(preset.id)) {
+          dedupedIds.push(preset.id)
+        }
+        if (dedupedIds.length >= 8) break
       }
       agentRefIdsRef.current = dedupedIds
       setAgentRefIds(dedupedIds)
-      if (!isAsync) {
-        let compiledPrompt = basePrompt
-        for (const id of dedupedIds) {
-          const preset = map.get(id)
-          if (preset) {
-            compiledPrompt = appendPromptSnippet(compiledPrompt, formatAgentRefSnippet(preset))
-          }
-        }
-        setPrompt(compiledPrompt)
-      } else {
-        setPrompt((cur) => {
-          let next = cur
-          for (const id of dedupedIds) {
-            const preset = map.get(id)
-            if (preset) {
-              next = appendPromptSnippet(next, formatAgentRefSnippet(preset))
-            }
-          }
-          return next
-        })
-      }
+      setPreMergePrompt(null)
+      setPrompt(basePrompt)
     }
 
     if (cachedAgentRefMap) {
-      applyRefMap(cachedAgentRefMap, false)
+      applyRefMap(cachedAgentRefMap)
     } else {
       agentRefIdsRef.current = []
       setAgentRefIds([])
+      setPreMergePrompt(null)
       setPrompt(basePrompt)
       if (seed.agentRefIds.length > 0) {
-        void loadAgentRefMap().then((map) => applyRefMap(map, true))
+        void loadAgentRefMap().then((map) => applyRefMap(map))
       }
     }
   }, [])
@@ -522,66 +525,86 @@ export default function HomePage() {
     })
   }, [])
 
-  const handleToggleAgentRef = useCallback((id: string) => {
-    const applyToggle = (map: Map<string, AgentRefPreset>) => {
-      const preset = map.get(id)
-      if (!preset) return
-      const nextSnippet = formatAgentRefSnippet(preset)
-      const currentIds = agentRefIdsRef.current
-      const exists = currentIds.includes(id)
-      if (exists) {
-        const nextIds = currentIds.filter((item) => item !== id)
+  const handleToggleAgentRef = useCallback(
+    (id: string) => {
+      const applyToggle = (map: Map<string, AgentRefPreset>) => {
+        const preset = map.get(id)
+        if (!preset) return
+        const currentIds = agentRefIdsRef.current
+        const exists = currentIds.includes(preset.id)
+        if (exists) {
+          const nextIds = currentIds.filter((item) => item !== preset.id)
+          agentRefIdsRef.current = nextIds
+          setAgentRefIds(nextIds)
+          return
+        }
+        // 同槽互斥优雅平替（如景别、机位高度、镜头焦段、高/低调布光）
+        let replacedLabel: string | null = null
+        let filtered = currentIds
+        if (preset.mutexGroup) {
+          const old = currentIds
+            .map((itemId) => map.get(itemId))
+            .find((item) => item && item.mutexGroup === preset.mutexGroup)
+          if (old) {
+            replacedLabel = old.label
+            filtered = currentIds.filter((itemId) => map.get(itemId)?.mutexGroup !== preset.mutexGroup)
+          }
+        }
+        if (filtered.length >= 8) {
+          showToast('最多同时选择 8 项风格参考')
+          return
+        }
+        const nextIds = [...filtered, preset.id]
         agentRefIdsRef.current = nextIds
         setAgentRefIds(nextIds)
-        setPrompt((p) => removePromptSnippet(removePromptSnippet(p, nextSnippet), preset.promptText))
-        return
-      }
-      // 每个类型仅单选一张卡片：若当前类型已有选中项，自动替换其 ID 与带前缀的提示词片段
-      const replaced = currentIds
-        .map((itemId) => map.get(itemId))
-        .filter((item): item is NonNullable<typeof item> => Boolean(item && item.group === preset.group))
-      const nextIds = [
-        ...currentIds.filter((itemId) => map.get(itemId)?.group !== preset.group),
-        id,
-      ]
-      agentRefIdsRef.current = nextIds
-      setAgentRefIds(nextIds)
-      setPrompt((p) => {
-        let next = p
-        for (const old of replaced) {
-          next = removePromptSnippet(removePromptSnippet(next, formatAgentRefSnippet(old)), old.promptText)
+        setComposerExpanded(true)
+        if (replacedLabel) {
+          showToast(`已将${preset.groupLabel}切换为「${preset.label}」`, undefined, undefined, 2400)
         }
-        return appendPromptSnippet(next, nextSnippet)
-      })
-    }
+      }
 
-    if (cachedAgentRefMap) {
-      applyToggle(cachedAgentRefMap)
-    } else {
-      void loadAgentRefMap().then(applyToggle)
-    }
-  }, [])
+      if (cachedAgentRefMap) {
+        applyToggle(cachedAgentRefMap)
+      } else {
+        void loadAgentRefMap().then(applyToggle)
+      }
+    },
+    [showToast],
+  )
 
   const handleRemoveAgentRef = useCallback((id: string) => {
     const nextIds = agentRefIdsRef.current.filter((item) => item !== id)
     agentRefIdsRef.current = nextIds
     setAgentRefIds(nextIds)
-
-    const applyRemove = (map: Map<string, AgentRefPreset>) => {
-      const preset = map.get(id)
-      if (preset) {
-        setPrompt((p) =>
-          removePromptSnippet(removePromptSnippet(p, formatAgentRefSnippet(preset)), preset.promptText),
-        )
-      }
-    }
-
-    if (cachedAgentRefMap) {
-      applyRemove(cachedAgentRefMap)
-    } else {
-      void loadAgentRefMap().then(applyRemove)
-    }
   }, [])
+
+  const handleFuseAgentRefs = useCallback(async () => {
+    const ids = agentRefIdsRef.current
+    if (ids.length === 0) return
+    setFusing(true)
+    try {
+      const map = await loadAgentRefMap()
+      const presets = ids
+        .map((id) => map.get(id))
+        .filter((p): p is AgentRefPreset => Boolean(p))
+      if (presets.length === 0) return
+      setPreMergePrompt((prev) => (prev === null ? prompt : prev))
+      const fused = buildWhiteboxFusedPrompt(prompt, presets)
+      setPrompt(fused)
+      setComposerExpanded(true)
+      window.setTimeout(() => textareaRef.current?.focus(), 40)
+      showToast(`已融合 ${presets.length} 项影视风格指令，可自由微调`, undefined, undefined, 2600)
+    } finally {
+      setFusing(false)
+    }
+  }, [prompt, showToast])
+
+  const handleRevertFusedPrompt = useCallback(() => {
+    if (preMergePrompt === null) return
+    setPrompt(preMergePrompt)
+    setPreMergePrompt(null)
+    showToast('已还原融合前的原始提示词', undefined, undefined, 2000)
+  }, [preMergePrompt, showToast])
 
   const handleToggleDemoAsUserRef = useCallback(
     (ref: HomeUserRef) => {
@@ -606,6 +629,7 @@ export default function HomePage() {
   const handleClearAll = useCallback(() => {
     pickReqSeqRef.current += 1
     setPrompt('')
+    setPreMergePrompt(null)
     setUserRefs((prev) => {
       prev.forEach((item) => {
         if (item.isLocalObjectUrl) {
@@ -814,6 +838,10 @@ export default function HomePage() {
         onToggleAgentRef={handleToggleAgentRef}
         onRemoveAgentRef={handleRemoveAgentRef}
         onToggleDemoAsUserRef={handleToggleDemoAsUserRef}
+        onFuseAgentRefs={handleFuseAgentRefs}
+        canRevertFuse={preMergePrompt !== null}
+        onRevertFuse={handleRevertFusedPrompt}
+        fusing={fusing}
         fileInputRef={fileInputRef}
         textareaRef={textareaRef}
         submitting={submitting}

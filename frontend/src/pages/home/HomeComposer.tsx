@@ -6,6 +6,8 @@ import {
   Loader2,
   Mic,
   Plus,
+  RotateCcw,
+  Sparkles,
   X,
 } from 'lucide-react'
 import {
@@ -16,6 +18,7 @@ import {
 import { resolveMediaUrl } from '../../lib/mediaUrl'
 import {
   type AgentRefGroupKey,
+  type AgentRefPreset,
   type HomeUserRef,
 } from './homeData'
 import {
@@ -45,6 +48,10 @@ interface HomeComposerProps {
   onToggleAgentRef: (id: string) => void
   onRemoveAgentRef: (id: string) => void
   onToggleDemoAsUserRef: (ref: HomeUserRef) => void
+  onFuseAgentRefs?: () => void
+  canRevertFuse?: boolean
+  onRevertFuse?: () => void
+  fusing?: boolean
   fileInputRef: RefObject<HTMLInputElement>
   textareaRef: RefObject<HTMLTextAreaElement>
   submitting: boolean
@@ -78,7 +85,12 @@ export default function HomeComposer({
   onRemoveUserRef,
   agentRefIds,
   onToggleAgentRef,
+  onRemoveAgentRef,
   onToggleDemoAsUserRef,
+  onFuseAgentRefs,
+  canRevertFuse = false,
+  onRevertFuse,
+  fusing = false,
   fileInputRef,
   textareaRef,
   submitting,
@@ -94,6 +106,25 @@ export default function HomeComposer({
   const [openPop, setOpenPop] = useState<OpenPopover>(null)
   const [agentGroup, setAgentGroup] = useState<AgentRefGroupKey>('lens')
   const [agentDetailPresetId, setAgentDetailPresetId] = useState<string | null>(null)
+  const [agentRefMap, setAgentRefMap] = useState<Map<string, AgentRefPreset> | null>(null)
+
+  useEffect(() => {
+    if (agentRefIds.length === 0 || agentRefMap) return
+    let alive = true
+    void import('./agentRefData').then((mod) => {
+      if (alive) setAgentRefMap(mod.AGENT_REF_MAP)
+    })
+    return () => {
+      alive = false
+    }
+  }, [agentRefIds.length, agentRefMap])
+
+  const selectedPresets = useMemo(() => {
+    if (!agentRefMap || agentRefIds.length === 0) return []
+    return agentRefIds
+      .map((id) => agentRefMap.get(id))
+      .filter((p): p is AgentRefPreset => Boolean(p))
+  }, [agentRefIds, agentRefMap])
   const [listening, setListening] = useState(false)
   const [pulsing, setPulsing] = useState(false)
 
@@ -413,13 +444,49 @@ export default function HomeComposer({
                 )}
               </div>
 
-              {/* 右侧起排：专业影像词库入口（不展示术语缩略图，仅点击打开二级界面） */}
+              {/* 右侧起排：已选风格缩略图芯片 + 专业影像词库入口 */}
               <div className="fh-ref-side is-right" aria-label="风格与影像词库">
                 <div className="fh-ref-list is-right">
+                  {selectedPresets.map((preset) => {
+                    const rawUrl = preset.demos[0]?.url || ''
+                    const thumbUrl = /\.(mp4|webm|mov)(\?|$)/i.test(rawUrl)
+                      ? rawUrl.replace(/\.mp4(\?|$)/i, '.poster.webp$1')
+                      : rawUrl
+                    return (
+                      <div
+                        key={preset.id}
+                        className="fh-agent-sq-tile"
+                        title={`${preset.groupLabel} · ${preset.label}（点击查看详情）`}
+                        onClick={() => {
+                          setAgentDetailPresetId(preset.id)
+                          setOpenPop('agentRef')
+                        }}
+                      >
+                        <img
+                          src={resolveMediaUrl(thumbUrl)}
+                          alt={preset.label}
+                          loading="lazy"
+                          decoding="async"
+                          draggable={false}
+                        />
+                        <button
+                          type="button"
+                          className="fh-agent-sq-rm"
+                          aria-label={`移除 ${preset.label}`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onRemoveAgentRef(preset.id)
+                          }}
+                        >
+                          <X size={9} strokeWidth={2.6} />
+                        </button>
+                      </div>
+                    )
+                  })}
                   <button
                     type="button"
                     className={`fh-agent-menu-btn ${openPop === 'agentRef' ? 'is-open' : ''}`}
-                    title="镜头 · 运镜 · 快门 · 布光 · 影调 · 介质"
+                    title="打开 10 维影视风格词库"
                     aria-label="打开专业影像词库"
                     aria-expanded={openPop === 'agentRef'}
                     aria-haspopup="dialog"
@@ -458,6 +525,33 @@ export default function HomeComposer({
               />
 
               <div className="fh-prompt-aux">
+                {canRevertFuse && onRevertFuse && (
+                  <button
+                    type="button"
+                    className="fh-fuse-revert-btn"
+                    title="还原融合前的原始草稿"
+                    onClick={onRevertFuse}
+                  >
+                    <RotateCcw size={11} strokeWidth={2.1} />
+                    <span>还原原句</span>
+                  </button>
+                )}
+                {agentRefIds.length > 0 && onFuseAgentRefs && (
+                  <button
+                    type="button"
+                    className="fh-fuse-btn"
+                    disabled={fusing}
+                    title="将已选风格指令白盒融合进当前提示词"
+                    onClick={onFuseAgentRefs}
+                  >
+                    {fusing ? (
+                      <Loader2 size={11.5} className="fh-spin" />
+                    ) : (
+                      <Sparkles size={11.5} strokeWidth={2.1} />
+                    )}
+                    <span>融合风格</span>
+                  </button>
+                )}
                 {hasAnyContent && (
                   <button
                     type="button"
@@ -545,6 +639,7 @@ export default function HomeComposer({
             onTogglePreset={onToggleAgentRef}
             userRefUrls={userRefUrls}
             onToggleDemoAsUserRef={onToggleDemoAsUserRef}
+            currentModality={mediaKind}
             onClose={() => {
               setOpenPop(null)
               setAgentDetailPresetId(null)

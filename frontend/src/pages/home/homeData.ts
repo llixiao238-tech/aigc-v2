@@ -48,6 +48,31 @@ export const CINEMA_DIMENSIONS: Array<{
 
 export const CINEMA_DIMENSION_MAP = new Map(CINEMA_DIMENSIONS.map((d) => [d.key, d]))
 
+export interface ColorFilterTags {
+  /** 1=极冷凛冽 | 2=清冷微青 | 3=冷暖对冲 | 4=暖金炽热 */
+  temp: 1 | 2 | 3 | 4
+  /** 1=高明清透 | 2=柔和哑光 | 3=均衡自然 | 4=深黑强反差 */
+  contrast: 1 | 2 | 3 | 4
+  /** 1=无彩/单色 | 2=克制限色 | 3=饱满浓郁 | 4=高纯绚烂 */
+  chroma: 1 | 2 | 3 | 4
+  /** 1=写实原色 | 2=银盐胶片 | 3=复古印染 | 4=先锋异色 */
+  stylization: 1 | 2 | 3 | 4
+}
+
+export type ViewfinderOverlayType =
+  | 'thirds'
+  | 'golden-spiral'
+  | 'center-cross'
+  | 'symmetry-axis'
+  | 'one-point'
+  | 'two-point'
+  | 'diagonal'
+  | 'triangle'
+  | 'frame-in-frame'
+  | 'short-side'
+  | 'lead-room'
+  | 'shot-scale-guide'
+
 export interface AgentRefDemo {
   id: string
   url: string
@@ -62,9 +87,13 @@ export interface AgentRefPreset {
   label: string
   /** 风格层级：基础术语（单维原子概念）/ 混合风格（多维复合美学与高阶技法） */
   tier: StyleTierKey
-  /** 同类关联子类 key（用于详情页底部「同类基础术语」精准关联） */
+  /** 标准化的二级子分类 key（同时承担同槽相关性推荐锚点） */
   vsSubcat?: string
-  /** 涉及的 10 维影视专业标签（单层主标签筛选 + Agent 多维匹配检索） */
+  /** 二级章节中文标题（基础词条 >= 24 的大维度前端显式渲染） */
+  subcatLabel?: string
+  /** 同槽互斥组 key（如 'mutex-shot-size' | 'mutex-elevation' | 'mutex-focal' | 'mutex-light-key'） */
+  mutexGroup?: string
+  /** 涉及的 10 维影视专业标签（严格控制 1~3 个主导维度） */
   dimensions: CinemaDimensionKey[]
   /** 详情页标题正下方的极简副题 */
   tagline: string
@@ -72,12 +101,20 @@ export interface AgentRefPreset {
   summary: string
   /** 三级详情页封面图下方的完整美学解读段落 */
   description: string
-  /** 选中后写入提示词框的纯描述文本（右侧参考只注入文本，不直接引用图片） */
+  /** 高服从度空间/光学/色彩具象指令（供白盒融合或直接注入，禁止机器占位符） */
   promptText: string
+  /** 是否仅适用于动态视频模型（静态生图模型下自动给出轻提示） */
+  motionOnly?: boolean
+  /** 标记新增/待补充专属实拍或动态素材（供 /style-audit 质检页一键筛查） */
+  needsAsset?: boolean
   /** 实景演示图集（demos[0] 为二级代表图与三级封面背景；demos[1..] 为参考卡片） */
   demos: [AgentRefDemo, ...AgentRefDemo[]]
-  /** 色彩 / 光影 / 美学双色光学色标（辅助视觉辨识） */
-  swatch?: [string, string]
+  /** 07 色彩专属：5 等宽主次色标 [第1主色, 第2主色, 辅助过渡色, 暗部基底色, 点睛跳色] */
+  swatch?: [string, string, string, string, string]
+  /** 07 色彩专属：左侧 4 轴 × 4 档离散推子坐标 */
+  colorProfile?: ColorFilterTags
+  /** 01 构图 / 02 景别专属：Hover 0.5px 纯白光学取景器辅助线类型 */
+  overlayType?: ViewfinderOverlayType
 }
 
 export interface HomeUserRef {
