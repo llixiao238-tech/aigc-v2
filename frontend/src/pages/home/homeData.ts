@@ -8,32 +8,42 @@ export type AgentRefGroupKey = 'lens' | 'camera' | 'shutter' | 'light' | 'tone' 
 
 export type StyleTierKey = 'basic' | 'mixed'
 
-export const STYLE_TIERS: Array<{ key: StyleTierKey; label: string; hint: string }> = [
-  { key: 'basic', label: '基础术语', hint: '单一维度的底层影视概念（景别 / 机位 / 构图 / 焦段 / 布光 / 影调）' },
-  { key: 'mixed', label: '混合风格', hint: '多维度复合的成片感觉与技法风格' },
+export const STYLE_TIERS: Array<{ key: StyleTierKey; label: string; shortLabel: string; hint: string }> = [
+  { key: 'basic', label: '基础术语', shortLabel: '基础', hint: '单一维度的底层影视原子语言' },
+  { key: 'mixed', label: '混合风格', shortLabel: '混合', hint: '多维度叠加的复合影视美学与高阶技法' },
 ]
 
 export const STYLE_TIER_MAP = new Map(STYLE_TIERS.map((t) => [t.key, t]))
 
 export type CinemaDimensionKey =
+  | 'composition'
   | 'shotSize'
   | 'angle'
-  | 'composition'
   | 'lens'
   | 'movement'
   | 'lighting'
   | 'color'
-  | 'timeMedium'
+  | 'vfx'
+  | 'artStyle'
+  | 'editing'
 
-export const CINEMA_DIMENSIONS: Array<{ key: CinemaDimensionKey; label: string; hint: string }> = [
-  { key: 'shotSize', label: '景别', hint: '画面装多少（远景 / 中景 / 特写）' },
-  { key: 'angle', label: '机位角度', hint: '从哪儿看（低机位 / 顶拍 / 过肩 / 荷兰角）' },
-  { key: 'composition', label: '构图', hint: '元素怎么摆（对称 / 分屏 / 视差 / 遮挡）' },
-  { key: 'lens', label: '镜头', hint: '焦段与光学（超广 / 鱼眼 / 移轴 / 变焦）' },
-  { key: 'movement', label: '运镜', hint: '摄影机怎么动（推 / 拉 / 摇 / 移 / 环绕 / 手持）' },
-  { key: 'lighting', label: '布光', hint: '光质与光比（硬光 / 剪影 / 聚光 / 薄雾）' },
-  { key: 'color', label: '影调', hint: '色彩与氛围（冷暖 / 漂移 / 梦核 / 末世）' },
-  { key: 'timeMedium', label: '快门与介质', hint: '动态模糊、帧率与载体（慢动作 / 抽帧 / 胶片 / VHS）' },
+export const CINEMA_DIMENSIONS: Array<{
+  key: CinemaDimensionKey
+  code: string
+  label: string
+  en: string
+  hint: string
+}> = [
+  { key: 'composition', code: '01', label: '构图', en: 'COMP', hint: '画面骨架、空间层次与视觉权重分配' },
+  { key: 'shotSize', code: '02', label: '景别', en: 'SHOT', hint: '取景范围与叙事亲疏距离' },
+  { key: 'angle', code: '03', label: '机位', en: 'ANGLE', hint: '拍摄高度、心理压迫感与视点立场' },
+  { key: 'lens', code: '04', label: '镜头', en: 'LENS', hint: '焦段透视、光学画幅与景深控制' },
+  { key: 'movement', code: '05', label: '运镜', en: 'MOVE', hint: '摄影机三维空间运动轨迹与节奏' },
+  { key: 'lighting', code: '06', label: '布光', en: 'LIGHT', hint: '光质明暗、光比反差与空气氛围介质' },
+  { key: 'color', code: '07', label: '色彩', en: 'COLOR', hint: '影视调色、银幕色板与胶片洗印影调' },
+  { key: 'vfx', code: '08', label: '特效', en: 'VFX', hint: '特殊机内技法、快门时间与视效奇观' },
+  { key: 'artStyle', code: '09', label: '画风', en: 'STYLE', hint: '动画、漫画、像素、定格与 3D 视觉媒介' },
+  { key: 'editing', code: '10', label: '剪辑', en: 'EDIT', hint: '镜头衔接语法、转场技巧与视听节奏' },
 ]
 
 export const CINEMA_DIMENSION_MAP = new Map(CINEMA_DIMENSIONS.map((d) => [d.key, d]))
@@ -50,12 +60,12 @@ export interface AgentRefPreset {
   group: AgentRefGroupKey
   groupLabel: string
   label: string
-  /** 风格层级标签：基础术语（单维原子概念）/ 混合风格（多维复合感觉） */
-  tier?: StyleTierKey
-  /** Visual Sandbox 同类关联子类 key（用于详情页底部「相关基础术语」精准关联） */
+  /** 风格层级：基础术语（单维原子概念）/ 混合风格（多维复合美学与高阶技法） */
+  tier: StyleTierKey
+  /** 同类关联子类 key（用于详情页底部「同类基础术语」精准关联） */
   vsSubcat?: string
-  /** 涉及的 8 维影视专业标签（扁平风格库交集筛选 + 详情页轻科普展示） */
-  dimensions?: CinemaDimensionKey[]
+  /** 涉及的 10 维影视专业标签（单层主标签筛选 + Agent 多维匹配检索） */
+  dimensions: CinemaDimensionKey[]
   /** 详情页标题正下方的极简副题 */
   tagline: string
   /** 一句话通俗解释专业名词效果 */
@@ -64,7 +74,7 @@ export interface AgentRefPreset {
   description: string
   /** 选中后写入提示词框的纯描述文本（右侧参考只注入文本，不直接引用图片） */
   promptText: string
-  /** 实景演示图集（demos[0] 为二级代表图与三级封面背景；demos[1..] 为 6+ 张参考卡片，均可预览并作为素材引用） */
+  /** 实景演示图集（demos[0] 为二级代表图与三级封面背景；demos[1..] 为参考卡片） */
   demos: [AgentRefDemo, ...AgentRefDemo[]]
   /** 色彩 / 光影 / 美学双色光学色标（辅助视觉辨识） */
   swatch?: [string, string]

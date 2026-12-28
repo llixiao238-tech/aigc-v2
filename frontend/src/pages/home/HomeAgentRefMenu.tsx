@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -8,7 +9,6 @@ import {
   ChevronRight,
   Plus,
   Search,
-  SlidersHorizontal,
   X,
 } from 'lucide-react'
 import { getFixedViewport } from '../workspace/menuPosition'
@@ -19,7 +19,6 @@ import {
   CINEMA_DIMENSION_MAP,
   CINEMA_DIMENSIONS,
   STYLE_TIER_MAP,
-  STYLE_TIERS,
   type AgentRefGroupKey,
   type AgentRefPreset,
   type CinemaDimensionKey,
@@ -45,6 +44,44 @@ interface HomeAgentRefMenuProps {
   onClose: () => void
 }
 
+type RailSelection = 'all' | CinemaDimensionKey
+type TierFilter = 'all' | StyleTierKey
+
+interface RailItem {
+  key: RailSelection
+  code: string
+  label: string
+  en: string
+  hint: string
+}
+
+const RAIL_ITEMS: RailItem[] = [
+  {
+    key: 'all',
+    code: '00',
+    label: '全部',
+    en: 'ALL',
+    hint: '覆盖 10 大影视专业维度的完整镜头与美学词库',
+  },
+  ...CINEMA_DIMENSIONS.map((d) => ({
+    key: d.key as RailSelection,
+    code: d.code,
+    label: d.label,
+    en: d.en,
+    hint: d.hint,
+  })),
+]
+
+const RAIL_INDEX_MAP = new Map<RailSelection, number>(RAIL_ITEMS.map((item, i) => [item.key, i]))
+
+const TIER_OPTIONS: Array<{ key: TierFilter; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'basic', label: '基础' },
+  { key: 'mixed', label: '混合' },
+]
+
+const SPRING_GLIDE = { type: 'spring' as const, stiffness: 380, damping: 34, mass: 0.85 }
+
 function isVideoMediaUrl(url: string): boolean {
   return /\.(mp4|webm|mov)(\?|$)/i.test(url)
 }
@@ -58,31 +95,23 @@ function getVideoPosterUrl(url: string): string | null {
   return url.replace(/\.mp4(\?|$)/i, '.poster.webp$1')
 }
 
-const FALLBACK_GROUP_DIMS: Record<AgentRefGroupKey, CinemaDimensionKey[]> = {
-  lens: ['lens', 'composition'],
-  camera: ['movement', 'angle'],
-  shutter: ['timeMedium', 'movement'],
-  light: ['lighting'],
-  tone: ['color', 'lighting'],
-  medium: ['timeMedium', 'color'],
+function getPresetDimensions(preset: Pick<AgentRefPreset, 'dimensions'>): CinemaDimensionKey[] {
+  return preset.dimensions && preset.dimensions.length > 0 ? preset.dimensions : ['vfx']
 }
 
-function getPresetDimensions(preset: { dimensions?: CinemaDimensionKey[]; group: AgentRefGroupKey }): CinemaDimensionKey[] {
-  return preset.dimensions && preset.dimensions.length > 0
-    ? preset.dimensions
-    : FALLBACK_GROUP_DIMS[preset.group]
+function getPresetTier(preset: Pick<AgentRefPreset, 'tier'>): StyleTierKey {
+  return preset.tier === 'mixed' ? 'mixed' : 'basic'
 }
 
-function getPresetTier(preset: { tier?: StyleTierKey }): StyleTierKey {
-  return preset.tier === 'basic' ? 'basic' : 'mixed'
-}
-
-// 预计算 436 条词库的小写搜索索引，避免每次敲击重新拼接与遍历维度表
+// 预计算词库小写搜索索引（含 10 维中文/英文名与基础/混合层级），避免每次输入重拼
 const PRESET_SEARCH_HAYSTACK = new Map<string, string>(
   AGENT_REF_PRESETS.map((p) => {
     const tierLabel = STYLE_TIER_MAP.get(getPresetTier(p))?.label ?? ''
     const dimLabels = getPresetDimensions(p)
-      .map((d) => CINEMA_DIMENSION_MAP.get(d)?.label ?? '')
+      .map((d) => {
+        const meta = CINEMA_DIMENSION_MAP.get(d)
+        return meta ? `${meta.label} ${meta.en}` : ''
+      })
       .join(' ')
     const hay = `${p.label} ${p.tagline} ${p.summary} ${p.description} ${p.groupLabel} ${tierLabel} ${dimLabels}`.toLowerCase()
     return [p.id, hay]
@@ -369,9 +398,12 @@ export default function HomeAgentRefMenu({
   const searchInputRef = useRef<HTMLInputElement>(null)
   const bodyScrollRef = useRef<HTMLDivElement>(null)
   const l2WindowRef = useRef<HTMLDivElement>(null)
+  const railScrollRef = useRef<HTMLDivElement>(null)
+  const railBtnRefs = useRef<Map<RailSelection, HTMLButtonElement>>(new Map())
   const assetsSectionRef = useRef<HTMLElement>(null)
   const scrollRafRef = useRef<number | null>(null)
   const sampleCardElRef = useRef<HTMLDivElement | null>(null)
+  const savedL2ScrollTopRef = useRef(0)
 
   const [vp, setVp] = useState(() => getFixedViewport())
   const [detailPresetId, setDetailPresetId] = useState<string | null>(initialDetailPresetId)
@@ -379,9 +411,9 @@ export default function HomeAgentRefMenu({
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
-  const [filterOpen, setFilterOpen] = useState(false)
-  const [activeTier, setActiveTier] = useState<StyleTierKey | null>(null)
-  const [activeDims, setActiveDims] = useState<CinemaDimensionKey[]>([])
+  const [activeDim, setActiveDim] = useState<RailSelection>('all')
+  const [hoveredDim, setHoveredDim] = useState<RailSelection | null>(null)
+  const [activeTier, setActiveTier] = useState<TierFilter>('all')
   const [relatedPage, setRelatedPage] = useState(0)
   const [pinnedIdsSnapshot, setPinnedIdsSnapshot] = useState<string[]>([])
 
@@ -393,9 +425,6 @@ export default function HomeAgentRefMenu({
 
   const selectedIdsRef = useRef(selectedIds)
   selectedIdsRef.current = selectedIds
-
-  const activeDimKey = activeDims.join(',')
-  const activeFilterCount = (activeTier ? 1 : 0) + activeDims.length
 
   // 打开词库弹窗时挂起背景首页 Hero/瀑布流视频，关闭或卸载时恢复
   useEffect(() => {
@@ -419,11 +448,11 @@ export default function HomeAgentRefMenu({
     return () => window.clearTimeout(timer)
   }, [searchQuery])
 
-  // 仅在打开、切换筛选、从详情返回或修改搜索词时刷新置顶快照；当前页点选时不立即跳动重排
+  // 仅在打开、切换标签/层级或修改搜索词时刷新置顶快照；从详情返回或当前页点选时不重排，避免位置跳动
   useEffect(() => {
     if (!open || detailPresetId) return
     setPinnedIdsSnapshot(selectedIdsRef.current)
-  }, [open, activeTier, activeDimKey, detailPresetId, debouncedQuery])
+  }, [open, activeDim, activeTier, debouncedQuery])
 
   // 打开时同步目标状态，并在窗口缩放时保持居中大画幅适配
   useEffect(() => {
@@ -433,27 +462,54 @@ export default function HomeAgentRefMenu({
     setSearchOpen(false)
     setSearchQuery('')
     setDebouncedQuery('')
-    setFilterOpen(false)
-    setActiveTier(null)
-    setActiveDims([])
+    setActiveDim('all')
+    setHoveredDim(null)
+    setActiveTier('all')
+    savedL2ScrollTopRef.current = 0
     const onResize = () => setVp(getFixedViewport())
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [open, initialDetailPresetId])
 
-  // 切换筛选、搜索词或进入/退出三级详情时滚动回到顶部并重置窗口偏移与关联轮播页码
+  // 切换标签/层级或搜索词时回到列表顶部
   useEffect(() => {
-    setHeroScrolled(false)
-    setRelatedPage(0)
+    savedL2ScrollTopRef.current = 0
     setL2ScrollTop(0)
-    if (bodyScrollRef.current) {
+    if (!detailPresetId && bodyScrollRef.current) {
       bodyScrollRef.current.scrollTop = 0
     }
-  }, [open, activeTier, activeDimKey, debouncedQuery, detailPresetId])
+  }, [open, activeDim, activeTier, debouncedQuery])
+
+  // 进入详情页时滚动到详情顶部；从详情页返回列表时恢复之前保存的滚动位置
+  useLayoutEffect(() => {
+    if (!open) return
+    if (detailPresetId) {
+      setHeroScrolled(false)
+      setRelatedPage(0)
+      if (bodyScrollRef.current) {
+        bodyScrollRef.current.scrollTop = 0
+      }
+    } else {
+      const targetTop = savedL2ScrollTopRef.current
+      setL2ScrollTop(targetTop)
+      if (bodyScrollRef.current) {
+        bodyScrollRef.current.scrollTop = targetTop
+      }
+    }
+  }, [open, detailPresetId])
+
+  // 移动端或窄屏下，选中标尺刻度时平滑居中落焦
+  useEffect(() => {
+    if (!open || detailPresetId) return
+    const btn = railBtnRefs.current.get(activeDim)
+    if (btn && railScrollRef.current && railScrollRef.current.scrollWidth > railScrollRef.current.clientWidth + 4) {
+      btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })
+    }
+  }, [open, detailPresetId, activeDim])
 
   useEffect(() => {
     if (searchOpen) {
-      window.setTimeout(() => searchInputRef.current?.focus(), 40)
+      window.setTimeout(() => searchInputRef.current?.focus(), 60)
     }
   }, [searchOpen])
 
@@ -485,30 +541,41 @@ export default function HomeAgentRefMenu({
         scrollRafRef.current = null
       }
     }
-  }, [open, detailPresetId, filterOpen, activeFilterCount])
+  }, [open, detailPresetId, activeDim, activeTier])
 
-  // Escape 层级返回：三级详情 → 搜索栏 → 筛选条 → 关闭二级界面
+  // 键盘交互：Escape 逐层返回；L2 非搜索态支持 ← / → 拧动镜头刻度标尺
   useEffect(() => {
     if (!open) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault()
-      e.stopPropagation()
-      if (detailPresetId) {
-        setDetailPresetId(null)
-      } else if (searchOpen) {
-        setSearchOpen(false)
-        setSearchQuery('')
-        setDebouncedQuery('')
-      } else if (filterOpen) {
-        setFilterOpen(false)
-      } else {
-        onClose()
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (detailPresetId) {
+          setDetailPresetId(null)
+        } else if (searchOpen) {
+          setSearchOpen(false)
+          setSearchQuery('')
+          setDebouncedQuery('')
+        } else {
+          onClose()
+        }
+        return
+      }
+      if (!detailPresetId && !searchOpen && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        const target = e.target as HTMLElement | null
+        if (target?.closest('input, textarea')) return
+        e.preventDefault()
+        const curIdx = RAIL_INDEX_MAP.get(activeDim) ?? 0
+        const nextIdx =
+          e.key === 'ArrowRight'
+            ? (curIdx + 1) % RAIL_ITEMS.length
+            : (curIdx - 1 + RAIL_ITEMS.length) % RAIL_ITEMS.length
+        setActiveDim(RAIL_ITEMS[nextIdx].key)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, detailPresetId, searchOpen, filterOpen, onClose])
+  }, [open, detailPresetId, searchOpen, activeDim, onClose])
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
 
@@ -522,7 +589,7 @@ export default function HomeAgentRefMenu({
     [detailPreset],
   )
 
-  // 单素材「基础术语」详情页：对齐 Visual Sandbox 同类关联，仅展示同一子类的其他基础术语（单排 3 个，多于 3 个支持左右切换）
+  // 单素材「基础术语」详情页：优先展示同子类的其他基础术语，其次同基础维度
   const relatedBasicPresets = useMemo(() => {
     if (!detailPreset || extraDemos.length > 0) return []
     const mySubcat = detailPreset.vsSubcat
@@ -556,30 +623,36 @@ export default function HomeAgentRefMenu({
     [relatedBasicPresets, safeRelatedPage],
   )
 
-  // 全量扁平风格库 + 类型标签（基础术语 / 混合风格） + 8 维度交集（AND）筛选 + 预计算关键词搜索
-  const visiblePresets = useMemo(() => {
+  // 先按主维度 / 搜索词筛出基础池（用于实时计算「全部 / 基础 / 混合」各档精确条数）
+  const dimScopedPresets = useMemo(() => {
     const q = debouncedQuery
-    const base = AGENT_REF_PRESETS.filter((p) => {
-      const pTier = getPresetTier(p)
-      if (activeTier && pTier !== activeTier) return false
-      if (activeDims.length > 0) {
-        const pDims = getPresetDimensions(p)
-        for (const d of activeDims) {
-          if (!pDims.includes(d)) return false
-        }
-      }
+    return AGENT_REF_PRESETS.filter((p) => {
       if (q) {
         const hay = PRESET_SEARCH_HAYSTACK.get(p.id) || ''
         if (!hay.includes(q)) return false
       }
+      if (activeDim !== 'all') {
+        if (!getPresetDimensions(p).includes(activeDim)) return false
+      }
       return true
     })
+  }, [activeDim, debouncedQuery])
+
+  // 再叠加「全部 / 基础 / 混合」正交层级过滤 + 已选中项置顶快照
+  const visiblePresets = useMemo(() => {
+    const base =
+      activeTier === 'all'
+        ? dimScopedPresets
+        : dimScopedPresets.filter((p) => getPresetTier(p) === activeTier)
     if (pinnedIdsSnapshot.length === 0) return base
     const pinnedSet = new Set(pinnedIdsSnapshot)
     return [...base].sort((a, b) => (pinnedSet.has(a.id) ? 0 : 1) - (pinnedSet.has(b.id) ? 0 : 1))
-  }, [activeTier, activeDims, debouncedQuery, pinnedIdsSnapshot])
+  }, [dimScopedPresets, activeTier, pinnedIdsSnapshot])
 
   const handleOpenDetail = useCallback((id: string) => {
+    if (bodyScrollRef.current) {
+      savedL2ScrollTopRef.current = bodyScrollRef.current.scrollTop
+    }
     setDetailPresetId(id)
   }, [])
 
@@ -604,10 +677,7 @@ export default function HomeAgentRefMenu({
   const isMobileVp = vp.width <= 767
   const panelW = isMobileVp
     ? Math.max(300, vp.width - 20)
-    : Math.min(1040, Math.max(360, vp.width - 56))
-  const panelH = isMobileVp
-    ? Math.min(640, Math.max(400, vp.height - 48))
-    : Math.min(540, Math.max(360, vp.height - 72))
+    : Math.min(1060, Math.max(360, vp.width - 56))
 
   // 固定行窗口计算：严格保证桌面端 <= 28 张挂载卡片（4 列 × <=7 行）、移动端 <= 14 张
   const cols = isMobileVp ? 2 : 4
@@ -618,10 +688,17 @@ export default function HomeAgentRefMenu({
   const estCardW = Math.max(80, (effectiveGridW - colGap * (cols - 1)) / cols)
   const estCardH = Math.ceil(estCardW * (9 / 16) + 8 + (isMobileVp ? 19 : 21))
   const cardH = measuredCardH > 40 ? measuredCardH : estCardH
+  // 动态计算刚好完整容纳 2 行卡片（含完整名称与底部呼吸留白）的弹窗高度
+  const chromeH = isMobileVp ? 136 : 156
+  const twoRowPanelH = chromeH + cardH * 2 + rowGap
+  const panelH = Math.min(
+    twoRowPanelH,
+    Math.max(340, vp.height - (isMobileVp ? 48 : 72)),
+  )
   const rowStride = cardH + rowGap
   const totalRows = Math.ceil(visiblePresets.length / cols)
   const totalGridHeight = totalRows > 0 ? totalRows * rowStride - rowGap : 0
-  const maxRowsToMount = cols === 4 ? 7 : 7
+  const maxRowsToMount = 7
   const visibleRowSpan = Math.min(maxRowsToMount, Math.ceil(Math.max(320, l2ViewportH) / rowStride) + 2)
   const startRow = Math.max(0, Math.min(Math.max(0, totalRows - 1), Math.floor(l2ScrollTop / rowStride) - 1))
   const endRow = Math.min(totalRows, startRow + visibleRowSpan)
@@ -630,417 +707,479 @@ export default function HomeAgentRefMenu({
   const windowedPresets = visiblePresets.slice(startIdx, endIdx)
   const offsetY = startRow * rowStride
 
-  const toggleTier = (key: StyleTierKey) => {
-    setActiveTier((prev) => (prev === key ? null : key))
-  }
-
-  const toggleDim = (key: CinemaDimensionKey) => {
-    setActiveDims((prev) =>
-      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
-    )
-  }
-
-  const clearAllFilters = () => {
-    setActiveTier(null)
-    setActiveDims([])
-  }
-
-  const jumpToTierFilter = (key: StyleTierKey) => {
+  const jumpToTier = (tier: StyleTierKey) => {
     setDetailPresetId(null)
-    setActiveTier(key)
-    setActiveDims([])
-    setFilterOpen(true)
+    setActiveDim('all')
+    setActiveTier(tier)
   }
 
-  const jumpToDimFilter = (key: CinemaDimensionKey) => {
+  const jumpToDim = (dim: CinemaDimensionKey) => {
     setDetailPresetId(null)
-    setActiveTier(null)
-    setActiveDims([key])
-    setFilterOpen(true)
+    setActiveDim(dim)
+    setActiveTier('all')
   }
 
   const coverDemo = detailPreset ? detailPreset.demos[0] : null
-  const detailTier = detailPreset ? getPresetTier(detailPreset) : 'mixed'
+  const detailTier = detailPreset ? getPresetTier(detailPreset) : 'basic'
   const detailTierMeta = STYLE_TIER_MAP.get(detailTier)
   const detailDims = detailPreset ? getPresetDimensions(detailPreset) : []
-  const showFilterBar = filterOpen || activeFilterCount > 0
   const hasBelowHeroSection = extraDemos.length > 0 || relatedBasicPresets.length > 0
+  const exposureKey = `${activeDim}-${activeTier}-${debouncedQuery ? 'q' : 'b'}`
 
   return createPortal(
-    <div
-      className="fh-portal-root fh-arm-backdrop fh-portal-pop"
-      style={{ position: 'fixed', inset: 0, zIndex: 320 }}
-      onClick={onClose}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          e.stopPropagation()
-        }
-      }}
-    >
+    <MotionConfig reducedMotion="user">
       <div
-        className="fh-portal-pop fh-arm-panel is-flat"
-        role="dialog"
-        aria-modal="true"
-        aria-label="影像风格词库"
-        style={{
-          width: panelW,
-          height: panelH,
+        className="fh-portal-root fh-arm-backdrop fh-portal-pop"
+        style={{ position: 'fixed', inset: 0, zIndex: 320 }}
+        onClick={onClose}
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) {
+            e.stopPropagation()
+          }
         }}
-        onClick={(e) => e.stopPropagation()}
-        onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="fh-arm-main">
-          {detailPreset ? (
-            <div className="fh-arm-l3-shell">
-              <div className="fh-arm-head is-l3 is-overlay">
-                <div className="fh-arm-head-left">
-                  <button
-                    type="button"
-                    className="fh-arm-back-btn"
-                    onClick={() => setDetailPresetId(null)}
-                  >
-                    <ArrowLeft size={14} strokeWidth={2.1} />
-                    <span>返回</span>
-                  </button>
+        <div
+          className="fh-portal-pop fh-arm-panel is-flat"
+          role="dialog"
+          aria-modal="true"
+          aria-label="影视风格词库"
+          style={{
+            width: panelW,
+            height: panelH,
+          }}
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="fh-arm-main">
+            {detailPreset ? (
+              <div className="fh-arm-l3-shell">
+                <div className="fh-arm-head is-l3 is-overlay">
+                  <div className="fh-arm-head-left">
+                    <button
+                      type="button"
+                      className="fh-arm-back-btn"
+                      onClick={() => setDetailPresetId(null)}
+                    >
+                      <ArrowLeft size={14} strokeWidth={2.1} />
+                      <span>返回</span>
+                    </button>
+                  </div>
+
+                  <div className="fh-arm-head-right">
+                    <button
+                      type="button"
+                      className="fh-arm-icon-btn"
+                      aria-label="关闭窗口"
+                      onClick={onClose}
+                    >
+                      <X size={16} strokeWidth={2} />
+                    </button>
+                  </div>
                 </div>
 
-                <div className="fh-arm-head-right">
-                  <button
-                    type="button"
-                    className="fh-arm-icon-btn"
-                    aria-label="关闭窗口"
-                    onClick={onClose}
-                  >
-                    <X size={16} strokeWidth={2} />
-                  </button>
+                <div
+                  ref={bodyScrollRef}
+                  className="fh-arm-body is-l3"
+                  onScroll={(e) => {
+                    setHeroScrolled(e.currentTarget.scrollTop > 24)
+                  }}
+                >
+                  <header className="fh-arm-ed-hero">
+                    {coverDemo && (
+                      <DemoMedia
+                        className="fh-arm-ed-hero-bg"
+                        url={coverDemo.url}
+                        alt=""
+                        ariaHidden
+                        scrollRootRef={bodyScrollRef}
+                        priorityMode="hero"
+                        order={0}
+                      />
+                    )}
+                    <span className="fh-arm-ed-hero-scrim" aria-hidden="true" />
+                    <div className="fh-arm-ed-hero-content">
+                      <h2 className="fh-arm-ed-title">{detailPreset.label}</h2>
+
+                      {/* 极简纯排印元信息行（无边框胶囊、无冗余图标） */}
+                      <div className="fh-arm-meta-line" aria-label="风格层级与影视维度">
+                        {detailTierMeta && (
+                          <button
+                            type="button"
+                            className="fh-arm-meta-link is-tier"
+                            title={`查看全部「${detailTierMeta.label}」`}
+                            onClick={() => jumpToTier(detailTier)}
+                          >
+                            {detailTierMeta.label}
+                          </button>
+                        )}
+                        {detailDims.map((dk) => {
+                          const meta = CINEMA_DIMENSION_MAP.get(dk)
+                          if (!meta) return null
+                          return (
+                            <span key={dk} className="fh-arm-meta-item">
+                              <span className="fh-arm-meta-dot" aria-hidden="true">
+                                ·
+                              </span>
+                              <button
+                                type="button"
+                                className="fh-arm-meta-link"
+                                title={`查看「${meta.label}」全部词条`}
+                                onClick={() => jumpToDim(dk)}
+                              >
+                                {meta.label}
+                              </button>
+                            </span>
+                          )
+                        })}
+                      </div>
+
+                      <p className="fh-arm-ed-desc">{detailPreset.description}</p>
+                      <button
+                        type="button"
+                        className={`fh-arm-hero-apply ${selectedSet.has(detailPreset.id) ? 'is-selected' : ''}`}
+                        title={
+                          selectedSet.has(detailPreset.id)
+                            ? '从提示词中移除此描述文本'
+                            : '将此效果描述文本加入提示词'
+                        }
+                        onClick={() => onTogglePreset(detailPreset.id)}
+                      >
+                        {selectedSet.has(detailPreset.id) ? (
+                          <>
+                            <Check size={16} strokeWidth={2.5} />
+                            <span>已写入提示词</span>
+                          </>
+                        ) : (
+                          <>
+                            <Plus size={16} strokeWidth={2.2} />
+                            <span>写入提示词</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    {hasBelowHeroSection && (
+                      <button
+                        type="button"
+                        className={`fh-arm-scroll-cue ${heroScrolled ? 'is-hidden' : ''}`}
+                        aria-label={
+                          extraDemos.length > 0 ? '向下滚动查看参考素材' : '向下滚动查看相关基础术语'
+                        }
+                        onClick={() => {
+                          assetsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                        }}
+                      >
+                        <span className="fh-arm-scroll-bar" aria-hidden="true" />
+                      </button>
+                    )}
+                  </header>
+
+                  {extraDemos.length > 0 ? (
+                    <section ref={assetsSectionRef} className="fh-arm-ed-assets" aria-label="更多参考素材">
+                      <div className="fh-arm-ed-assets-head">
+                        <span className="fh-arm-ed-assets-title">更多参考素材（{extraDemos.length}）</span>
+                      </div>
+
+                      <div className="fh-arm-ed-grid is-flat">
+                        {extraDemos.map((demo, idx) => (
+                          <LazyL3DemoCard
+                            key={`${detailPreset.id}-asset-${demo.id}`}
+                            url={demo.url}
+                            alt={demo.caption}
+                            scrollRootRef={bodyScrollRef}
+                            order={idx + 1}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  ) : relatedBasicPresets.length > 0 ? (
+                    <section ref={assetsSectionRef} className="fh-arm-ed-assets" aria-label="相关基础术语">
+                      <div className="fh-arm-ed-assets-head">
+                        <span className="fh-arm-ed-assets-title">
+                          相关基础术语（{relatedBasicPresets.length}）
+                        </span>
+                        {relatedTotalPages > 1 && (
+                          <div className="fh-arm-rel-nav">
+                            <button
+                              type="button"
+                              className="fh-arm-rel-btn"
+                              aria-label="上一组相关术语"
+                              onClick={() =>
+                                setRelatedPage((p) => (p - 1 + relatedTotalPages) % relatedTotalPages)
+                              }
+                            >
+                              <ChevronLeft size={14} strokeWidth={2.2} />
+                            </button>
+                            <span className="fh-arm-rel-page fh-tabular">
+                              {safeRelatedPage + 1} / {relatedTotalPages}
+                            </span>
+                            <button
+                              type="button"
+                              className="fh-arm-rel-btn"
+                              aria-label="下一组相关术语"
+                              onClick={() => setRelatedPage((p) => (p + 1) % relatedTotalPages)}
+                            >
+                              <ChevronRight size={14} strokeWidth={2.2} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="fh-arm-ed-grid is-related-row">
+                        {visibleRelatedBasic.map((rp, idx) => (
+                          <button
+                            key={rp.id}
+                            type="button"
+                            className="fh-arm-related-card"
+                            onClick={() => setDetailPresetId(rp.id)}
+                          >
+                            <div className="fh-arm-asset-media">
+                              <DemoMedia
+                                url={rp.demos[0].url}
+                                alt={rp.label}
+                                scrollRootRef={bodyScrollRef}
+                                order={idx + 1}
+                              />
+                            </div>
+                            <span className="fh-arm-related-label">{rp.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  ) : null}
                 </div>
               </div>
-
-              <div
-                ref={bodyScrollRef}
-                className="fh-arm-body is-l3"
-                onScroll={(e) => {
-                  setHeroScrolled(e.currentTarget.scrollTop > 24)
-                }}
-              >
-                <header className="fh-arm-ed-hero">
-                  {coverDemo && (
-                    <DemoMedia
-                      className="fh-arm-ed-hero-bg"
-                      url={coverDemo.url}
-                      alt=""
-                      ariaHidden
-                      scrollRootRef={bodyScrollRef}
-                      priorityMode="hero"
-                      order={0}
-                    />
-                  )}
-                  <span className="fh-arm-ed-hero-scrim" aria-hidden="true" />
-                  <div className="fh-arm-ed-hero-content">
-                    <h2 className="fh-arm-ed-title">{detailPreset.label}</h2>
-                    <div className="fh-arm-hero-dims" aria-label="风格类型与涉及的影像维度">
-                      {detailTierMeta && (
-                        <button
-                          type="button"
-                          className={`fh-arm-dim-pill ${detailTier === 'basic' ? 'is-tier-basic' : 'is-tier-mixed'}`}
-                          title={`查看所有「${detailTierMeta.label}」`}
-                          onClick={() => jumpToTierFilter(detailTier)}
+            ) : (
+              <>
+                {/* 极简轻盈顶栏：标题 + 淡数字 | 轻柔流光层级切换（全部/基础/混合） | 伸缩搜索 + 关闭 */}
+                <div className="fh-arm-deck-head">
+                  <div className="fh-arm-deck-left">
+                    <span className="fh-arm-term-name">风格库</span>
+                    <div className="fh-arm-readout" aria-live="polite">
+                      <AnimatePresence mode="popLayout" initial={false}>
+                        <motion.span
+                          key={visiblePresets.length}
+                          className="fh-arm-readout-num fh-tabular"
+                          initial={{ opacity: 0, y: 5 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -5 }}
+                          transition={{ duration: 0.16, ease: 'easeOut' }}
                         >
-                          {detailTierMeta.label}
-                        </button>
-                      )}
-                      {detailDims.map((dk) => {
-                        const meta = CINEMA_DIMENSION_MAP.get(dk)
-                        if (!meta) return null
+                          {visiblePresets.length}
+                        </motion.span>
+                      </AnimatePresence>
+                    </div>
+                  </div>
+
+                  <div className="fh-arm-deck-right">
+                    {/* 轻盈无框层级切换：全部 / 基础 / 混合（仅柔光滑行底线，零繁琐装饰） */}
+                    <div
+                      className="fh-arm-tier-switch"
+                      role="radiogroup"
+                      aria-label="按基础术语或混合风格筛选"
+                    >
+                      {TIER_OPTIONS.map((opt) => {
+                        const isActive = activeTier === opt.key
                         return (
                           <button
-                            key={dk}
+                            key={opt.key}
                             type="button"
-                            className="fh-arm-dim-pill"
-                            title={`查看所有涉及「${meta.label}」的风格`}
-                            onClick={() => jumpToDimFilter(dk)}
+                            role="radio"
+                            aria-checked={isActive}
+                            className={`fh-arm-tier-btn ${isActive ? 'is-active' : ''}`}
+                            onClick={() => setActiveTier(opt.key)}
                           >
-                            {meta.label}
+                            <span>{opt.label}</span>
+                            {isActive && (
+                              <motion.span
+                                layoutId="arm-tier-glow"
+                                className="fh-arm-tier-underline"
+                                transition={SPRING_GLIDE}
+                                aria-hidden="true"
+                              />
+                            )}
                           </button>
                         )
                       })}
                     </div>
-                    <p className="fh-arm-ed-desc">{detailPreset.description}</p>
-                    <button
-                      type="button"
-                      className={`fh-arm-hero-apply ${selectedSet.has(detailPreset.id) ? 'is-selected' : ''}`}
-                      title={selectedSet.has(detailPreset.id) ? '从提示词中移除此描述文本' : '将此效果描述文本加入提示词'}
-                      onClick={() => onTogglePreset(detailPreset.id)}
-                    >
-                      {selectedSet.has(detailPreset.id) ? (
-                        <>
-                          <Check size={16} strokeWidth={2.5} />
-                          <span>已写入提示词</span>
-                        </>
-                      ) : (
-                        <>
-                          <Plus size={16} strokeWidth={2.2} />
-                          <span>写入提示词</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  {hasBelowHeroSection && (
-                    <button
-                      type="button"
-                      className={`fh-arm-scroll-cue ${heroScrolled ? 'is-hidden' : ''}`}
-                      aria-label={extraDemos.length > 0 ? '向下滚动查看参考素材' : '向下滚动查看相关基础术语'}
-                      onClick={() => {
-                        assetsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                      }}
-                    >
-                      <span className="fh-arm-scroll-bar" aria-hidden="true" />
-                    </button>
-                  )}
-                </header>
 
-                {extraDemos.length > 0 ? (
-                  <section ref={assetsSectionRef} className="fh-arm-ed-assets" aria-label="更多参考素材">
-                    <div className="fh-arm-ed-assets-head">
-                      <span className="fh-arm-ed-assets-title">更多参考素材（{extraDemos.length}）</span>
-                    </div>
+                    <span className="fh-arm-head-sep" aria-hidden="true" />
 
-                    <div className="fh-arm-ed-grid is-flat">
-                      {extraDemos.map((demo, idx) => (
-                        <LazyL3DemoCard
-                          key={`${detailPreset.id}-asset-${demo.id}`}
-                          url={demo.url}
-                          alt={demo.caption}
-                          scrollRootRef={bodyScrollRef}
-                          order={idx + 1}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                ) : relatedBasicPresets.length > 0 ? (
-                  <section ref={assetsSectionRef} className="fh-arm-ed-assets" aria-label="相关基础术语">
-                    <div className="fh-arm-ed-assets-head">
-                      <span className="fh-arm-ed-assets-title">相关基础术语（{relatedBasicPresets.length}）</span>
-                      {relatedTotalPages > 1 && (
-                        <div className="fh-arm-rel-nav">
+                    {/* 伸缩光学搜索槽 */}
+                    <motion.div
+                      className={`fh-arm-optics-search ${searchOpen ? 'is-open' : ''}`}
+                      animate={{ width: searchOpen ? (isMobileVp ? 150 : 184) : 30 }}
+                      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                    >
+                      <button
+                        type="button"
+                        className="fh-arm-optics-search-btn"
+                        aria-label={searchOpen ? '收起搜索' : '搜索词条'}
+                        title="搜索词条"
+                        onClick={() => {
+                          if (searchOpen && !searchQuery) {
+                            setSearchOpen(false)
+                          } else if (searchOpen && searchQuery) {
+                            searchInputRef.current?.focus()
+                          } else {
+                            setSearchOpen(true)
+                          }
+                        }}
+                      >
+                        <Search size={14} strokeWidth={2} />
+                      </button>
+
+                      {searchOpen && (
+                        <>
+                          <input
+                            ref={searchInputRef}
+                            type="text"
+                            className="fh-arm-optics-search-input"
+                            value={searchQuery}
+                            placeholder={`搜索 ${AGENT_REF_PRESETS.length} 项…`}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                          />
                           <button
                             type="button"
-                            className="fh-arm-rel-btn"
-                            aria-label="上一组相关术语"
-                            onClick={() =>
-                              setRelatedPage((p) => (p - 1 + relatedTotalPages) % relatedTotalPages)
-                            }
+                            className="fh-arm-optics-search-clear"
+                            aria-label="清空并收起搜索"
+                            onClick={() => {
+                              if (searchQuery) {
+                                setSearchQuery('')
+                                setDebouncedQuery('')
+                                searchInputRef.current?.focus()
+                              } else {
+                                setSearchOpen(false)
+                              }
+                            }}
                           >
-                            <ChevronLeft size={14} strokeWidth={2.2} />
+                            <X size={11} strokeWidth={2.4} />
                           </button>
-                          <span className="fh-arm-rel-page fh-tabular">
-                            {safeRelatedPage + 1} / {relatedTotalPages}
-                          </span>
-                          <button
-                            type="button"
-                            className="fh-arm-rel-btn"
-                            aria-label="下一组相关术语"
-                            onClick={() => setRelatedPage((p) => (p + 1) % relatedTotalPages)}
-                          >
-                            <ChevronRight size={14} strokeWidth={2.2} />
-                          </button>
-                        </div>
+                        </>
                       )}
-                    </div>
+                    </motion.div>
 
-                    <div className="fh-arm-ed-grid is-related-row">
-                      {visibleRelatedBasic.map((rp, idx) => (
-                        <button
-                          key={rp.id}
-                          type="button"
-                          className="fh-arm-related-card"
-                          onClick={() => setDetailPresetId(rp.id)}
-                        >
-                          <div className="fh-arm-asset-media">
-                            <DemoMedia
-                              url={rp.demos[0].url}
-                              alt={rp.label}
-                              scrollRootRef={bodyScrollRef}
-                              order={idx + 1}
-                            />
-                          </div>
-                          <span className="fh-arm-related-label">{rp.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                ) : null}
-              </div>
-            </div>
-          ) : (
-            <>
-              {/* 全幅顶栏：影像风格词库 + 实时数量 + 筛选按钮 + 搜索 + 关闭 */}
-              <div className="fh-arm-head">
-                <div className="fh-arm-head-left">
-                  <div className="fh-arm-term-line">
-                    <span className="fh-arm-term-name">影像风格词库</span>
-                    <span className="fh-arm-term-desc">
-                      {activeFilterCount > 0 || debouncedQuery
-                        ? `匹配 ${visiblePresets.length} 项${activeDims.length > 1 ? '（交集）' : ''}`
-                        : `共 ${visiblePresets.length} 种技法与风格`}
-                    </span>
+                    <button
+                      type="button"
+                      className="fh-arm-icon-btn"
+                      aria-label="关闭窗口"
+                      onClick={onClose}
+                    >
+                      <X size={16} strokeWidth={2} />
+                    </button>
                   </div>
                 </div>
 
-                <div className="fh-arm-head-right">
-                  {searchOpen ? (
-                    <div className="fh-arm-search-box">
-                      <Search size={13} className="fh-arm-search-ico" />
-                      <input
-                        ref={searchInputRef}
-                        type="text"
-                        className="fh-arm-search-input"
-                        value={searchQuery}
-                        placeholder={`搜索 ${AGENT_REF_PRESETS.length} 种技法与风格…`}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                      />
-                      {searchQuery && (
+                {/* 轻盈流光导航条：全部 + 10 维影视基础标签（无编号无刻度，仅丝滑追光与柔光底线） */}
+                <div className="fh-arm-rail-wrap">
+                  <div
+                    ref={railScrollRef}
+                    className="fh-arm-rail"
+                    role="tablist"
+                    aria-label="10 大影视基础标签"
+                    onMouseLeave={() => setHoveredDim(null)}
+                  >
+                    {RAIL_ITEMS.map((item) => {
+                      const isActive = activeDim === item.key
+                      const isHovered = hoveredDim === item.key
+
+                      return (
+                        <button
+                          key={item.key}
+                          ref={(node) => {
+                            if (node) railBtnRefs.current.set(item.key, node)
+                            else railBtnRefs.current.delete(item.key)
+                          }}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          title={item.hint}
+                          className={`fh-arm-rail-item ${isActive ? 'is-active' : ''}`}
+                          onMouseEnter={() => setHoveredDim(item.key)}
+                          onClick={() => setActiveDim(item.key)}
+                        >
+                          {isHovered && !isActive && (
+                            <motion.span
+                              layoutId="arm-rail-hover"
+                              className="fh-arm-rail-hover"
+                              transition={{ type: 'spring', stiffness: 460, damping: 38 }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="fh-arm-rail-text">{item.label}</span>
+                          {isActive && (
+                            <motion.span
+                              layoutId="arm-rail-active"
+                              className="fh-arm-rail-bar"
+                              transition={SPRING_GLIDE}
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* 二级正文：固定行窗口化 4 列纯净画廊 */}
+                <div ref={bodyScrollRef} className="fh-arm-body" onScroll={handleL2Scroll}>
+                  {visiblePresets.length > 0 ? (
+                    <div
+                      ref={l2WindowRef}
+                      className="fh-arm-l2-window"
+                      style={{ height: `${totalGridHeight}px` }}
+                    >
+                      <div
+                        className="fh-arm-l2-slice"
+                        style={{ transform: `translate3d(0, ${offsetY}px, 0)` }}
+                      >
+                        <motion.div
+                          key={exposureKey}
+                          initial={{ opacity: 0.78, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                          className="fh-arm-l2-grid is-flat"
+                        >
+                          {windowedPresets.map((preset, localIdx) => (
+                            <L2PresetCard
+                              key={preset.id}
+                              preset={preset}
+                              index={startIdx + localIdx}
+                              isSelected={selectedSet.has(preset.id)}
+                              scrollRootRef={bodyScrollRef}
+                              measureRef={localIdx === 0 ? bindSampleCardRef : undefined}
+                              onOpenDetail={handleOpenDetail}
+                              onTogglePreset={onTogglePreset}
+                            />
+                          ))}
+                        </motion.div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="fh-arm-empty">
+                      <span>当前筛选下暂无词条</span>
+                      {(activeDim !== 'all' || activeTier !== 'all' || debouncedQuery) && (
                         <button
                           type="button"
-                          className="fh-arm-search-clear"
-                          aria-label="清空搜索"
+                          className="fh-arm-empty-reset"
                           onClick={() => {
+                            setActiveDim('all')
+                            setActiveTier('all')
                             setSearchQuery('')
                             setDebouncedQuery('')
                           }}
                         >
-                          <X size={11} strokeWidth={2.4} />
+                          重置视图
                         </button>
                       )}
                     </div>
-                  ) : null}
-
-                  <button
-                    type="button"
-                    className={`fh-arm-filter-btn ${showFilterBar ? 'is-active' : ''} ${activeFilterCount > 0 ? 'has-selection' : ''}`}
-                    aria-expanded={showFilterBar}
-                    title="按基础/混合类型与 8 大影视维度交集筛选"
-                    onClick={() => setFilterOpen((v) => !v)}
-                  >
-                    <SlidersHorizontal size={13} strokeWidth={2.1} />
-                    <span>筛选</span>
-                    {activeFilterCount > 0 && (
-                      <span className="fh-arm-filter-badge fh-tabular">{activeFilterCount}</span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`fh-arm-icon-btn ${searchOpen ? 'is-active' : ''}`}
-                    aria-label="搜索词条"
-                    title="搜索词条"
-                    onClick={() => {
-                      if (searchOpen) {
-                        setSearchOpen(false)
-                        setSearchQuery('')
-                        setDebouncedQuery('')
-                      } else {
-                        setSearchOpen(true)
-                      }
-                    }}
-                  >
-                    <Search size={15} strokeWidth={2} />
-                  </button>
-
-                  <button
-                    type="button"
-                    className="fh-arm-icon-btn"
-                    aria-label="关闭窗口"
-                    onClick={onClose}
-                  >
-                    <X size={16} strokeWidth={2} />
-                  </button>
-                </div>
-              </div>
-
-              {/* 筛选条：左侧「基础术语 / 混合风格」 + 分隔线 + 右侧 8 维度单层交集筛选 */}
-              {showFilterBar && (
-                <div className="fh-arm-dim-bar" role="group" aria-label="按类型与 8 大影视维度交集筛选">
-                  {STYLE_TIERS.map((t) => {
-                    const active = activeTier === t.key
-                    return (
-                      <button
-                        key={t.key}
-                        type="button"
-                        aria-pressed={active}
-                        className={`fh-arm-dim-chip is-tier ${active ? 'is-active' : ''}`}
-                        title={t.hint}
-                        onClick={() => toggleTier(t.key)}
-                      >
-                        {t.label}
-                      </button>
-                    )
-                  })}
-                  <span className="fh-arm-dim-divider" aria-hidden="true" />
-                  {CINEMA_DIMENSIONS.map((d) => {
-                    const active = activeDims.includes(d.key)
-                    return (
-                      <button
-                        key={d.key}
-                        type="button"
-                        aria-pressed={active}
-                        className={`fh-arm-dim-chip ${active ? 'is-active' : ''}`}
-                        title={d.hint}
-                        onClick={() => toggleDim(d.key)}
-                      >
-                        {d.label}
-                      </button>
-                    )
-                  })}
-                  {activeFilterCount > 0 && (
-                    <button
-                      type="button"
-                      className="fh-arm-dim-clear"
-                      onClick={clearAllFilters}
-                    >
-                      清空
-                    </button>
                   )}
                 </div>
-              )}
-
-              {/* 二级正文：固定行窗口化 4 列风格卡片网格（同屏挂载 <= 28 卡，零全量 DOM 爆炸） */}
-              <div ref={bodyScrollRef} className="fh-arm-body" onScroll={handleL2Scroll}>
-                {visiblePresets.length > 0 ? (
-                  <div
-                    ref={l2WindowRef}
-                    className="fh-arm-l2-window"
-                    style={{ height: `${totalGridHeight}px` }}
-                  >
-                    <div
-                      className="fh-arm-l2-grid is-flat fh-arm-l2-slice"
-                      style={{ transform: `translate3d(0, ${offsetY}px, 0)` }}
-                    >
-                      {windowedPresets.map((preset, localIdx) => (
-                        <L2PresetCard
-                          key={preset.id}
-                          preset={preset}
-                          index={startIdx + localIdx}
-                          isSelected={selectedSet.has(preset.id)}
-                          scrollRootRef={bodyScrollRef}
-                          measureRef={localIdx === 0 ? bindSampleCardRef : undefined}
-                          onOpenDetail={handleOpenDetail}
-                          onTogglePreset={onTogglePreset}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="fh-arm-empty">
-                    没有同时符合所选类型与维度的词条，试试减少筛选条件或清空关键词
-                  </div>
-                )}
-              </div>
-            </>
-          )}
+              </>
+            )}
+          </div>
         </div>
       </div>
-    </div>,
+    </MotionConfig>,
     document.body,
   )
 }

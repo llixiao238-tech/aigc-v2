@@ -2126,18 +2126,235 @@
 }
 
 .fh-arm-term-name {
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: #ffffff;
   flex-shrink: 0;
 }
 
-.fh-arm-term-desc {
+/* ==================== 极简呼吸感顶栏 ==================== */
+.fh-arm-deck-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 24px 10px;
+  flex-shrink: 0;
+}
+
+.fh-arm-deck-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.fh-arm-readout {
+  display: inline-flex;
+  align-items: baseline;
+  overflow: hidden;
+  height: 18px;
+}
+
+.fh-arm-readout-num {
+  display: inline-block;
   font-size: 12.5px;
-  font-weight: 400;
-  line-height: 1.45;
-  color: rgba(255, 255, 255, 0.58);
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.36);
+}
+
+.fh-arm-deck-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+/* 轻盈无框层级切换（全部 / 基础 / 混合：仅柔和滑行底线） */
+.fh-arm-tier-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.fh-arm-tier-btn {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 4px 1px 6px;
+  cursor: pointer;
+  color: rgba(255, 255, 255, 0.44);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 180ms ease;
+}
+
+.fh-arm-tier-btn:hover {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.fh-arm-tier-btn.is-active {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.fh-arm-tier-underline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1.5px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.45);
+  pointer-events: none;
+}
+
+.fh-arm-head-sep {
+  width: 1px;
+  height: 13px;
+  background: rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+/* 伸缩光学搜索槽（仅极细底线，干净无冗余框） */
+.fh-arm-optics-search {
+  position: relative;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  border-bottom: 1px solid transparent;
+  transition: border-color 180ms ease;
+}
+
+.fh-arm-optics-search.is-open {
+  border-bottom-color: rgba(255, 255, 255, 0.22);
+}
+
+.fh-arm-optics-search.is-open:focus-within {
+  border-bottom-color: rgba(255, 255, 255, 0.72);
+}
+
+.fh-arm-optics-search-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.62);
+  cursor: pointer;
+  transition: color 180ms ease;
+}
+
+.fh-arm-optics-search-btn:hover,
+.fh-arm-optics-search.is-open .fh-arm-optics-search-btn {
+  color: #ffffff;
+}
+
+.fh-arm-optics-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 12.5px;
+  color: #ffffff;
+  padding-right: 4px;
+}
+
+.fh-arm-optics-search-input::placeholder {
+  color: rgba(255, 255, 255, 0.32);
+}
+
+.fh-arm-optics-search-clear {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.45);
+  cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.fh-arm-optics-search-clear:hover {
+  color: #ffffff;
+}
+
+/* ==================== 轻盈流光导航条（全部 + 10 维基础标签） ==================== */
+.fh-arm-rail-wrap {
+  padding: 0 24px 10px;
+  flex-shrink: 0;
+}
+
+.fh-arm-rail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 38px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.fh-arm-rail-item {
+  position: relative;
+  flex: 1;
+  height: 100%;
+  border: none;
+  background: transparent;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 180ms ease;
+}
+
+.fh-arm-rail-item:hover {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.fh-arm-rail-item.is-active {
+  color: #ffffff;
+  font-weight: 620;
+}
+
+.fh-arm-rail-text {
+  position: relative;
+  z-index: 2;
+}
+
+.fh-arm-rail-hover {
+  position: absolute;
+  inset: 4px 2px;
+  z-index: 0;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.045);
+  pointer-events: none;
+}
+
+.fh-arm-rail-bar {
+  position: absolute;
+  left: 20%;
+  right: 20%;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.55);
+  pointer-events: none;
 }
 
 .fh-arm-back-btn {
@@ -2170,48 +2387,6 @@
   transform: translateX(-2px);
 }
 
-.fh-arm-search-box {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 9px 0 10px;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.fh-arm-search-ico {
-  color: rgba(255, 255, 255, 0.45);
-  flex-shrink: 0;
-}
-
-.fh-arm-search-input {
-  width: 146px;
-  background: transparent;
-  border: none;
-  outline: none;
-  font-size: 12.5px;
-  color: #ffffff;
-}
-
-.fh-arm-search-input::placeholder {
-  color: rgba(255, 255, 255, 0.36);
-}
-
-.fh-arm-search-clear {
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  color: rgba(255, 255, 255, 0.55);
-}
-
-.fh-arm-search-clear:hover {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-}
-
 .fh-arm-icon-btn {
   width: 30px;
   height: 30px;
@@ -2238,7 +2413,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 4px 24px 18px;
+  padding: 6px 24px 18px;
   display: flex;
   flex-direction: column;
   scrollbar-width: thin;
@@ -2265,163 +2440,70 @@
   border-radius: 999px;
 }
 
-/* 二级：全幅 4 列单张代表图画廊 + 8 维度单层交集筛选 */
+/* 二级：全幅 4 列单张代表图画廊 */
 .fh-arm-panel.is-flat {
   flex-direction: column;
 }
 
-.fh-arm-filter-btn {
+/* ==================== L3 详情页：极简纯排印元信息行 ==================== */
+.fh-arm-meta-line {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.04);
-  color: rgba(255, 255, 255, 0.8);
-  font-size: 12.5px;
-  font-weight: 500;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
-}
-
-.fh-arm-filter-btn:hover,
-.fh-arm-filter-btn.is-active {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.28);
-  color: #ffffff;
-}
-
-.fh-arm-filter-btn.has-selection {
-  background: rgba(255, 255, 255, 0.92);
-  border-color: #ffffff;
-  color: #08080a;
-  font-weight: 650;
-}
-
-.fh-arm-filter-badge {
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-  border-radius: 999px;
-  display: inline-grid;
-  place-items: center;
-  background: #08080a;
-  color: #ffffff;
-  font-size: 10.5px;
-  font-weight: 700;
-}
-
-.fh-arm-dim-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  padding: 0 24px 12px;
-  flex-shrink: 0;
-}
-
-.fh-arm-dim-chip {
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.04);
-  color: rgba(255, 255, 255, 0.72);
-  font-size: 12px;
-  font-weight: 500;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-
-.fh-arm-dim-chip:hover {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: rgba(255, 255, 255, 0.26);
-  color: #ffffff;
-}
-
-.fh-arm-dim-chip.is-active {
-  background: #ffffff;
-  border-color: #ffffff;
-  color: #08080a;
-  font-weight: 650;
-}
-
-.fh-arm-dim-divider {
-  width: 1px;
-  height: 18px;
-  margin: 0 2px;
-  background: rgba(255, 255, 255, 0.2);
-  flex-shrink: 0;
-}
-
-.fh-arm-dim-chip.is-tier.is-active {
-  background: rgba(255, 255, 255, 0.94);
-  border-color: rgba(255, 255, 255, 0.94);
-  color: #08080a;
-}
-
-.fh-arm-dim-clear {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: none;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.5);
-  font-size: 12px;
-  transition: color 140ms ease;
-}
-
-.fh-arm-dim-clear:hover {
-  color: #ffffff;
-}
-
-.fh-arm-hero-dims {
-  display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 7px;
+  gap: 4px 8px;
   margin-top: 2px;
 }
 
-.fh-arm-dim-pill {
-  height: 24px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  background: rgba(10, 10, 14, 0.42);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  color: rgba(255, 255, 255, 0.92);
-  font-size: 11.5px;
-  font-weight: 550;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+.fh-arm-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.fh-arm-dim-pill.is-tier-basic {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.48);
+.fh-arm-meta-dot {
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 12px;
+  user-select: none;
+}
+
+.fh-arm-meta-link {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 2px 1px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.82);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+
+.fh-arm-meta-link.is-tier {
   color: #ffffff;
-  font-weight: 650;
+  font-weight: 600;
 }
 
-.fh-arm-dim-pill.is-tier-mixed {
-  background: rgba(255, 255, 255, 0.92);
-  border-color: rgba(255, 255, 255, 0.92);
-  color: #08080a;
-  font-weight: 650;
+.fh-arm-meta-link::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.85);
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 180ms var(--fh-ease-expo);
 }
 
-.fh-arm-dim-pill.is-tier-basic:hover,
-.fh-arm-dim-pill.is-tier-mixed:hover {
-  background: #ffffff;
-  border-color: #ffffff;
-  color: #08080a;
+.fh-arm-meta-link:hover {
+  color: #ffffff;
 }
 
-.fh-arm-dim-pill:hover {
-  background: #ffffff;
-  border-color: #ffffff;
-  color: #08080a;
+.fh-arm-meta-link:hover::after {
+  transform: scaleX(1);
 }
 
 /* 二级：3/4 列单张代表图画廊 + 居中纯名称 + 悬停中央动效加号 & 右下角打开图标 */
@@ -2671,17 +2753,17 @@
   transform: translate(1px, -1px) scale(1.08);
 }
 
-/* 卡片下方：仅居中名称，无任何多余描述 */
+/* 卡片下方：仅居中名称，极简零噪 */
 .fh-arm-l2-label {
   width: 100%;
   background: transparent;
   border: none;
   cursor: pointer;
   text-align: center;
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 560;
   letter-spacing: -0.005em;
-  color: rgba(255, 255, 255, 0.9);
+  color: rgba(255, 255, 255, 0.88);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2696,11 +2778,31 @@
 
 .fh-arm-empty {
   flex: 1;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
   min-height: 220px;
   font-size: 13.5px;
   color: rgba(255, 255, 255, 0.45);
+}
+
+.fh-arm-empty-reset {
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.36);
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: rgba(255, 255, 255, 0.84);
+  cursor: pointer;
+  transition: color 150ms ease, border-color 150ms ease;
+}
+
+.fh-arm-empty-reset:hover {
+  color: #ffffff;
+  border-bottom-color: #ffffff;
 }
 
 /* ============ 三级：全幅背景简介区 + 极简纯图参考素材画廊 ============ */
@@ -3447,6 +3549,33 @@
   .fh-arm-head {
     padding: 12px 14px 10px;
     gap: 10px;
+  }
+
+  .fh-arm-deck-head {
+    padding: 12px 14px 8px;
+    gap: 10px;
+  }
+
+  .fh-arm-tier-switch {
+    gap: 10px;
+  }
+
+  .fh-arm-rail-wrap {
+    padding: 0 14px 8px;
+  }
+
+  .fh-arm-rail {
+    overflow-x: auto;
+    justify-content: flex-start;
+    scrollbar-width: none;
+  }
+
+  .fh-arm-rail::-webkit-scrollbar {
+    display: none;
+  }
+
+  .fh-arm-rail-item {
+    flex: 0 0 54px;
   }
 
   .fh-arm-body {
