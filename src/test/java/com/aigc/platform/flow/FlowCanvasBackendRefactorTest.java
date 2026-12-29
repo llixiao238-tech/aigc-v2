@@ -4,6 +4,7 @@ import com.aigc.platform.account.PlatformModelCatalog;
 import com.aigc.platform.account.RoleGuard;
 import com.aigc.platform.agent.AgentLlmClient;
 import com.aigc.platform.agent.VisualReferenceVlmService;
+import com.aigc.platform.agent.WorkspaceGenerateAudioJobHandler;
 import com.aigc.platform.personalization.PersonalizationContextService;
 import com.aigc.platform.personalization.PersonalizationDtos;
 import com.aigc.platform.shared.common.BusinessException;
@@ -21,6 +22,7 @@ import com.aigc.platform.skills.SkillLibraryRepository;
 import com.aigc.platform.workshop.AssetRepository;
 import com.aigc.platform.workshop.ProjectAccessGuard;
 import com.aigc.platform.workshop.WorkflowSseHub;
+import com.aigc.platform.workshop.WorkspaceNode;
 import com.aigc.platform.workshop.WorkspaceNodeController;
 import com.aigc.platform.workshop.WorkspaceNodeRepository;
 import com.aigc.platform.workshop.WorkspaceNodeService;
@@ -235,17 +237,19 @@ class FlowCanvasBackendRefactorTest {
         assertFalse(names.contains("canvas_branch_compare"));
         assertFalse(names.contains("flow_deep_think"));
 
-        // 1. canvas_create_tool_node：剥离 items[] 与 say，保留 material_id/connect_to/展板参数 + 新增 group_subtitle，收紧 caption
+        // 1. canvas_create_tool_node：剥离 items[]/say/group_subtitle/group_header_style，保留 material_id/connect_to/group_label/board_desc/doc_kind，收紧 caption
         Map<String, Object> createFn = findToolFunction(tools, "canvas_create_tool_node");
         Map<String, Object> createParams = (Map<String, Object>) createFn.get("parameters");
         Map<String, Object> createProps = (Map<String, Object>) createParams.get("properties");
         assertFalse(createProps.containsKey("items"), "items[] batch array must stay removed");
         assertFalse(createProps.containsKey("say"), "say must be stripped from canvas_create_tool_node (decoupled to flow_clarify)");
+        assertFalse(createProps.containsKey("group_subtitle"), "group_subtitle must stay removed (pure tray flat group)");
+        assertFalse(createProps.containsKey("group_header_style"), "group_header_style must stay removed (pure tray flat group)");
         assertTrue(createProps.containsKey("material_id"));
         assertTrue(createProps.containsKey("connect_to"));
         assertTrue(createProps.containsKey("group_label"));
-        assertTrue(createProps.containsKey("group_subtitle"), "canvas_create_tool_node must expose group_subtitle");
-        assertEquals("string", ((Map<String, Object>) createProps.get("group_subtitle")).get("type"));
+        assertFalse(createProps.containsKey("board_desc"), "board_desc must be removed for parameter orthogonality");
+        assertTrue(createProps.containsKey("doc_kind"), "canvas_create_tool_node must expose doc_kind (doc | table)");
         assertTrue(createProps.containsKey("audio_on"), "canvas_create_tool_node must expose audio_on");
         assertEquals("boolean", ((Map<String, Object>) createProps.get("audio_on")).get("type"));
         assertTrue(createProps.containsKey("scale"), "canvas_create_tool_node must expose scale");
@@ -260,22 +264,25 @@ class FlowCanvasBackendRefactorTest {
                 "canvas_create_tool_node sub_tool must not list character_drive as supported");
         assertFalse(createSubToolSupportedPart.contains("video.crop"),
                 "canvas_create_tool_node sub_tool must not list video.crop as supported");
-        assertTrue(String.valueOf(((Map<String, Object>) createProps.get("caption")).get("description")).contains("勿填caption"));
-        assertTrue(createProps.containsKey("target_group"));
+        assertFalse(createProps.containsKey("caption"), "canvas_create_tool_node must not expose caption");
+        assertFalse(createProps.containsKey("group_surface"), "canvas_create_tool_node must not expose group_surface");
+        assertFalse(createProps.containsKey("target_group"), "target_group must be removed (use canvas_group_manage for existing groups)");
         assertNull(createParams.get("required"));
 
-        // 1b. canvas_group_manage：新增 subtitle 展板简介
+        // 1b. canvas_group_manage：纯托盘单层分组，剔除 subtitle / header_style / surface，新增确定性 layout
         Map<String, Object> groupFn = findToolFunction(tools, "canvas_group_manage");
         Map<String, Object> groupProps = (Map<String, Object>) ((Map<String, Object>) groupFn.get("parameters")).get("properties");
-        assertTrue(groupProps.containsKey("subtitle"), "canvas_group_manage must expose subtitle");
-        assertEquals("string", ((Map<String, Object>) groupProps.get("subtitle")).get("type"));
+        assertFalse(groupProps.containsKey("subtitle"), "canvas_group_manage must not expose parasitic subtitle");
+        assertFalse(groupProps.containsKey("header_style"), "canvas_group_manage must not expose parasitic header_style");
+        assertFalse(groupProps.containsKey("surface"), "canvas_group_manage must not expose surface");
+        assertTrue(groupProps.containsKey("layout"), "canvas_group_manage must expose deterministic layout (auto|horizontal|vertical|grid)");
 
-        // 2. canvas_update_node：剥离 say，新增原子多处局部替换 content_edits + Batch 4 audio_on/scale 与诚实 sub_tool 边界
+        // 2. canvas_update_node：剥离 say / caption，新增原子多处局部替换 content_edits + Batch 4 audio_on/scale 与诚实 sub_tool 边界
         Map<String, Object> updateFn = findToolFunction(tools, "canvas_update_node");
         Map<String, Object> updateProps = (Map<String, Object>) ((Map<String, Object>) updateFn.get("parameters")).get("properties");
         assertFalse(updateProps.containsKey("say"));
         assertTrue(updateProps.containsKey("keep_old_compare"));
-        assertTrue(updateProps.containsKey("caption"));
+        assertFalse(updateProps.containsKey("caption"), "canvas_update_node must not expose caption");
         assertTrue(updateProps.containsKey("audio_on"), "canvas_update_node must expose audio_on");
         assertEquals("boolean", ((Map<String, Object>) updateProps.get("audio_on")).get("type"));
         assertTrue(updateProps.containsKey("scale"), "canvas_update_node must expose scale");
@@ -289,7 +296,8 @@ class FlowCanvasBackendRefactorTest {
         assertFalse(updateSubToolDesc.contains("video.crop"),
                 "canvas_update_node sub_tool must not contain video.crop");
         assertTrue(updateProps.containsKey("content_append"));
-        assertTrue(updateProps.containsKey("content_replace_from"));
+        assertFalse(updateProps.containsKey("prompt_append"), "prompt_append must be removed to avoid conflicting lighting appends");
+        assertFalse(updateProps.containsKey("content_replace_from"), "content_replace_from must be removed (covered by content_edits)");
         assertTrue(updateProps.containsKey("content_edits"), "canvas_update_node must expose content_edits");
         Map<String, Object> editsSchema = (Map<String, Object>) updateProps.get("content_edits");
         assertEquals("array", editsSchema.get("type"));
@@ -311,7 +319,8 @@ class FlowCanvasBackendRefactorTest {
         // 4. ToolSpec 单一元数据真源校验
         assertTrue(FlowToolSchemas.isReadOnly("canvas_inspect_nodes"));
         assertTrue(FlowToolSchemas.isReadOnly("toolbox_analyze_image_style"));
-        assertTrue(FlowToolSchemas.isReadOnly("canvas_search_nodes"));
+        // canvas_search_nodes 默认 pull_from_vault=true 会落卡改画布，严禁标为只读以免误触发重修回滚
+        assertFalse(FlowToolSchemas.isReadOnly("canvas_search_nodes"));
         assertFalse(FlowToolSchemas.isReadOnly("canvas_create_tool_node"));
         assertEquals("落卡中", FlowToolSchemas.stageLabel("canvas_create_tool_node"));
         assertEquals("读稿中", FlowToolSchemas.stageLabel("canvas_inspect_nodes"));
@@ -505,16 +514,22 @@ class FlowCanvasBackendRefactorTest {
         Map<String, Object> cleanedUpdate = svc.sanitizeToolArguments("canvas_update_node", Map.of("target", "#1", "say", "已改好"));
         assertFalse(cleanedUpdate.containsKey("say"));
 
-        // resolveThinkingBudget：默认 256，识图/读稿后升至 384
-        assertEquals(256, FlowFastRouterService.resolveThinkingBudget(req));
+        // resolveThinkingBudget：快轨默认 128（极速交棒与操控），识图/读稿续跳自动抬升至 384
+        assertEquals(128, FlowFastRouterService.resolveThinkingBudget(req));
         req.setReactSteps(List.of(Map.of("tool_calls", List.of(Map.of("name", "toolbox_analyze_image_style", "result", "冷蓝霓虹")))));
         assertEquals(384, FlowFastRouterService.resolveThinkingBudget(req));
         req.setReactSteps(List.of(Map.of("tool_calls", List.of(Map.of("name", "canvas_create_tool_node", "result", "ok")))));
-        assertEquals(256, FlowFastRouterService.resolveThinkingBudget(req));
+        assertEquals(128, FlowFastRouterService.resolveThinkingBudget(req));
 
-        // Batch 2.5：故事板起手严格节制（总建卡数 <= 7 张，严禁一次性倾倒 8 张及以上）
-        assertTrue(sysContent.contains("总建卡数 <= 7 张"), "STATIC_SYSTEM_PROMPT must cap single-turn storyboard creation to <= 7 cards");
-        assertTrue(sysContent.contains("严禁一次性倾倒 8 张"));
+        // v2.1：默认单轮建卡 <= 6 张（用户明确指定数量可突破）+ 5+1 统一原子对象词表 + 增量协作不写死板型配方
+        assertTrue(sysContent.contains("默认单轮建卡 <= 6 张"), "STATIC_SYSTEM_PROMPT must default single-turn card cap to <= 6");
+        assertTrue(sysContent.contains("用户明确指定数量时可突破"), "STATIC_SYSTEM_PROMPT must allow breaking default cap on explicit user count");
+        assertTrue(sysContent.contains("文档卡") && sysContent.contains("表格卡") && sysContent.contains("媒体卡")
+                && sysContent.contains("自由文本") && sysContent.contains("分割线") && sysContent.contains("分组托盘"),
+                "STATIC_SYSTEM_PROMPT must define unified 5+1 canvas primitives");
+        assertTrue(sysContent.contains("画布是增量协作空间"), "STATIC_SYSTEM_PROMPT must enforce incremental non-redundant canvas collaboration");
+        assertFalse(sysContent.contains("交付故事板、设定板、方案板"), "STATIC_SYSTEM_PROMPT must not hardcode specific board type recipes");
+        assertFalse(sysContent.contains("## 分镜表"), "STATIC_SYSTEM_PROMPT must not hardcode a fixed storyboard section recipe in board guidance");
 
         // Batch 4：audio_on=false 契约 + video.process 诚实边界（sub_tool 枚举不再列出 lipsync / character_drive）
         assertTrue(sysContent.contains("audio_on=false"), "STATIC_SYSTEM_PROMPT must document audio_on=false");
@@ -525,6 +540,38 @@ class FlowCanvasBackendRefactorTest {
         assertTrue(subToolEnumLine.contains("enhance"), "sub_tool enum line must retain enhance");
         assertFalse(subToolEnumLine.contains("lipsync"), "sub_tool enum must not list lipsync as available");
         assertFalse(subToolEnumLine.contains("character_drive"), "sub_tool enum must not list character_drive as available");
+
+        // 两档自动路由（0ms 显式覆盖 / 极短机械命令短路 / 激活导演技法升深档）
+        assertTrue(FlowFastRouterService.isUltraShortFastCommand("撤销"));
+        assertTrue(FlowFastRouterService.isUltraShortFastCommand("删掉#1"));
+        assertTrue(FlowFastRouterService.isUltraShortFastCommand("排整齐"));
+        assertFalse(FlowFastRouterService.isUltraShortFastCommand("太没意思了，换个狠一点的"));
+        FlowFastRouterService.FlowRouteRequest rExplicitDeep = new FlowFastRouterService.FlowRouteRequest();
+        rExplicitDeep.setTier("deep");
+        assertEquals("deep", svc.resolveEffectiveTier(rExplicitDeep, "", "删掉#1"));
+        FlowFastRouterService.FlowRouteRequest rExplicitFast = new FlowFastRouterService.FlowRouteRequest();
+        rExplicitFast.setTier("fast");
+        assertEquals("fast", svc.resolveEffectiveTier(rExplicitFast, "[激活导演技法]\n运镜", "拍个短片"));
+        FlowFastRouterService.FlowRouteRequest rAutoSkill = new FlowFastRouterService.FlowRouteRequest();
+        rAutoSkill.setTier("auto");
+        assertEquals("deep", svc.resolveEffectiveTier(rAutoSkill, "[激活导演技法]\n商业运镜", "帮我拆镜"));
+        assertEquals("fast", svc.resolveEffectiveTier(rAutoSkill, "", "撤销"));
+
+        // 流式 tool_call_delta 局部 JSON 字段提取（未闭合字符串、转义换行与引号）
+        String partialLayoutJson = "{\"action\":\"add\",\"kind\":\"text\",\"size\":\"display\",\"group_label\":\"重复 · 结构板\",\"text\":\"重复的骨架\\n**母题**";
+        Map<String, Object> pLayout = FlowFastRouterService.extractStreamingToolPartial("canvas_layout_element", partialLayoutJson);
+        assertNotNull(pLayout);
+        assertEquals("display", pLayout.get("size"));
+        assertEquals("重复 · 结构板", pLayout.get("group_label"));
+        assertEquals("重复的骨架\n**母题**", pLayout.get("text"));
+
+        String partialTableJson = "{\"tool_id\":\"text.note\",\"doc_kind\":\"table\",\"group_label\":\"重复 · 结构板\",\"content\":\"| 镜号 | 画面 |\\n| --- | --- |\\n| 01 | 起床 |\\n| 02 | 拉开窗";
+        Map<String, Object> pTable = FlowFastRouterService.extractStreamingToolPartial("canvas_create_tool_node", partialTableJson);
+        assertNotNull(pTable);
+        assertEquals("table", pTable.get("doc_kind"));
+        assertTrue(String.valueOf(pTable.get("content")).contains("| 01 | 起床 |"));
+        // 非文本/清理动作不触发无意义 delta
+        assertNull(FlowFastRouterService.extractStreamingToolPartial("canvas_layout_element", "{\"action\":\"clear\"}"));
     }
 
     @Test
@@ -701,6 +748,315 @@ class FlowCanvasBackendRefactorTest {
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, normalErr.getStatusCode());
         assertNotNull(normalErr.getBody());
         assertEquals("INTERNAL_ERROR", normalErr.getBody().getCode());
+    }
+
+    @Test
+    void invalidateMaterialCacheAndCompactionFailureFallbackNeverPoisonSummary() {
+        WorkspaceNodeService wsNodeSvc = mock(WorkspaceNodeService.class);
+        WorkspaceNode n1 = WorkspaceNode.builder().id(11L).title("海报底图").nodeType(WorkspaceNode.NodeType.ASSET).mediaKind(WorkspaceNode.MediaKind.IMAGE).build();
+        WorkspaceNode n2 = WorkspaceNode.builder().id(12L).title("新角色定妆").nodeType(WorkspaceNode.NodeType.ASSET).mediaKind(WorkspaceNode.MediaKind.IMAGE).build();
+        WorkspaceNode n3 = WorkspaceNode.builder().id(21L).title("项目20参考").nodeType(WorkspaceNode.NodeType.ASSET).mediaKind(WorkspaceNode.MediaKind.IMAGE).build();
+        when(wsNodeSvc.listOrBootstrap(10L)).thenReturn(List.of(n1), List.of(n2), List.of(n2));
+        when(wsNodeSvc.listOrBootstrap(20L)).thenReturn(List.of(n3), List.of(n3));
+
+        FlowFastRouterService svc = new FlowFastRouterService(
+                wsNodeSvc,
+                mock(ApiKeyResolver.class),
+                mock(AssetStorage.class),
+                mock(VisualReferenceVlmService.class),
+                mock(FlowTraceLogger.class),
+                mock(PersonalizationContextService.class),
+                new PlatformModelCatalog("", "", "", "", "", ""),
+                objectMapper
+        );
+
+        assertTrue(svc.buildMaterialIndex(10L).contains("m11|海报底图"));
+        assertTrue(svc.buildMaterialIndex(10L).contains("m11|海报底图"));
+        verify(wsNodeSvc, times(1)).listOrBootstrap(10L);
+
+        // 单项目失效立即回源
+        svc.invalidateMaterialCache(10L);
+        assertTrue(svc.buildMaterialIndex(10L).contains("m12|新角色定妆"));
+        verify(wsNodeSvc, times(2)).listOrBootstrap(10L);
+
+        // 全量失效清空所有项目
+        assertTrue(svc.buildMaterialIndex(20L).contains("m21|项目20参考"));
+        svc.invalidateMaterialCache(null);
+        svc.buildMaterialIndex(10L);
+        svc.buildMaterialIndex(20L);
+        verify(wsNodeSvc, times(3)).listOrBootstrap(10L);
+        verify(wsNodeSvc, times(2)).listOrBootstrap(20L);
+
+        // Compaction 全部模型不可用时严禁将原始对话日志拼入 summary 造成污染
+        FlowFastRouterService.CompactMemoryRequest req = new FlowFastRouterService.CompactMemoryRequest();
+        req.setPreviousSummary("【核心目标】赛博雨夜短片");
+        req.setRecentContext("最新决定：改用冷蓝主调");
+        req.setTurns(List.of(Map.of("user", "把#1改成冷青光", "reply", "已调整")));
+
+        Map<String, Object> out = svc.compactMemory(10L, req);
+        assertEquals(Boolean.FALSE, out.get("ok"));
+        assertEquals("compaction_failed", out.get("error"));
+        assertEquals("【核心目标】赛博雨夜短片", out.get("summary"));
+        assertFalse(String.valueOf(out.get("summary")).contains("[1] 用户："));
+    }
+
+    @Test
+    void formatTurnsForCompactionPreservesToolDetailsResultsAndLongUserHeadTail() {
+        FlowFastRouterService svc = newRouterService(mock(AssetStorage.class), mock(VisualReferenceVlmService.class));
+
+        String longUser = "开头核心设定：赛博雨夜侦探独角戏，9:16竖屏。"
+                + "填充文本".repeat(1300)
+                + "结尾硬性禁忌：严禁出现机械犬与紫色荧光。";
+        assertTrue(longUser.length() > 5000);
+
+        Map<String, Object> turn1 = Map.of("user", longUser, "reply", "收到");
+        Map<String, Object> turn2 = Map.of(
+                "user", "改台词并挑色看风格",
+                "tool_calls", List.of(
+                        Map.of(
+                                "name", "canvas_update_node",
+                                "arguments", Map.of(
+                                        "target", "#1",
+                                        "sub_tool", "edit",
+                                        "prompt_append", "冷青侧逆光",
+                                        "content_edits", List.of(Map.of("from", "旧台词", "to", "新台词"))
+                                ),
+                                "result", "ERROR: 目标节点不存在"
+                        ),
+                        Map.of(
+                                "name", "canvas_inspiration_board",
+                                "arguments", Map.of("action", "show"),
+                                "result", "ok"
+                        ),
+                        Map.of(
+                                "name", "flow_clarify",
+                                "arguments", Map.of(
+                                        "question", "挑一个冷青色相？",
+                                        "visual_swatches", List.of(
+                                                Map.of("label", "深海靛", "color_hex", "#1b3a4b"),
+                                                Map.of("label", "雾蓝", "color_hex", "#7fb8c4")
+                                        )
+                                ),
+                                "result", "ok"
+                        ),
+                        Map.of(
+                                "name", "toolbox_analyze_image_style",
+                                "arguments", Map.of("target", "#2"),
+                                "result", "低饱和青灰冷调，雨滴反光强对比，35mm广角低机位"
+                        )
+                )
+        );
+
+        String formatted = svc.formatTurnsForCompaction(List.of(turn1, turn2));
+        assertTrue(formatted.contains("开头核心设定：赛博雨夜侦探独角戏"), "head of 5000-char user turn must survive");
+        assertTrue(formatted.contains("结尾硬性禁忌：严禁出现机械犬与紫色荧光"), "tail of 5000-char user turn must survive");
+        assertTrue(formatted.contains("...[略]..."));
+        assertTrue(formatted.contains("sub_tool=edit"));
+        assertTrue(formatted.contains("content_edits=[旧台词->新台词]"));
+        assertTrue(formatted.contains("prompt_append=冷青侧逆光"));
+        assertTrue(formatted.contains("=>ERROR: 目标节点不存在"));
+        assertTrue(formatted.contains("action=show"));
+        assertTrue(formatted.contains("visual_swatches=[深海靛(#1b3a4b)/雾蓝(#7fb8c4)]"));
+        assertTrue(formatted.contains("=>低饱和青灰冷调，雨滴反光强对比，35mm广角低机位"));
+    }
+
+    @Test
+    void sanitizeCompactedMemoryPreservesHexStripsHandlesAndTrimsFourSlotsWithoutAmputatingConclusion() {
+        String rawWithHandlesAndHex = """
+                <think>隐藏思考过程不应透出</think>
+                【核心目标】9:16雨夜微电影，参考#1与g1整体节奏。
+                【已定角色与视觉】主角林深，主色调雾蓝#7fb8c4与深影#123456，35mm镜头，参照素材m12与#12光影，保留img1构图。
+                【创作禁忌】严禁荧光粉与机械犬。
+                【最新结论】结局定为雨停独行，下一步生成定妆锚点。
+                """;
+        String cleaned = FlowFastRouterService.sanitizeCompactedMemory(rawWithHandlesAndHex);
+        assertFalse(cleaned.contains("<think>"));
+        assertFalse(cleaned.contains("隐藏思考过程"));
+        assertTrue(cleaned.contains("#7fb8c4"), "hex color #7fb8c4 must be preserved");
+        assertTrue(cleaned.contains("#123456"), "6-digit numeric hex #123456 must be preserved");
+        assertTrue(cleaned.contains("35mm"));
+        assertTrue(cleaned.contains("img1"));
+        assertFalse(cleaned.matches("(?s).*#1(?![0-9A-Fa-f]).*"), "node handle #1 must be stripped");
+        assertFalse(cleaned.contains("#12与"));
+        assertFalse(cleaned.matches("(?s).*(?<![A-Za-z0-9_])g1(?![A-Za-z0-9_]).*"), "group handle g1 must be stripped");
+        assertFalse(cleaned.contains("与g1"));
+        assertFalse(cleaned.contains("m12"));
+
+        String oversized = "【核心目标】" + "赛博雨夜悬疑短片九比十六竖屏五镜叙事结构紧凑节奏克制。".repeat(8) + "\n"
+                + "【已定角色与视觉】" + "主角林深穿深灰风衣立于霓虹雨巷冷青主调雾蓝#7fb8c4侧逆光。".repeat(10) + "\n"
+                + "【创作禁忌】" + "严禁使用高饱和荧光粉、严禁出现机械宠物、严禁破坏人物一致性。".repeat(6) + "\n"
+                + "【最新结论】雨停天亮主角转身走入早班地铁站，下一步先生成定妆照锚点再连线派生全部下游分镜。";
+        assertTrue(oversized.length() > 700);
+        String trimmed = FlowFastRouterService.sanitizeCompactedMemory(oversized);
+        assertTrue(trimmed.length() <= 480, "compacted memory must stay <= 480 chars, actual=" + trimmed.length());
+        assertTrue(trimmed.contains("【核心目标】"));
+        assertTrue(trimmed.contains("【已定角色与视觉】"));
+        assertTrue(trimmed.contains("【创作禁忌】"));
+        assertTrue(trimmed.contains("【最新结论】雨停天亮主角转身走入早班地铁站"),
+                "【最新结论】 must survive intact without mid-sentence amputation");
+    }
+
+    @Test
+    void buildMessagesMergesReactNudgeDeduplicatesClarifyAndPreservesTopologyHeaderAnd24TurnWindow() {
+        FlowFastRouterService svc = newRouterService(mock(AssetStorage.class), mock(VisualReferenceVlmService.class));
+
+        // 1. ReAct 续跳同时存在 topoDelta 与 extraUserNudge → 合并为单条 user 消息（禁止 user -> user）
+        FlowFastRouterService.FlowRouteRequest reactReq = new FlowFastRouterService.FlowRouteRequest();
+        reactReq.setInitialTopologyText("[画布拓扑(1节点)]\n#1 主视觉");
+        reactReq.setTopologyText("[画布拓扑(2节点)]\n#1 主视觉\n#2 特写");
+        reactReq.setReactSteps(List.of(Map.of(
+                "tool_calls", List.of(Map.of("id", "tc1", "name", "canvas_inspect_nodes", "arguments", Map.of("targets", List.of("#1")), "result", "原稿内容"))
+        )));
+        List<Map<String, Object>> reactMsgs = svc.buildMessages(reactReq, "无", "", "帮我核对后修改", "【系统校验纠偏】请直接调用工具");
+        for (int i = 1; i < reactMsgs.size(); i++) {
+            assertFalse("user".equals(reactMsgs.get(i - 1).get("role")) && "user".equals(reactMsgs.get(i).get("role")),
+                    "buildMessages must never emit consecutive user -> user messages");
+        }
+        String lastReactContent = String.valueOf(reactMsgs.get(reactMsgs.size() - 1).get("content"));
+        assertEquals("user", reactMsgs.get(reactMsgs.size() - 1).get("role"));
+        assertTrue(lastReactContent.contains("[画布增量更新]"));
+        assertTrue(lastReactContent.contains("【系统校验纠偏】请直接调用工具"));
+
+        // 2. recentTurns 中 flow_clarify 与 reply 重复时不追加多余 assistant；连接中断过滤但正常“连接已建好”保留；[画布拓扑(3节点)]不重复加头
+        FlowFastRouterService.FlowRouteRequest histReq = new FlowFastRouterService.FlowRouteRequest();
+        histReq.setTopologyText("[画布拓扑(3节点)]\n#1 镜1\n#2 镜2\n#3 镜3");
+        histReq.setRecentTurns(List.of(
+                Map.of(
+                        "user", "换个绿色",
+                        "reply", "偏墨绿还是薄荷绿？",
+                        "tool_calls", List.of(Map.of(
+                                "id", "c1",
+                                "name", "flow_clarify",
+                                "arguments", Map.of("question", "偏墨绿还是薄荷绿？"),
+                                "result", "ok"
+                        ))
+                ),
+                Map.of("user", "断线那轮", "reply", "连接中断，请重试"),
+                Map.of("user", "刚才连上了吗", "reply", "连接已建好")
+        ));
+        List<Map<String, Object>> histMsgs = svc.buildMessages(histReq, "无", "", "继续下一步", null);
+        long dupClarifyAssistantCount = histMsgs.stream()
+                .filter(m -> "assistant".equals(m.get("role")) && "偏墨绿还是薄荷绿？".equals(m.get("content")))
+                .count();
+        assertEquals(0L, dupClarifyAssistantCount, "duplicate flow_clarify reply must not be appended as extra assistant message");
+        assertTrue(histMsgs.stream().noneMatch(m -> "连接中断，请重试".equals(m.get("content"))),
+                "连接中断 error turn must be filtered");
+        assertTrue(histMsgs.stream().anyMatch(m -> "连接已建好".equals(m.get("content"))),
+                "normal reply starting with 连接 must not be over-filtered");
+        String tailUser = String.valueOf(histMsgs.get(histMsgs.size() - 1).get("content"));
+        assertFalse(tailUser.contains("[画布拓扑]\n[画布拓扑(3节点)]"),
+                "must not prepend duplicate [画布拓扑] header when topology already starts with [画布拓扑(");
+
+        // 3. MAX_HISTORY_TURNS 提升至 24 轮（消除 T17-T24 滑动窗悬崖）
+        List<Map<String, Object>> turns24 = new java.util.ArrayList<>();
+        for (int i = 1; i <= 24; i++) {
+            turns24.add(Map.of("user", "第" + i + "轮需求", "reply", "第" + i + "轮确认"));
+        }
+        FlowFastRouterService.FlowRouteRequest winReq = new FlowFastRouterService.FlowRouteRequest();
+        winReq.setRecentTurns(turns24);
+        winReq.setTopologyText("[画布拓扑]\n空");
+        List<Map<String, Object>> winMsgs = svc.buildMessages(winReq, "无", "", "第25轮", null);
+        assertTrue(winMsgs.stream().anyMatch(m -> "第1轮需求".equals(m.get("content"))),
+                "24-turn history window must retain turn 1 without sliding-window eviction at 16");
+    }
+
+    @Test
+    void workspaceGenerateAudioSanitizeSpokenPromptStripsStageDirectionsAndKeepsDialogue() {
+        assertEquals("雨下了一整夜，他始终没有回头。",
+                WorkspaceGenerateAudioJobHandler.sanitizeSpokenPrompt(
+                        "（低沉男声，语速偏慢）雨下了一整夜，他始终没有回头。（共28字，约10秒）"));
+        assertEquals("这座城从不记得昨晚的霓虹。",
+                WorkspaceGenerateAudioJobHandler.sanitizeSpokenPrompt(
+                        "低沉男声独白：这座城从不记得昨晚的霓虹。"));
+        assertEquals("雨停了，我们出发。",
+                WorkspaceGenerateAudioJobHandler.sanitizeSpokenPrompt("雨停了，我们出发。"));
+    }
+
+    @Test
+    void auditFixesProtectMissingJobClarifyConfirmationAndTopologyHeader() {
+        // 1. ProjectAccessGuard.checkJob：空 ID 拒为 INVALID，任务不存在拒为 NOT_FOUND（绝不默认放行）
+        com.aigc.platform.shared.task.GenerationJobRepository jobRepo = mock(com.aigc.platform.shared.task.GenerationJobRepository.class);
+        when(jobRepo.findById(999L)).thenReturn(Optional.empty());
+        ProjectAccessGuard guard = new ProjectAccessGuard(
+                mock(com.aigc.platform.workshop.ProjectRepository.class),
+                mock(com.aigc.platform.workshop.ProjectFolderRepository.class),
+                mock(com.aigc.platform.workshop.EpisodeRepository.class),
+                mock(com.aigc.platform.workshop.ShotRepository.class),
+                mock(com.aigc.platform.workshop.ScriptRepository.class),
+                mock(com.aigc.platform.workshop.AssetRepository.class),
+                mock(com.aigc.platform.workshop.OutputRepository.class),
+                mock(com.aigc.platform.workshop.CanvasLayoutRepository.class),
+                jobRepo
+        );
+        BusinessException nullEx = assertThrows(BusinessException.class, () -> guard.checkJob(null));
+        assertEquals("INVALID", nullEx.getCode());
+        BusinessException missingEx = assertThrows(BusinessException.class, () -> guard.checkJob(999L));
+        assertEquals("NOT_FOUND", missingEx.getCode());
+
+        // 2. sanitizeToolArguments：剥离 canvas_inspiration_board.say，且写后 flow_clarify 不被误判假称已修改
+        FlowFastRouterService svc = newRouterService(mock(AssetStorage.class), mock(VisualReferenceVlmService.class));
+        Map<String, Object> inspCleaned = svc.sanitizeToolArguments("canvas_inspiration_board", Map.of("say", "已落板", "cards", List.of()), true);
+        assertFalse(inspCleaned.containsKey("say"));
+        Map<String, Object> clarifyAfterWrite = svc.sanitizeToolArguments("flow_clarify", Map.of("question", "已修改好提示词，要生成吗？"), true);
+        assertEquals("已修改好提示词，要生成吗？", clarifyAfterWrite.get("question"));
+        Map<String, Object> clarifyWithoutWrite = svc.sanitizeToolArguments("flow_clarify", Map.of("question", "已修改好提示词，要生成吗？"), false);
+        assertEquals("请再确认下具体方向？", clarifyWithoutWrite.get("question"));
+
+        // 3. buildMessages：[画布拓扑(2节点)] 不再重复拼接 [画布拓扑] 表头
+        FlowFastRouterService.FlowRouteRequest req = new FlowFastRouterService.FlowRouteRequest();
+        req.setTranscript("看看这两个节点");
+        req.setTopologyText("[画布拓扑(2节点)]\n#1 角色图\n#2 场景图");
+        List<Map<String, Object>> msgs = svc.buildMessages(req, "无", "", "看看这两个节点", null);
+        String tailUser = String.valueOf(msgs.get(msgs.size() - 1).get("content"));
+        assertTrue(tailUser.contains("[画布拓扑(2节点)]"));
+        assertFalse(tailUser.contains("[画布拓扑]\n[画布拓扑(2节点)]"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void dualTrackFastOpsHandoffAndLeanDirectorBrainContract() {
+        // 1. 快轨工具集：包含 handoff_to_director 且物理剥离 doc_kind=board（防小模型硬写整板）
+        List<Map<String, Object>> fastTools = FlowToolSchemas.fastOpsTools();
+        Set<String> fastNames = fastTools.stream()
+                .map(t -> String.valueOf(((Map<String, Object>) t.get("function")).get("name")))
+                .collect(Collectors.toSet());
+        assertTrue(fastNames.contains(FlowToolSchemas.HANDOFF_TO_DIRECTOR_TOOL));
+        Map<String, Object> fastCreate = findToolFunction(fastTools, "canvas_create_tool_node");
+        Map<String, Object> fastCreateProps = (Map<String, Object>) ((Map<String, Object>) fastCreate.get("parameters")).get("properties");
+        List<String> fastDocKinds = (List<String>) ((Map<String, Object>) fastCreateProps.get("doc_kind")).get("enum");
+        assertFalse(fastDocKinds.contains("board"), "fastOpsTools must physically remove doc_kind=board to prevent 3B overconfident board writing");
+
+        // 2. 深轨导演工具集：仅 9 个精简创作工具，剔除剪辑台/播控/撤销/缩放等机械噪音
+        List<Map<String, Object>> dirTools = FlowToolSchemas.directorTools();
+        assertEquals(9, dirTools.size());
+        Set<String> dirNames = dirTools.stream()
+                .map(t -> String.valueOf(((Map<String, Object>) t.get("function")).get("name")))
+                .collect(Collectors.toSet());
+        assertTrue(dirNames.contains("canvas_create_tool_node"));
+        assertTrue(dirNames.contains("flow_clarify"));
+        assertTrue(dirNames.contains("canvas_inspect_nodes"));
+        assertFalse(dirNames.contains("canvas_media_control"));
+        assertFalse(dirNames.contains("canvas_undo_redo"));
+        assertFalse(dirNames.contains("canvas_prepare_run"));
+        assertFalse(dirNames.contains("canvas_fit_viewport"));
+        assertFalse(dirNames.contains(FlowToolSchemas.HANDOFF_TO_DIRECTOR_TOOL));
+
+        // 3. 温度解冻：深轨创作 temperature=0.5，快轨操控保持 0.05
+        FlowFastRouterService svc = newRouterService(mock(AssetStorage.class), mock(VisualReferenceVlmService.class));
+        Map<String, Object> deepBody = svc.buildChatBody("deepseek-v4.1-flash-1214", "tokengine", List.of(), dirTools, 8192, false, 1024, true);
+        assertEquals(0.5, deepBody.get("temperature"));
+        Map<String, Object> fastBody = svc.buildChatBody("qwen4-35b-a3b", "dashscope", List.of(), fastTools, 8192, true, 128, false);
+        assertEquals(0.05, fastBody.get("temperature"));
+        assertEquals(128, fastBody.get("thinking_budget"));
+
+        // 4. 深轨拓扑剥离剪辑台、鼠标轨迹与四邻机械噪音，保留语义分组与焦点
+        String rawTopo = "[画布拓扑(2节点)]\ng1「短片《重复》」(8项):\n  [主标] 短片《重复》\n[焦点状态] 焦点:#1 | 近期鼠标指过:#1 -> #2 | 左:无 右:#2 上:无 下:无\n[剪辑台] 3镜 共12.0s";
+        String cleaned = FlowFastRouterService.stripMechanicalNoiseForDirector(rawTopo);
+        assertTrue(cleaned.contains("g1「短片《重复》」"));
+        assertTrue(cleaned.contains("焦点:#1"));
+        assertFalse(cleaned.contains("近期鼠标指过"));
+        assertFalse(cleaned.contains("左:无"));
+        assertFalse(cleaned.contains("[剪辑台]"));
     }
 
     private FlowFastRouterService newRouterService(AssetStorage storage, VisualReferenceVlmService vlm) {

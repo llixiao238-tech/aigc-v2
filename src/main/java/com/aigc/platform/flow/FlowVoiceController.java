@@ -98,6 +98,38 @@ public class FlowVoiceController {
         return Map.of("tools", FlowToolSchemas.manifest());
     }
 
+    @GetMapping("/debug/topology")
+    public Map<String, Object> getDebugTopology() {
+        return routerService.getDebugTopology();
+    }
+
+    @GetMapping("/debug/snapshots")
+    public Map<String, Object> getDebugSnapshots(
+            @RequestParam(defaultValue = "30") int limit,
+            HttpServletRequest request
+    ) {
+        boolean isStaff = false;
+        try {
+            roleGuard.requireStaff(request);
+            isStaff = true;
+        } catch (BusinessException ignored) {
+        }
+        List<Map<String, Object>> snapshots = routerService.getDebugSnapshots(UserContext.get(), isStaff, limit);
+        return Map.of("count", snapshots.size(), "snapshots", snapshots);
+    }
+
+    @DeleteMapping("/debug/snapshots")
+    public Map<String, Object> clearDebugSnapshots(HttpServletRequest request) {
+        boolean isStaff = false;
+        try {
+            roleGuard.requireStaff(request);
+            isStaff = true;
+        } catch (BusinessException ignored) {
+        }
+        int cleared = routerService.clearDebugSnapshots(UserContext.get(), isStaff);
+        return Map.of("ok", true, "cleared", cleared);
+    }
+
     @PostMapping("/warmup")
     public Map<String, Object> warmup() {
         asrProxyHandler.prewarmStandbyAsync();
@@ -117,7 +149,7 @@ public class FlowVoiceController {
     ) {
         response.setHeader("X-Accel-Buffering", "no");
         response.setHeader("Cache-Control", "no-cache");
-        SseEmitter emitter = new SseEmitter(65_000L);
+        SseEmitter emitter = new SseEmitter(90_000L);
         Long userId;
         try {
             if (projectId == null || projectId <= 0) {

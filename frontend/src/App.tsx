@@ -35,6 +35,7 @@ const MyCoursesPanel = lazy(loadMyCoursesPanel)
 const AdminPage = lazy(loadAdminPage)
 const CraftShowcasePage = lazy(loadCraftShowcasePage)
 const StyleAuditPage = lazy(() => import('./pages/home/StyleAuditPage'))
+const FlowDebugPage = lazy(() => import('./pages/flow-canvas/FlowDebugPage'))
 
 function PageLoading() {
   return (
@@ -315,6 +316,14 @@ export default function App() {
     return (
       <Suspense fallback={<PageLoading />}>
         <StyleAuditPage />
+      </Suspense>
+    )
+  }
+
+  if (location.pathname === '/flow-debug') {
+    return (
+      <Suspense fallback={<PageLoading />}>
+        <FlowDebugPage />
       </Suspense>
     )
   }
