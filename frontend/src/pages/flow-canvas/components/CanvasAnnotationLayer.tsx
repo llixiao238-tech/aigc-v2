@@ -2,8 +2,10 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { Trash2 } from 'lucide-react'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
+import { useCanvasFlowStore } from '../stores/canvasFlowStore'
 import type { AnnotationTextSize, AnnotationTone, FlowCanvasAnnotation } from '../types'
-import { computeGroupFrameRect, measureAnnotationWorldBox } from '../utils/worldGeometry'
+import { computeGroupFrameRect, getGroupMemberIds, measureAnnotationWorldBox } from '../utils/worldGeometry'
+import { computeInlineAddedSpans } from '../utils/inlineTextDiff'
 
 const TONE_SWATCHES: Array<{ id: AnnotationTone; color: string; title: string }> = [
   { id: 'primary', color: '#ffffff', title: '纯白' },
@@ -23,6 +25,37 @@ const TEXT_SIZES: Array<{ id: AnnotationTextSize; label: string }> = [
 const DIVIDER_WEIGHTS: Array<1 | 2 | 3> = [1, 2, 3]
 const ANN_DETACH_THRESHOLD = 28
 
+/** 轻量渲染自由文本中的 **加粗** 强调片段，并在近期修改态下精准微亮新增/改写词句 */
+function renderAnnotationRichText(raw: string, prevText?: string) {
+  const renderBold = (text: string, keyPrefix: string) => {
+    if (!text.includes('**')) return text
+    const parts = text.split(/(\*\*[^*\n]+\*\*)/g)
+    return parts.map((part, idx) => {
+      if (part.length > 4 && part.startsWith('**') && part.endsWith('**')) {
+        return <strong key={`${keyPrefix}_b_${idx}`}>{part.slice(2, -2)}</strong>
+      }
+      return part
+    })
+  }
+  if (prevText != null && prevText !== raw) {
+    const cleanPrev = prevText.replace(/\*\*/g, '')
+    const cleanNext = raw.replace(/\*\*/g, '')
+    const spans = computeInlineAddedSpans(cleanPrev, cleanNext)
+    if (spans.some((s) => s.added)) {
+      return spans.map((seg, i) =>
+        seg.added ? (
+          <mark key={i} className="fc-edit-hl">
+            {seg.text}
+          </mark>
+        ) : (
+          <span key={i}>{seg.text}</span>
+        ),
+      )
+    }
+  }
+  return renderBold(raw, 'r')
+}
+
 /**
  * 画布独立平面标注层（无框文本标题/注脚 + 独立分割/引导线）：
  * - 细粒度 useShallow 订阅，不监听 cam，平移缩放期间零重渲染
@@ -32,25 +65,40 @@ const ANN_DETACH_THRESHOLD = 28
 function CanvasAnnotationLayer() {
   const {
     annotations,
+    groups,
     collapsedGroups,
+    selectedIds,
     selectedAnnotationId,
+    setSelectedIds,
+    toggleSelectId,
     setSelectedAnnotationId,
     updateAnnotation,
     deleteAnnotation,
+    removeNodeFromGroup,
+    moveNodeToGroup,
     pushUndo,
     persistGraph,
   } = useCanvasGraphStore(
     useShallow((s) => ({
       annotations: s.annotations,
+      groups: s.groups,
       collapsedGroups: s.collapsedGroups,
+      selectedIds: s.selectedIds,
       selectedAnnotationId: s.selectedAnnotationId,
+      setSelectedIds: s.setSelectedIds,
+      toggleSelectId: s.toggleSelectId,
       setSelectedAnnotationId: s.setSelectedAnnotationId,
       updateAnnotation: s.updateAnnotation,
       deleteAnnotation: s.deleteAnnotation,
+      removeNodeFromGroup: s.removeNodeFromGroup,
+      moveNodeToGroup: s.moveNodeToGroup,
       pushUndo: s.pushUndo,
       persistGraph: s.persistGraph,
     })),
   )
+
+  const recentAnnEdits = useCanvasFlowStore((s) => s.recentAnnEdits)
+  const clearAnnotationEdit = useCanvasFlowStore((s) => s.clearAnnotationEdit)
 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
@@ -83,6 +131,7 @@ function CanvasAnnotationLayer() {
   }, [selectedAnnotationId, editingId, deleteAnnotation, setSelectedAnnotationId])
 
   const beginEdit = (ann: FlowCanvasAnnotation) => {
+    clearAnnotationEdit(ann.id)
     editCancelledRef.current = false
     editSettledRef.current = false
     setEditDraft(ann.kind === 'divider' ? ann.label || '' : ann.text || '')
@@ -118,23 +167,31 @@ function CanvasAnnotationLayer() {
     e.preventDefault()
     activePointerCleanupRef.current?.()
     activePointerCleanupRef.current = null
-    setSelectedAnnotationId(ann.id)
+    if (e.shiftKey || e.metaKey || e.ctrlKey) {
+      toggleSelectId(ann.id)
+      setSelectedAnnotationId(null)
+    } else {
+      setSelectedAnnotationId(ann.id)
+      setSelectedIds([ann.id])
+    }
 
     const stStart = useCanvasGraphStore.getState()
-    const ownerGroup = ann.groupId ? stStart.groups.find((g) => g.id === ann.groupId) : undefined
-    const ownerSubtitle = ownerGroup
-      ? (ownerGroup as typeof ownerGroup & { subtitle?: string }).subtitle
-      : undefined
+    const ownerGroup = stStart.groups.find((g) => getGroupMemberIds(g).includes(ann.id))
     const ownerRect = ownerGroup
       ? computeGroupFrameRect(
-          ownerGroup.nodeIds,
+          getGroupMemberIds(ownerGroup),
           stStart.nodes,
           stStart.expandedIds,
-          stStart.annotations.filter((a) => a.id !== ann.id),
-          ownerGroup.id,
-          { headerStyle: ownerGroup.headerStyle, subtitle: ownerSubtitle },
+          stStart.annotations,
         )
       : null
+    const allGroupRects = stStart.groups
+      .filter((g) => !stStart.collapsedGroups[g.id])
+      .map((g) => ({
+        id: g.id,
+        rect: computeGroupFrameRect(getGroupMemberIds(g), stStart.nodes, stStart.expandedIds, stStart.annotations),
+      }))
+      .filter((x): x is { id: string; rect: NonNullable<typeof x.rect> } => Boolean(x.rect))
 
     const startX = e.clientX
     const startY = e.clientY
@@ -174,19 +231,47 @@ function CanvasAnnotationLayer() {
         activePointerCleanupRef.current = null
       }
       if (!moved) return
-      // 带 groupId 的板内标注被拖出所属展板外缘 >28px 时自动剥离 groupId，避免拉爆旧展板包围盒
-      if (ann.groupId && ownerRect) {
-        const aBox = measureAnnotationWorldBox({ ...ann, x: latestX, y: latestY }, false)
-        const cx = (aBox.minX + aBox.maxX) / 2
-        const cy = (aBox.minY + aBox.maxY) / 2
-        const outsideOwner =
-          cx < ownerRect.x - ANN_DETACH_THRESHOLD ||
-          cx > ownerRect.x + ownerRect.w + ANN_DETACH_THRESHOLD ||
-          cy < ownerRect.y - ANN_DETACH_THRESHOLD ||
-          cy > ownerRect.y + ownerRect.h + ANN_DETACH_THRESHOLD
-        if (outsideOwner) {
-          updateAnnotation(ann.id, { groupId: undefined }, { skipUndo: true, skipPersist: true })
+      const aBox = measureAnnotationWorldBox({ ...ann, x: latestX, y: latestY }, false)
+      const cx = (aBox.minX + aBox.maxX) / 2
+      const cy = (aBox.minY + aBox.maxY) / 2
+      // 检查是否拖出原属单层分组 >28px，或拖入另一分组
+      if (ownerGroup && ownerRect) {
+        const insideOwner =
+          cx >= ownerRect.x &&
+          cx <= ownerRect.x + ownerRect.w &&
+          cy >= ownerRect.y &&
+          cy <= ownerRect.y + ownerRect.h
+        if (!insideOwner) {
+          const hitOther = allGroupRects.find(
+            (x) =>
+              x.id !== ownerGroup.id &&
+              cx >= x.rect.x &&
+              cx <= x.rect.x + x.rect.w &&
+              cy >= x.rect.y &&
+              cy <= x.rect.y + x.rect.h,
+          )
+          if (hitOther) {
+            moveNodeToGroup(ann.id, hitOther.id, { skipUndo: true })
+          } else {
+            const outsideOwner =
+              cx < ownerRect.x - ANN_DETACH_THRESHOLD ||
+              cx > ownerRect.x + ownerRect.w + ANN_DETACH_THRESHOLD ||
+              cy < ownerRect.y - ANN_DETACH_THRESHOLD ||
+              cy > ownerRect.y + ownerRect.h + ANN_DETACH_THRESHOLD
+            if (outsideOwner) {
+              removeNodeFromGroup(ann.id, ownerGroup.id, { skipUndo: true })
+            }
+          }
         }
+      } else if (!ownerGroup) {
+        const hitTarget = allGroupRects.find(
+          (x) =>
+            cx >= x.rect.x &&
+            cx <= x.rect.x + x.rect.w &&
+            cy >= x.rect.y &&
+            cy <= x.rect.y + x.rect.h,
+        )
+        if (hitTarget) moveNodeToGroup(ann.id, hitTarget.id, { skipUndo: true })
       }
       void persistGraph()
     }
@@ -286,8 +371,9 @@ function CanvasAnnotationLayer() {
   return (
     <>
       {annotations.map((ann) => {
-        if (ann.groupId && collapsedGroups[ann.groupId]) return null
-        const selected = selectedAnnotationId === ann.id
+        const ownerGrp = groups.find((g) => getGroupMemberIds(g).includes(ann.id))
+        if (ownerGrp && collapsedGroups[ownerGrp.id]) return null
+        const selected = selectedAnnotationId === ann.id || selectedIds.includes(ann.id)
         const editing = editingId === ann.id
         const tone: AnnotationTone = ann.tone || (ann.kind === 'divider' ? 'subtle' : 'primary')
 
@@ -442,12 +528,14 @@ function CanvasAnnotationLayer() {
 
         const size: AnnotationTextSize = ann.size || 'title'
         const isBold = ann.bold ?? (size === 'display' || size === 'title')
+        const recentMark = recentAnnEdits[ann.id]
+        const hasInlineDiff = Boolean(recentMark?.prevText != null && recentMark.prevText !== (ann.text || ''))
 
         return (
           <div
             key={ann.id}
             id={`fcann_${ann.id}`}
-            className={`fc-ann fc-ann-text is-size-${size} is-tone-${tone} ${isBold ? 'is-bold' : ''} ${selected ? 'is-selected' : ''}`}
+            className={`fc-ann fc-ann-text is-size-${size} is-tone-${tone} ${isBold ? 'is-bold' : ''} ${selected ? 'is-selected' : ''} ${recentMark && !hasInlineDiff ? 'is-recent-edit' : ''}`}
             style={{
               transform: `translate3d(${ann.x}px, ${ann.y}px, 0)`,
               width: ann.w ? Math.max(120, ann.w) : undefined,
@@ -524,7 +612,9 @@ function CanvasAnnotationLayer() {
                 }}
               />
             ) : (
-              <div className="fc-ann-text-body">{ann.text || '双击输入文字'}</div>
+              <div className="fc-ann-text-body">
+                {ann.text ? renderAnnotationRichText(ann.text, recentMark?.prevText) : '双击输入文字'}
+              </div>
             )}
 
             {selected && (

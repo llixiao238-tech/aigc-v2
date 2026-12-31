@@ -3,7 +3,6 @@
 export const loadHomePage = () => import('./pages/home/HomePage')
 export const loadWorkshopPage = () => import('./pages/workshop/WorkshopPage')
 export const loadFlowCanvasPage = () => import('./pages/flow-canvas/FlowCanvasPage')
-export const loadProjectWorkspacePage = () => import('./pages/workspace/ProjectWorkspacePage')
 export const loadDirectorConsole = () => import('./pages/workshop/DirectorConsole')
 export const loadLibraryPage = () => import('./pages/library/LibraryPage')
 export const loadAccountPage = () => import('./pages/AccountPage')

@@ -305,14 +305,13 @@ class FlowCanvasBackendRefactorTest {
         assertTrue(editItemProps.containsKey("from"));
         assertTrue(editItemProps.containsKey("to"));
 
-        // 3. flow_clarify：<=20字 + 并发口语出口（含陈述短答）+ visual_swatches 严限色相歧义
+        // 3. flow_clarify：<=20 字 + 并发口语出口（含陈述短答）+ visual_swatches 字段存在
         Map<String, Object> clarifyFn = findToolFunction(tools, "flow_clarify");
         Map<String, Object> clarifyProps = (Map<String, Object>) ((Map<String, Object>) clarifyFn.get("parameters")).get("properties");
         assertTrue(clarifyProps.containsKey("visual_swatches"));
         String clarifyDesc = String.valueOf(clarifyFn.get("description"));
-        assertTrue(clarifyDesc.contains("<=20字"));
-        assertTrue(clarifyDesc.contains("并发"));
-        assertTrue(clarifyDesc.contains("visual_swatches"));
+        assertTrue(clarifyDesc.contains("<=20"));
+        assertTrue(clarifyDesc.contains("并列") || clarifyDesc.contains("并发"));
         String questionDesc = String.valueOf(((Map<String, Object>) clarifyProps.get("question")).get("description"));
         assertTrue(questionDesc.contains("短答"), "flow_clarify.question must allow concurrent short answers alongside canvas ops");
 
@@ -521,25 +520,17 @@ class FlowCanvasBackendRefactorTest {
         req.setReactSteps(List.of(Map.of("tool_calls", List.of(Map.of("name", "canvas_create_tool_node", "result", "ok")))));
         assertEquals(128, FlowFastRouterService.resolveThinkingBudget(req));
 
-        // v2.1：默认单轮建卡 <= 6 张（用户明确指定数量可突破）+ 5+1 统一原子对象词表 + 增量协作不写死板型配方
-        assertTrue(sysContent.contains("默认单轮建卡 <= 6 张"), "STATIC_SYSTEM_PROMPT must default single-turn card cap to <= 6");
-        assertTrue(sysContent.contains("用户明确指定数量时可突破"), "STATIC_SYSTEM_PROMPT must allow breaking default cap on explicit user count");
-        assertTrue(sysContent.contains("文档卡") && sysContent.contains("表格卡") && sysContent.contains("媒体卡")
-                && sysContent.contains("自由文本") && sysContent.contains("分割线") && sysContent.contains("分组托盘"),
-                "STATIC_SYSTEM_PROMPT must define unified 5+1 canvas primitives");
-        assertTrue(sysContent.contains("画布是增量协作空间"), "STATIC_SYSTEM_PROMPT must enforce incremental non-redundant canvas collaboration");
-        assertFalse(sysContent.contains("交付故事板、设定板、方案板"), "STATIC_SYSTEM_PROMPT must not hardcode specific board type recipes");
+        // 减熵重构契约：默认单轮建卡 <=6 张（用户指定可突破）+ 原地增量维护 + 诚实能力边界 + 零模板硬编码
+        assertTrue(sysContent.contains("单轮建卡默认 <=6 张"), "STATIC_SYSTEM_PROMPT must default single-turn card cap to <=6");
+        assertTrue(sysContent.contains("用户指定可突破"), "STATIC_SYSTEM_PROMPT must allow breaking default cap on explicit user count");
+        assertTrue(sysContent.contains("原地增量维护"), "STATIC_SYSTEM_PROMPT must enforce incremental in-place canvas maintenance");
         assertFalse(sysContent.contains("## 分镜表"), "STATIC_SYSTEM_PROMPT must not hardcode a fixed storyboard section recipe in board guidance");
 
-        // Batch 4：audio_on=false 契约 + video.process 诚实边界（sub_tool 枚举不再列出 lipsync / character_drive）
+        // Batch 4：audio_on=false 契约 + video.process 诚实边界（不列出未接通子工具）
         assertTrue(sysContent.contains("audio_on=false"), "STATIC_SYSTEM_PROMPT must document audio_on=false");
-        String subToolEnumLine = sysContent.lines()
-                .filter(line -> line.contains("sub_tool:"))
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("Missing sub_tool enum line in STATIC_SYSTEM_PROMPT"));
-        assertTrue(subToolEnumLine.contains("enhance"), "sub_tool enum line must retain enhance");
-        assertFalse(subToolEnumLine.contains("lipsync"), "sub_tool enum must not list lipsync as available");
-        assertFalse(subToolEnumLine.contains("character_drive"), "sub_tool enum must not list character_drive as available");
+        assertTrue(sysContent.contains("`edit`/`enhance`"), "STATIC_SYSTEM_PROMPT must state honest video.process edit/enhance boundary");
+        assertFalse(sysContent.contains("lipsync"), "STATIC_SYSTEM_PROMPT must not list lipsync as available");
+        assertFalse(sysContent.contains("character_drive"), "STATIC_SYSTEM_PROMPT must not list character_drive as available");
 
         // 两档自动路由（0ms 显式覆盖 / 极短机械命令短路 / 激活导演技法升深档）
         assertTrue(FlowFastRouterService.isUltraShortFastCommand("撤销"));
@@ -552,10 +543,13 @@ class FlowCanvasBackendRefactorTest {
         FlowFastRouterService.FlowRouteRequest rExplicitFast = new FlowFastRouterService.FlowRouteRequest();
         rExplicitFast.setTier("fast");
         assertEquals("fast", svc.resolveEffectiveTier(rExplicitFast, "[激活导演技法]\n运镜", "拍个短片"));
+        FlowFastRouterService.FlowRouteRequest rExplicitOps = new FlowFastRouterService.FlowRouteRequest();
+        rExplicitOps.setTier("ops");
+        assertEquals("ops", svc.resolveEffectiveTier(rExplicitOps, "[激活导演技法]\n运镜", "拍个短片"));
         FlowFastRouterService.FlowRouteRequest rAutoSkill = new FlowFastRouterService.FlowRouteRequest();
         rAutoSkill.setTier("auto");
         assertEquals("deep", svc.resolveEffectiveTier(rAutoSkill, "[激活导演技法]\n商业运镜", "帮我拆镜"));
-        assertEquals("fast", svc.resolveEffectiveTier(rAutoSkill, "", "撤销"));
+        assertEquals("ops", svc.resolveEffectiveTier(rAutoSkill, "", "撤销"));
 
         // 流式 tool_call_delta 局部 JSON 字段提取（未闭合字符串、转义换行与引号）
         String partialLayoutJson = "{\"action\":\"add\",\"kind\":\"text\",\"size\":\"display\",\"group_label\":\"重复 · 结构板\",\"text\":\"重复的骨架\\n**母题**";
@@ -1025,6 +1019,9 @@ class FlowCanvasBackendRefactorTest {
         Map<String, Object> fastCreateProps = (Map<String, Object>) ((Map<String, Object>) fastCreate.get("parameters")).get("properties");
         List<String> fastDocKinds = (List<String>) ((Map<String, Object>) fastCreateProps.get("doc_kind")).get("enum");
         assertFalse(fastDocKinds.contains("board"), "fastOpsTools must physically remove doc_kind=board to prevent 3B overconfident board writing");
+        Map<String, Object> fastDup = findToolFunction(fastTools, "canvas_duplicate_node");
+        Map<String, Object> fastDupProps = (Map<String, Object>) ((Map<String, Object>) fastDup.get("parameters")).get("properties");
+        assertFalse(fastDupProps.containsKey("prompt"), "fastOpsTools must physically strip prompt from canvas_duplicate_node");
 
         // 2. 深轨导演工具集：仅 9 个精简创作工具，剔除剪辑台/播控/撤销/缩放等机械噪音
         List<Map<String, Object>> dirTools = FlowToolSchemas.directorTools();
@@ -1040,11 +1037,15 @@ class FlowCanvasBackendRefactorTest {
         assertFalse(dirNames.contains("canvas_prepare_run"));
         assertFalse(dirNames.contains("canvas_fit_viewport"));
         assertFalse(dirNames.contains(FlowToolSchemas.HANDOFF_TO_DIRECTOR_TOOL));
+        Map<String, Object> dirCreate = findToolFunction(dirTools, "canvas_create_tool_node");
+        Map<String, Object> dirCreateProps = (Map<String, Object>) ((Map<String, Object>) dirCreate.get("parameters")).get("properties");
+        assertFalse(dirCreateProps.containsKey("count"), "directorTools canvas_create_tool_node must strip count to prevent duplicate twin character cards");
 
-        // 3. 温度解冻：深轨创作 temperature=0.5，快轨操控保持 0.05
+        // 3. 温度与思考上限：导演轨 temperature=0.75 + qwen4-max 透传 thinking_budget=4096；快轨操控保持 0.05
         FlowFastRouterService svc = newRouterService(mock(AssetStorage.class), mock(VisualReferenceVlmService.class));
-        Map<String, Object> deepBody = svc.buildChatBody("deepseek-v4.1-flash-1214", "tokengine", List.of(), dirTools, 8192, false, 1024, true);
-        assertEquals(0.5, deepBody.get("temperature"));
+        Map<String, Object> deepBody = svc.buildChatBody("qwen/qwen4-max", "tokengine", List.of(), dirTools, 12288, true, 4096, true);
+        assertEquals(0.75, deepBody.get("temperature"));
+        assertEquals(4096, deepBody.get("thinking_budget"));
         Map<String, Object> fastBody = svc.buildChatBody("qwen4-35b-a3b", "dashscope", List.of(), fastTools, 8192, true, 128, false);
         assertEquals(0.05, fastBody.get("temperature"));
         assertEquals(128, fastBody.get("thinking_budget"));

@@ -24,12 +24,24 @@ interface TokenOverview {
   totalTokens?: number
   remaining?: number
   balance?: number
+  balanceRmb?: number
   todayConsumed?: number
   todayCost?: number
+  todayCostRmb?: number
   monthConsumed?: number
   monthCost?: number
-  distribution?: { scene: string; tokens: number }[]
+  monthCostRmb?: number
+  tokensPerRmb?: number
+  distribution?: { scene: string; tokens: number; costRmb?: number }[]
   sceneStats?: { scene: string; tokens: number }[]
+  byModel?: { model: string; provider: string; calls: number; tokens: number; providerTokens: number; costRmb: number }[]
+  byDay?: { date: string; tokens: number; calls: number; costRmb: number }[]
+}
+
+interface PricingRatesResponse {
+  tokensPerRmb?: number
+  modelVideoRates?: { model: string; rmbPerSecond: Record<string, number>; tokensPerSecond: Record<string, number>; estimated: boolean }[]
+  modelTextRates?: { model: string; promptRmbPerM: number; completionRmbPerM: number }[]
 }
 
 interface TokenRecord {
@@ -47,6 +59,11 @@ interface TokenRecord {
   resultFileRef?: string
   status?: string
   keySource?: string | null
+  model?: string | null
+  provider?: string | null
+  providerTokens?: number | null
+  costRmb?: number | null
+  providerTaskId?: string | null
 }
 
 interface RecordsResponse {
@@ -88,6 +105,7 @@ const SCENES: { value: string; label: string }[] = [
   { value: 'SPLIT_STORYBOARD_PLAN', label: '分镜拆分计划' },
   { value: 'GENERATE_FRAME', label: '帧图生成' },
   { value: 'GENERATE_VIDEO', label: '视频生成' },
+  { value: 'FLOW_AGENT', label: '对话 Agent' },
   { value: 'GENERATE_PROMPT_INSPIRATION', label: '生成灵感' },
   { value: 'EXTRACT_SETTINGS', label: '提取设定' },
   { value: 'AGENT_SMART_OPTIMIZE', label: '智能优化' },
@@ -399,11 +417,25 @@ function OverviewTab() {
     queryKey: ['token-overview'],
     queryFn: () => api<TokenOverview>('/api/account/token/overview'),
   })
+  const { data: rates } = useQuery({
+    queryKey: ['pricing-rates'],
+    queryFn: () => api<PricingRatesResponse>('/api/pricing/video-rates'),
+    staleTime: 60_000,
+  })
+  const [showRateTable, setShowRateTable] = useState(false)
 
   const remaining = data?.remaining ?? data?.totalTokens ?? data?.balance ?? 0
   const today = data?.todayConsumed ?? data?.todayCost ?? 0
   const month = data?.monthConsumed ?? data?.monthCost ?? 0
+  const tokensPerRmb = data?.tokensPerRmb ?? rates?.tokensPerRmb ?? 1000
+  const fmtRmb = (tokens: number, explicit?: number) => {
+    const val = typeof explicit === 'number' ? explicit : tokens / tokensPerRmb
+    return `¥${val < 0.01 && val > 0 ? val.toFixed(4) : val.toFixed(2)}`
+  }
   const distribution = data?.distribution || data?.sceneStats || []
+  const byModel = data?.byModel || []
+  const byDay = data?.byDay || []
+  const maxDayTokens = Math.max(...byDay.map((d) => d.tokens), 1)
 
   const sceneData = useMemo(() => {
     const known = SCENES.map((scene) => {
@@ -460,20 +492,40 @@ function OverviewTab() {
               <Coins size={26} color="#fff" />
             </div>
             <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6, fontWeight: 600 }}>
-                剩余积分
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
+                <span style={{ fontSize: 13, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                  剩余积分
+                </span>
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--accent)',
+                    background: 'rgba(0,122,255,0.1)',
+                    padding: '2px 8px',
+                    borderRadius: 9999,
+                    fontWeight: 600,
+                    fontFamily: 'var(--font-mono)',
+                  }}
+                >
+                  统一口径 · 1 元 = {tokensPerRmb.toLocaleString()} 积分
+                </span>
               </div>
-              <div
-                style={{
-                  fontSize: 38,
-                  fontWeight: 700,
-                  letterSpacing: '-0.03em',
-                  fontFamily: 'var(--font-mono)',
-                  color: 'var(--text-primary)',
-                  lineHeight: 1,
-                }}
-              >
-                {remaining.toLocaleString()}
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
+                <div
+                  style={{
+                    fontSize: 38,
+                    fontWeight: 700,
+                    letterSpacing: '-0.03em',
+                    fontFamily: 'var(--font-mono)',
+                    color: 'var(--text-primary)',
+                    lineHeight: 1,
+                  }}
+                >
+                  {remaining.toLocaleString()}
+                </div>
+                <span style={{ fontSize: 14, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                  约合 {fmtRmb(remaining, data?.balanceRmb)}
+                </span>
               </div>
             </div>
             <Coins size={36} color="var(--accent)" style={{ opacity: 0.4 }} />
@@ -505,16 +557,21 @@ function OverviewTab() {
                   今日消耗
                 </span>
               </div>
-              <div
-                style={{
-                  fontSize: 26,
-                  fontWeight: 700,
-                  letterSpacing: '-0.02em',
-                  fontFamily: 'var(--font-mono)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                {today.toLocaleString()}
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
+                <div
+                  style={{
+                    fontSize: 26,
+                    fontWeight: 700,
+                    letterSpacing: '-0.02em',
+                    fontFamily: 'var(--font-mono)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {today.toLocaleString()}
+                </div>
+                <span style={{ fontSize: 12.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                  {fmtRmb(today, data?.todayCostRmb)}
+                </span>
               </div>
             </motion.div>
 
@@ -542,16 +599,21 @@ function OverviewTab() {
                   本月消耗
                 </span>
               </div>
-              <div
-                style={{
-                  fontSize: 26,
-                  fontWeight: 700,
-                  letterSpacing: '-0.02em',
-                  fontFamily: 'var(--font-mono)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                {month.toLocaleString()}
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
+                <div
+                  style={{
+                    fontSize: 26,
+                    fontWeight: 700,
+                    letterSpacing: '-0.02em',
+                    fontFamily: 'var(--font-mono)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {month.toLocaleString()}
+                </div>
+                <span style={{ fontSize: 12.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                  {fmtRmb(month, data?.monthCostRmb)}
+                </span>
               </div>
             </motion.div>
           </div>
@@ -615,6 +677,171 @@ function OverviewTab() {
                     </div>
                   </motion.div>
                 ))}
+              </div>
+            )}
+          </SectionCard>
+
+          {/* 14-day trend */}
+          {byDay.length > 0 && (
+            <SectionCard
+              title="最近 14 天每日用量"
+              extra={
+                <span style={{ fontSize: 12, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                  合计 {byDay.reduce((s, d) => s + d.tokens, 0).toLocaleString()} 积分
+                </span>
+              }
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, height: 128, paddingTop: 12 }}>
+                {byDay.map((d) => {
+                  const pct = d.tokens > 0 ? Math.max(6, Math.round((d.tokens / maxDayTokens) * 100)) : 2
+                  return (
+                    <div
+                      key={d.date}
+                      title={`${d.date}：${d.tokens.toLocaleString()} 积分 (${fmtRmb(d.tokens, d.costRmb)}) · ${d.calls} 次`}
+                      style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, height: '100%', justifyContent: 'flex-end' }}
+                    >
+                      <div
+                        style={{
+                          width: '100%',
+                          maxWidth: 28,
+                          height: `${pct}%`,
+                          borderRadius: 6,
+                          background: d.tokens > 0 ? 'linear-gradient(180deg, var(--accent), #5ac8fa)' : 'var(--bg-hover)',
+                          transition: 'height 0.35s ease',
+                        }}
+                      />
+                      <span style={{ fontSize: 10, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                        {d.date.slice(5)}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            </SectionCard>
+          )}
+
+          {/* By-model reconciliation table */}
+          <SectionCard
+            title="本月模型 / 通道用量对账"
+            extra={
+              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                {byModel.length} 个模型
+              </span>
+            }
+          >
+            {byModel.length === 0 ? (
+              <EmptyState icon={Coins} title="暂无模型用量" desc="产生新的生成或对话调用后，将按模型自动归集真实消耗" />
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+                  <thead>
+                    <tr style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)', textAlign: 'left' }}>
+                      <th style={{ padding: '8px 10px', fontWeight: 600 }}>模型</th>
+                      <th style={{ padding: '8px 10px', fontWeight: 600 }}>通道</th>
+                      <th style={{ padding: '8px 10px', fontWeight: 600, textAlign: 'right' }}>调用次数</th>
+                      <th style={{ padding: '8px 10px', fontWeight: 600, textAlign: 'right' }}>真实 Token</th>
+                      <th style={{ padding: '8px 10px', fontWeight: 600, textAlign: 'right' }}>积分</th>
+                      <th style={{ padding: '8px 10px', fontWeight: 600, textAlign: 'right' }}>约合 RMB</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {byModel.map((m) => (
+                      <tr key={m.model} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                        <td style={{ padding: '9px 10px', fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{m.model}</td>
+                        <td style={{ padding: '9px 10px', color: 'var(--text-secondary)' }}>{m.provider}</td>
+                        <td style={{ padding: '9px 10px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{m.calls}</td>
+                        <td style={{ padding: '9px 10px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
+                          {m.providerTokens > 0 ? m.providerTokens.toLocaleString() : '—'}
+                        </td>
+                        <td style={{ padding: '9px 10px', textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 600 }}>
+                          {m.tokens.toLocaleString()}
+                        </td>
+                        <td style={{ padding: '9px 10px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--accent)' }}>
+                          {fmtRmb(m.tokens, m.costRmb)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </SectionCard>
+
+          {/* Collapsible unified rate card */}
+          <SectionCard
+            title="统一计费单价表"
+            extra={
+              <button
+                className="btn btn-ghost"
+                style={{ height: 28, fontSize: 12, padding: '0 10px' }}
+                onClick={() => setShowRateTable((v) => !v)}
+              >
+                {showRateTable ? '收起' : '展开查看'}
+              </button>
+            }
+          >
+            {!showRateTable ? (
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                所有模型统一按 <strong>1 元 = {tokensPerRmb.toLocaleString()} 积分</strong>（1 积分 = ¥0.001）折算；Tokengine 视频/文本对齐网关实时费率，优云图像/视频按供应商积分 × 10 对推。
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 16, overflowX: 'auto' }}>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 8 }}>视频模型（元/秒 · 积分/秒）</div>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                    <thead>
+                      <tr style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)', textAlign: 'left' }}>
+                        <th style={{ padding: '6px 8px' }}>模型</th>
+                        <th style={{ padding: '6px 8px' }}>480P</th>
+                        <th style={{ padding: '6px 8px' }}>720P / 768P</th>
+                        <th style={{ padding: '6px 8px' }}>1080P</th>
+                        <th style={{ padding: '6px 8px' }}>4K</th>
+                        <th style={{ padding: '6px 8px' }}>口径</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(rates?.modelVideoRates || []).map((v) => {
+                        const cell = (t: string) =>
+                          v.rmbPerSecond[t] !== undefined
+                            ? `¥${v.rmbPerSecond[t]} (${v.tokensPerSecond[t]})`
+                            : '—'
+                        return (
+                          <tr key={v.model} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                            <td style={{ padding: '6px 8px', fontFamily: 'var(--font-mono)' }}>{v.model}</td>
+                            <td style={{ padding: '6px 8px', fontFamily: 'var(--font-mono)' }}>{cell('480P')}</td>
+                            <td style={{ padding: '6px 8px', fontFamily: 'var(--font-mono)' }}>{cell('768P')}</td>
+                            <td style={{ padding: '6px 8px', fontFamily: 'var(--font-mono)' }}>{cell('1080P')}</td>
+                            <td style={{ padding: '6px 8px', fontFamily: 'var(--font-mono)' }}>{cell('4K')}</td>
+                            <td style={{ padding: '6px 8px', color: v.estimated ? '#ff9500' : '#34c759' }}>
+                              {v.estimated ? '参考估算' : '网关实时价'}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 8 }}>文本模型（元 / 百万 Tokens）</div>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                    <thead>
+                      <tr style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)', textAlign: 'left' }}>
+                        <th style={{ padding: '6px 8px' }}>模型</th>
+                        <th style={{ padding: '6px 8px' }}>输入</th>
+                        <th style={{ padding: '6px 8px' }}>输出</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(rates?.modelTextRates || []).map((t) => (
+                        <tr key={t.model} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                          <td style={{ padding: '6px 8px', fontFamily: 'var(--font-mono)' }}>{t.model}</td>
+                          <td style={{ padding: '6px 8px', fontFamily: 'var(--font-mono)' }}>¥{t.promptRmbPerM}/M</td>
+                          <td style={{ padding: '6px 8px', fontFamily: 'var(--font-mono)' }}>¥{t.completionRmbPerM}/M</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </SectionCard>
@@ -715,7 +942,7 @@ function RecordsTab() {
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead>
                 <tr className="ca-table-row is-header" style={{ background: 'var(--bg-secondary)' }}>
-                  {['序号', '时间', '场景', '积分数量', '结果', '操作'].map((h) => (
+                  {['序号', '时间', '场景', '模型', '真实 Token', '积分', '约合 ¥', '结果', '操作'].map((h) => (
                     <th
                       key={h}
                       style={{
@@ -773,9 +1000,39 @@ function RecordsTab() {
                           自有 Key
                         </span>
                       )}
+                      {r.keySource === 'PLATFORM_AUDIT' && (
+                        <span
+                          title="对话调用仅记账对账，不直接扣减余额"
+                          style={{
+                            display: 'inline-block',
+                            marginLeft: 6,
+                            background: 'rgba(175,82,222,0.12)',
+                            color: '#af52de',
+                            fontWeight: 600,
+                            padding: '4px 10px',
+                            borderRadius: 9999,
+                            fontSize: 11.5,
+                          }}
+                        >
+                          对话记账
+                        </span>
+                      )}
+                    </td>
+                    <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text-secondary)', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {r.model || '—'}
+                    </td>
+                    <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text-secondary)' }}>
+                      {r.providerTokens && r.providerTokens > 0 ? r.providerTokens.toLocaleString() : '—'}
                     </td>
                     <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: 13 }}>
                       {(r.tokens ?? r.tokenCount ?? r.amount ?? 0).toLocaleString()}
+                    </td>
+                    <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--accent)' }}>
+                      {(() => {
+                        const tok = r.tokens ?? r.tokenCount ?? r.amount ?? 0
+                        const rmb = typeof r.costRmb === 'number' ? r.costRmb : tok / 1000
+                        return `¥${rmb < 0.01 && rmb > 0 ? rmb.toFixed(4) : rmb.toFixed(2)}`
+                      })()}
                     </td>
                     <td
                       style={{

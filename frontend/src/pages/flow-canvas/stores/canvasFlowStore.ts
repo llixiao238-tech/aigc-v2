@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import {
   FLOW_LLM_PRESETS,
   type FlowAsrEngine,
+  type FlowAutonomyMode,
   type FlowLatencyMetrics,
   type FlowPendingConfirm,
   type FlowSessionTurn,
@@ -9,14 +10,40 @@ import {
   type FlowTranscriptEntry,
 } from '../../workspace/flow/flowTypes'
 
+const AUTONOMY_STORAGE_KEY = 'flow_autonomy_mode_v1'
+const AUTONOMY_CYCLE: FlowAutonomyMode[] = ['sync', 'director', 'ok']
+
+function loadPersistedAutonomyMode(): FlowAutonomyMode {
+  try {
+    const raw = window.localStorage.getItem(AUTONOMY_STORAGE_KEY)
+    if (raw === 'ok' || raw === 'sync' || raw === 'director') return raw
+  } catch {
+    // ignore storage errors
+  }
+  return 'sync'
+}
+
+function savePersistedAutonomyMode(mode: FlowAutonomyMode) {
+  try {
+    window.localStorage.setItem(AUTONOMY_STORAGE_KEY, mode)
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const HARD_MAX_SESSION_TURNS = 24
 const COMPACT_KEEP_TURNS = 8
 const POINTER_TRAIL_TTL_MS = 12_000
 const POINTER_TRAIL_MAX = 6
+const SESSION_STORAGE_PREFIX = 'flow_canvas_session_v2_'
+const MAX_PERSISTED_PROJECTS = 6
+const MAX_PERSISTED_USER_TEXT_CHARS = 2000
 
 const clearSessionHooks = new Set<() => void>()
+/** 仅在 hydrateForProject 恢复出非空 stickyHandle 后置 true，防止首次挂载 loadGraph 尚未返回时的空 nodes=[] 误清已持久化编号 */
+let awaitingInitialGraphSync = false
 
-/** 注册会话清空钩子（供 flowCoordinator 在 clearHistory() 时立刻 abortAll() 斩断在途旧回合） */
+/** 注册会话清空钩子（供 flowCoordinator 在 clearHistory() / 切项目时立刻 abortAll() 斩断在途旧回合） */
 export function registerClearSessionHook(fn: () => void): () => void {
   clearSessionHooks.add(fn)
   return () => {
@@ -24,14 +51,82 @@ export function registerClearSessionHook(fn: () => void): () => void {
   }
 }
 
+function invokeClearSessionHooks() {
+  for (const hook of Array.from(clearSessionHooks)) {
+    try {
+      hook()
+    } catch {
+      // ignore clear hook failure
+    }
+  }
+}
+
 function sessionStorageKey(projectId: number): string {
-  return `flow_canvas_session_v2_${projectId}`
+  return `${SESSION_STORAGE_PREFIX}${projectId}`
 }
 
 interface PersistedFlowSession {
   sessionMemory: string
   sessionTurns: FlowSessionTurn[]
   history: FlowTranscriptEntry[]
+  stickyHandleByNodeId: Record<string, number>
+  nextStickyHandle: number
+  focusNodeId: string | null
+  updatedAt: number
+}
+
+function capPersistedUserText(text: string): string {
+  if (typeof text !== 'string' || text.length <= MAX_PERSISTED_USER_TEXT_CHARS) return text
+  return `${text.slice(0, 1988)}…[已截断]`
+}
+
+function sanitizeStickyHandles(raw: unknown): { map: Record<string, number>; maxNum: number } {
+  const map: Record<string, number> = {}
+  let maxNum = 0
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (k && typeof v === 'number' && Number.isInteger(v) && v >= 1) {
+        map[k] = v
+        if (v > maxNum) maxNum = v
+      }
+    }
+  }
+  return { map, maxNum }
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: string; code?: number }
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  )
+}
+
+function listOtherSessionKeysByAge(currentKey: string): string[] {
+  const others: Array<{ key: string; updatedAt: number }> = []
+  try {
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      const k = window.sessionStorage.key(i)
+      if (!k || !k.startsWith(SESSION_STORAGE_PREFIX) || k === currentKey) continue
+      let updatedAt = 0
+      try {
+        const parsed = JSON.parse(window.sessionStorage.getItem(k) || '{}') as { updatedAt?: unknown }
+        if (typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)) {
+          updatedAt = parsed.updatedAt
+        }
+      } catch {
+        updatedAt = 0
+      }
+      others.push({ key: k, updatedAt })
+    }
+  } catch {
+    return []
+  }
+  others.sort((a, b) => a.updatedAt - b.updatedAt)
+  return others.map((x) => x.key)
 }
 
 function loadPersistedSession(projectId: number): PersistedFlowSession | null {
@@ -39,29 +134,88 @@ function loadPersistedSession(projectId: number): PersistedFlowSession | null {
     const raw = window.sessionStorage.getItem(sessionStorageKey(projectId))
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<PersistedFlowSession>
+    const { map: stickyHandleByNodeId, maxNum } = sanitizeStickyHandles(parsed.stickyHandleByNodeId)
+    const rawNext =
+      typeof parsed.nextStickyHandle === 'number' &&
+      Number.isInteger(parsed.nextStickyHandle) &&
+      parsed.nextStickyHandle >= 1
+        ? parsed.nextStickyHandle
+        : 1
+    const nextStickyHandle = Math.max(rawNext, maxNum + 1)
+    const focusNodeId =
+      typeof parsed.focusNodeId === 'string' && parsed.focusNodeId.trim()
+        ? parsed.focusNodeId
+        : null
+    const updatedAt =
+      typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
+        ? parsed.updatedAt
+        : 0
     return {
       sessionMemory: typeof parsed.sessionMemory === 'string' ? parsed.sessionMemory : '',
       sessionTurns: Array.isArray(parsed.sessionTurns) ? parsed.sessionTurns.slice(-HARD_MAX_SESSION_TURNS) : [],
       history: Array.isArray(parsed.history) ? parsed.history.slice(-50) : [],
+      stickyHandleByNodeId,
+      nextStickyHandle,
+      focusNodeId,
+      updatedAt,
     }
   } catch {
     return null
   }
 }
 
-function savePersistedSession(projectId: number | null, data: PersistedFlowSession) {
+function savePersistedSession(
+  projectId: number | null,
+  data: Omit<PersistedFlowSession, 'updatedAt'>,
+) {
   if (!projectId) return
+  const key = sessionStorageKey(projectId)
+  const payload: PersistedFlowSession = {
+    sessionMemory: data.sessionMemory,
+    sessionTurns: data.sessionTurns.slice(-HARD_MAX_SESSION_TURNS).map((t) => ({
+      ...t,
+      userText: capPersistedUserText(t.userText),
+    })),
+    history: data.history.slice(-50).map((h) => ({
+      ...h,
+      userText: capPersistedUserText(h.userText),
+    })),
+    stickyHandleByNodeId: data.stickyHandleByNodeId,
+    nextStickyHandle: data.nextStickyHandle,
+    focusNodeId: data.focusNodeId,
+    updatedAt: Date.now(),
+  }
+  const serialized = JSON.stringify(payload)
+
+  // 多项目 LRU 限额：保留最近 6 个项目会话键，优先淘汰最久未更新的其他项目
+  const otherKeys = listOtherSessionKeysByAge(key)
+  while (otherKeys.length + 1 > MAX_PERSISTED_PROJECTS) {
+    const oldest = otherKeys.shift()
+    if (!oldest) break
+    try {
+      window.sessionStorage.removeItem(oldest)
+    } catch {
+      // ignore
+    }
+  }
+
   try {
-    window.sessionStorage.setItem(
-      sessionStorageKey(projectId),
-      JSON.stringify({
-        sessionMemory: data.sessionMemory,
-        sessionTurns: data.sessionTurns.slice(-HARD_MAX_SESSION_TURNS),
-        history: data.history.slice(-50),
-      }),
-    )
-  } catch {
-    // ignore quota errors
+    window.sessionStorage.setItem(key, serialized)
+  } catch (err) {
+    if (!isQuotaExceededError(err) || otherKeys.length === 0) return
+    // QuotaExceededError：按 LRU 淘汰最旧的其他项目会话后重试写入
+    for (const oldest of otherKeys) {
+      try {
+        window.sessionStorage.removeItem(oldest)
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      window.sessionStorage.setItem(key, serialized)
+    } catch {
+      // ignore unrecoverable quota error
+    }
   }
 }
 
@@ -74,6 +228,24 @@ function clearPersistedSession(projectId: number | null) {
   }
 }
 
+export interface RecentNodeEditMark {
+  at: number
+  /** 表格卡发生变动的全部行索引（0-indexed，用于自动滚动定位首条变动行） */
+  changedRows?: number[]
+  /** 表格卡整行新增的行索引（0-indexed） */
+  addedRows?: number[]
+  /** 表格卡原有行中发生变动的具体单元格（"rowIdx:colIdx"） */
+  changedCells?: string[]
+  /** 文档卡修改前原文（用于阅读态词句级增量微亮） */
+  prevText?: string
+}
+
+export interface RecentAnnEditMark {
+  at: number
+  /** 自由文本修改前原文（用于阅读态词句级增量微亮） */
+  prevText?: string
+}
+
 export interface PointerTrailItem {
   nodeId: string
   at: number
@@ -82,6 +254,8 @@ export interface PointerTrailItem {
 export interface CompactMemoryApplyOptions {
   expectedClearEpoch?: number
   lastCompactedTurn?: FlowSessionTurn
+  /** 高字数提前压缩（6~10 轮）时允许动态下调保底保留轮数（最低 2 轮） */
+  minKeepTurns?: number
 }
 
 interface CanvasFlowState {
@@ -89,6 +263,8 @@ interface CanvasFlowState {
   llmPresetId: string
   asrEngine: FlowAsrEngine
   wsStatus: 'idle' | 'connecting' | 'ready' | 'closed'
+  /** 三种协作模式：sync（默契） / director（导演） / ok（OK） */
+  autonomyMode: FlowAutonomyMode
 
   /** 开发者调试条：生产态默认关闭，仅 Ctrl+Shift+D 开启 */
   debugOpen: boolean
@@ -115,11 +291,19 @@ interface CanvasFlowState {
   /** 早期对话摘要压缩形成的创作决策备忘录（替代硬腰斩） */
   sessionMemory: string
 
-  /** 焦点、悬停轨迹与稳定短句柄 (#1/#2) */
+  /** 焦点、悬停轨迹与稳定短句柄 (#1/#2 卡片、t1/t2 自由文本) */
   focusNodeId: string | null
   pointerTrail: PointerTrailItem[]
   stickyHandleByNodeId: Record<string, number>
   nextStickyHandle: number
+  /** 仅驻留内存的删除墓碑映射：删卡后立即 Ctrl+Z 撤销时复原原短句柄编号，避免 #5 漂移成 #9 */
+  tombstoneHandleByNodeId: Record<string, number>
+  /** 自由文本原语稳定短句柄映射（t1 / t2 ...，仅 text 类型，分割线不占号） */
+  stickyAnnHandleById: Record<string, number>
+  nextStickyAnnHandle: number
+  /** 最近被 Agent 修改过的卡片/表格单元格/自由文本瞬态高亮（16s 缓退，新发言或点击编辑即清除） */
+  recentNodeEdits: Record<string, RecentNodeEditMark>
+  recentAnnEdits: Record<string, RecentAnnEditMark>
 
   /** 画布叠加反馈（编号、高亮候选、高风险删除、待运行、雷达检索命中） */
   showIndexBadges: boolean
@@ -138,6 +322,8 @@ interface CanvasFlowState {
     defaultModel?: string
   }) => void
   setLlmPresetId: (id: string) => void
+  setAutonomyMode: (mode: FlowAutonomyMode) => void
+  cycleAutonomyMode: () => FlowAutonomyMode
   setWsStatus: (s: 'idle' | 'connecting' | 'ready' | 'closed') => void
   toggleDebugOpen: () => void
   setTranscriptOpen: (open: boolean) => void
@@ -167,6 +353,20 @@ interface CanvasFlowState {
   recordPointerHover: (nodeId: string) => void
   getRecentPointerTrail: () => string[]
   ensureStickyHandles: (nodeIds: string[]) => void
+  ensureStickyAnnHandles: (textAnnIds: string[]) => void
+  markNodeEdited: (
+    nodeId: string,
+    detail?: {
+      changedRows?: number[]
+      addedRows?: number[]
+      changedCells?: string[]
+      prevText?: string
+    },
+  ) => void
+  markAnnotationEdited: (annId: string, prevText?: string) => void
+  clearNodeEdit: (nodeId: string) => void
+  clearAnnotationEdit: (annId: string) => void
+  clearAllRecentEdits: () => void
 
   setShowIndexBadges: (show: boolean) => void
   setCandidateBadges: (badges: Record<string, number>) => void
@@ -189,6 +389,7 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
   llmPresetId: FLOW_LLM_PRESETS[0].id,
   asrEngine: 'qwen-realtime',
   wsStatus: 'idle',
+  autonomyMode: loadPersistedAutonomyMode(),
 
   debugOpen: false,
   transcriptOpen: false,
@@ -213,6 +414,11 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
   pointerTrail: [],
   stickyHandleByNodeId: {},
   nextStickyHandle: 1,
+  tombstoneHandleByNodeId: {},
+  stickyAnnHandleById: {},
+  nextStickyAnnHandle: 1,
+  recentNodeEdits: {},
+  recentAnnEdits: {},
 
   showIndexBadges: false,
   candidateBadges: {},
@@ -237,6 +443,18 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
     }),
 
   setLlmPresetId: (id) => set({ llmPresetId: id }),
+  setAutonomyMode: (mode) => {
+    savePersistedAutonomyMode(mode)
+    set({ autonomyMode: mode })
+  },
+  cycleAutonomyMode: () => {
+    const cur = get().autonomyMode
+    const idx = AUTONOMY_CYCLE.indexOf(cur)
+    const next = AUTONOMY_CYCLE[(idx + 1) % AUTONOMY_CYCLE.length]
+    savePersistedAutonomyMode(next)
+    set({ autonomyMode: next })
+    return next
+  },
   setWsStatus: (s) => set({ wsStatus: s }),
   toggleDebugOpen: () => set((s) => ({ debugOpen: !s.debugOpen })),
   setTranscriptOpen: (open) => set({ transcriptOpen: open }),
@@ -271,6 +489,9 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
         sessionMemory: s.sessionMemory,
         sessionTurns: s.sessionTurns,
         history: nextHistory,
+        stickyHandleByNodeId: s.stickyHandleByNodeId,
+        nextStickyHandle: s.nextStickyHandle,
+        focusNodeId: s.focusNodeId,
       })
       return { history: nextHistory }
     }),
@@ -283,6 +504,9 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
         sessionMemory: s.sessionMemory,
         sessionTurns: bounded,
         history: s.history,
+        stickyHandleByNodeId: s.stickyHandleByNodeId,
+        nextStickyHandle: s.nextStickyHandle,
+        focusNodeId: s.focusNodeId,
       })
       return { sessionTurns: bounded }
     }),
@@ -293,7 +517,11 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
         return s
       }
       const clean = summary.trim()
-      const maxDroppable = Math.max(0, s.sessionTurns.length - COMPACT_KEEP_TURNS)
+      const keepFloor = Math.max(
+        2,
+        Math.min(COMPACT_KEEP_TURNS, opts?.minKeepTurns ?? COMPACT_KEEP_TURNS),
+      )
+      const maxDroppable = Math.max(0, s.sessionTurns.length - keepFloor)
       let drop = 0
       if (opts?.lastCompactedTurn) {
         const anchorIdx = s.sessionTurns.indexOf(opts.lastCompactedTurn)
@@ -311,6 +539,9 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
         sessionMemory: nextMemory,
         sessionTurns: nextTurns,
         history: s.history,
+        stickyHandleByNodeId: s.stickyHandleByNodeId,
+        nextStickyHandle: s.nextStickyHandle,
+        focusNodeId: s.focusNodeId,
       })
       return { sessionMemory: nextMemory, sessionTurns: nextTurns }
     }),
@@ -336,18 +567,25 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
         dangerPreviewIds: [],
         readyRunIds: [],
         candidateBadges: {},
+        tombstoneHandleByNodeId: {},
       }
     })
-    for (const hook of Array.from(clearSessionHooks)) {
-      try {
-        hook()
-      } catch {
-        // ignore clear hook failure
-      }
-    }
+    invokeClearSessionHooks()
   },
 
-  setFocusNodeId: (id) => set({ focusNodeId: id }),
+  setFocusNodeId: (id) =>
+    set((s) => {
+      if (s.focusNodeId === id) return s
+      savePersistedSession(s.activeProjectId, {
+        sessionMemory: s.sessionMemory,
+        sessionTurns: s.sessionTurns,
+        history: s.history,
+        stickyHandleByNodeId: s.stickyHandleByNodeId,
+        nextStickyHandle: s.nextStickyHandle,
+        focusNodeId: id,
+      })
+      return { focusNodeId: id }
+    }),
 
   recordPointerHover: (nodeId) => {
     if (!nodeId) return
@@ -373,22 +611,54 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
   },
 
   ensureStickyHandles: (nodeIds) => {
+    // 刚从 sessionStorage 恢复短句柄、loadGraph 尚未返回前的瞬时空列表不抹掉已持久化编号
+    if (nodeIds.length === 0 && awaitingInitialGraphSync) {
+      return
+    }
+    if (nodeIds.length > 0) {
+      awaitingInitialGraphSync = false
+    }
+
     const cur = get()
     const live = new Set(nodeIds)
     let changed = false
+    let tombstoneChanged = false
     const nextMap: Record<string, number> = {}
+    const nextTombstone: Record<string, number> = { ...cur.tombstoneHandleByNodeId }
+    const usedNums = new Set<number>()
     let nextNum = cur.nextStickyHandle
 
     for (const [id, num] of Object.entries(cur.stickyHandleByNodeId)) {
       if (live.has(id)) {
         nextMap[id] = num
+        usedNums.add(num)
       } else {
+        // 暂存至内存墓碑，供紧随其后的 Ctrl+Z 撤销精准复原原短句柄号
+        if (nextTombstone[id] !== num) {
+          nextTombstone[id] = num
+          tombstoneChanged = true
+        }
         changed = true
       }
     }
     for (const id of nodeIds) {
       if (nextMap[id] == null) {
-        nextMap[id] = nextNum++
+        const buried = nextTombstone[id]
+        if (buried != null && !usedNums.has(buried)) {
+          nextMap[id] = buried
+          usedNums.add(buried)
+          delete nextTombstone[id]
+          tombstoneChanged = true
+          if (buried >= nextNum) nextNum = buried + 1
+        } else {
+          while (usedNums.has(nextNum)) nextNum++
+          nextMap[id] = nextNum++
+          usedNums.add(nextMap[id])
+          if (buried != null) {
+            delete nextTombstone[id]
+            tombstoneChanged = true
+          }
+        }
         changed = true
       }
     }
@@ -396,10 +666,125 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
       nextNum = 1
       changed = true
     }
-    if (changed) {
-      set({ stickyHandleByNodeId: nextMap, nextStickyHandle: nextNum })
+    if (changed || tombstoneChanged) {
+      set({
+        stickyHandleByNodeId: nextMap,
+        nextStickyHandle: nextNum,
+        tombstoneHandleByNodeId: nextTombstone,
+      })
+      if (changed) {
+        const latest = get()
+        savePersistedSession(latest.activeProjectId, {
+          sessionMemory: latest.sessionMemory,
+          sessionTurns: latest.sessionTurns,
+          history: latest.history,
+          stickyHandleByNodeId: nextMap,
+          nextStickyHandle: nextNum,
+          focusNodeId: latest.focusNodeId,
+        })
+      }
     }
   },
+
+  ensureStickyAnnHandles: (textAnnIds) => {
+    const cur = get()
+    const live = new Set(textAnnIds)
+    let changed = false
+    const nextMap: Record<string, number> = {}
+    const usedNums = new Set<number>()
+    let nextNum = cur.nextStickyAnnHandle
+
+    for (const [id, num] of Object.entries(cur.stickyAnnHandleById)) {
+      if (live.has(id)) {
+        nextMap[id] = num
+        usedNums.add(num)
+      } else {
+        changed = true
+      }
+    }
+    for (const id of textAnnIds) {
+      if (nextMap[id] == null) {
+        while (usedNums.has(nextNum)) nextNum++
+        nextMap[id] = nextNum++
+        usedNums.add(nextMap[id])
+        changed = true
+      }
+    }
+    if (textAnnIds.length === 0 && nextNum !== 1) {
+      nextNum = 1
+      changed = true
+    }
+    if (changed) {
+      set({ stickyAnnHandleById: nextMap, nextStickyAnnHandle: nextNum })
+    }
+  },
+
+  markNodeEdited: (nodeId, detail) => {
+    const at = Date.now()
+    set((s) => ({
+      recentNodeEdits: {
+        ...s.recentNodeEdits,
+        [nodeId]: {
+          at,
+          changedRows: detail?.changedRows?.length ? detail.changedRows : undefined,
+          addedRows: detail?.addedRows?.length ? detail.addedRows : undefined,
+          changedCells: detail?.changedCells?.length ? detail.changedCells : undefined,
+          prevText: detail?.prevText,
+        },
+      },
+    }))
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        set((s) => {
+          const cur = s.recentNodeEdits[nodeId]
+          if (!cur || cur.at !== at) return s
+          const next = { ...s.recentNodeEdits }
+          delete next[nodeId]
+          return { recentNodeEdits: next }
+        })
+      }, 16000)
+    }
+  },
+
+  markAnnotationEdited: (annId, prevText) => {
+    const at = Date.now()
+    set((s) => ({
+      recentAnnEdits: { ...s.recentAnnEdits, [annId]: { at, prevText } },
+    }))
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        set((s) => {
+          if (s.recentAnnEdits[annId]?.at !== at) return s
+          const next = { ...s.recentAnnEdits }
+          delete next[annId]
+          return { recentAnnEdits: next }
+        })
+      }, 16000)
+    }
+  },
+
+  clearNodeEdit: (nodeId) =>
+    set((s) => {
+      if (!s.recentNodeEdits[nodeId]) return s
+      const next = { ...s.recentNodeEdits }
+      delete next[nodeId]
+      return { recentNodeEdits: next }
+    }),
+
+  clearAnnotationEdit: (annId) =>
+    set((s) => {
+      if (!s.recentAnnEdits[annId]) return s
+      const next = { ...s.recentAnnEdits }
+      delete next[annId]
+      return { recentAnnEdits: next }
+    }),
+
+  clearAllRecentEdits: () =>
+    set((s) =>
+      Object.keys(s.recentNodeEdits).length || Object.keys(s.recentAnnEdits).length
+        ? { recentNodeEdits: {}, recentAnnEdits: {} }
+        : s,
+    ),
 
   setShowIndexBadges: (show) => set({ showIndexBadges: show }),
   setCandidateBadges: (badges) => set({ candidateBadges: badges }),
@@ -437,7 +822,11 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
     }),
 
   hydrateForProject: (projectId) => {
+    // 切换项目前立即斩断旧项目的在途回合、FIFO 队列与后台记忆压缩
+    invokeClearSessionHooks()
     const saved = loadPersistedSession(projectId)
+    const restoredHandles = saved?.stickyHandleByNodeId || {}
+    awaitingInitialGraphSync = Object.keys(restoredHandles).length > 0
     set((s) => ({
       activeProjectId: projectId,
       sessionClearEpoch: s.sessionClearEpoch + 1,
@@ -449,13 +838,21 @@ export const useCanvasFlowStore = create<CanvasFlowState>((set, get) => ({
       workStage: '',
       queuedCount: 0,
       errorText: null,
+      lastMetrics: null,
+      showIndexBadges: false,
+      transcriptOpen: false,
       history: saved?.history || [],
       sessionTurns: saved?.sessionTurns || [],
       sessionMemory: saved?.sessionMemory || '',
-      focusNodeId: null,
+      focusNodeId: saved?.focusNodeId ?? null,
       pointerTrail: [],
-      stickyHandleByNodeId: {},
-      nextStickyHandle: 1,
+      stickyHandleByNodeId: restoredHandles,
+      nextStickyHandle: saved?.nextStickyHandle || 1,
+      tombstoneHandleByNodeId: {},
+      stickyAnnHandleById: {},
+      nextStickyAnnHandle: 1,
+      recentNodeEdits: {},
+      recentAnnEdits: {},
       candidateBadges: {},
       dangerPreviewIds: [],
       readyRunIds: [],

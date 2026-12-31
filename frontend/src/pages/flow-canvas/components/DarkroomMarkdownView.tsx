@@ -1,7 +1,10 @@
 import React, { useMemo } from 'react'
+import { computeInlineAddedSpans } from '../utils/inlineTextDiff'
 
 interface Props {
   content: string
+  /** 若传入修改前原文，则在阅读态对新增/改写片段施加克制微亮 */
+  prevContent?: string
 }
 
 type TableAlign = 'left' | 'center' | 'right'
@@ -31,7 +34,7 @@ export function splitTableRow(line: string): string[] {
   let s = line.trim()
   const hadLeadingPipe = s.startsWith('|')
   if (hadLeadingPipe) s = s.slice(1)
-  if (hadLeadingPipe && s.endsWith('|') && !isEscaped(s, s.length - 1)) {
+  if (s.endsWith('|') && !isEscaped(s, s.length - 1)) {
     s = s.slice(0, -1)
   }
 
@@ -348,11 +351,23 @@ function renderInline(text: string, depth = 0): React.ReactNode {
       continue
     }
 
-    // 3. 安全 Markdown 链接 [label](url)
+    // 3. 安全 Markdown 链接 [label](url)（支持 URL 内部嵌套括号配平，防止维基词条等链接被截断）
     if (ch === '[') {
       const closeBracket = findClosingDelimiter(text, i + 1, ']')
       if (closeBracket > i + 1 && text[closeBracket + 1] === '(') {
-        const closeParen = text.indexOf(')', closeBracket + 2)
+        let depthP = 0
+        let closeParen = -1
+        for (let j = closeBracket + 2; j < text.length; j++) {
+          const pj = text[j]
+          if (pj === '(' && !isEscaped(text, j)) depthP++
+          else if (pj === ')' && !isEscaped(text, j)) {
+            if (depthP === 0) {
+              closeParen = j
+              break
+            }
+            depthP--
+          }
+        }
         if (closeParen > closeBracket + 2) {
           const label = text.slice(i + 1, closeBracket)
           const href = text.slice(closeBracket + 2, closeParen).trim()
@@ -638,12 +653,57 @@ function renderHeadingInner(text: string): { hasEmoji: boolean; node: React.Reac
   }
 }
 
+function renderTextWithDiff(line: string, prevLines: Set<string> | null, prevFull: string | undefined) {
+  if (prevFull == null || !line.trim()) return renderInline(line)
+  if (prevLines?.has(line.trim())) return renderInline(line)
+  const cleanLine = line.replace(/\*\*/g, '')
+  const cleanPrev = prevFull.replace(/\*\*/g, '')
+  // 若旧文中存在相似行（同前缀或包含核心词），优先与最相近的旧行做精准词级 diff，否则与全文做词级 diff
+  const prevArr = cleanPrev.split('\n').filter((l) => l.trim().length > 0)
+  let bestPrev = ''
+  let bestScore = 0
+  for (const pl of prevArr) {
+    let common = 0
+    const shortLen = Math.min(pl.length, cleanLine.length)
+    for (let k = 0; k < shortLen; k++) {
+      if (pl[k] === cleanLine[k]) common++
+    }
+    if (common > bestScore) {
+      bestScore = common
+      bestPrev = pl
+    }
+  }
+  const baseForDiff = bestScore >= Math.min(4, Math.floor(cleanLine.length * 0.25)) ? bestPrev : ''
+  const spans = computeInlineAddedSpans(baseForDiff, cleanLine)
+  if (!spans.some((s) => s.added)) return renderInline(line)
+  return spans.map((seg, i) =>
+    seg.added ? (
+      <mark key={i} className="fc-edit-hl">
+        {seg.text}
+      </mark>
+    ) : (
+      <span key={i}>{seg.text}</span>
+    ),
+  )
+}
+
 /**
  * 暗黑瑞士风文档与表格渲染器：
  * 原生支持 GFM 表格（含对齐、转义竖线、智能列宽比例与防爆宽固定列布局）、代码块、标题阶梯（含单枚 emoji 锚点）、引文摘要、分割线、列表与字符级行内排版。
  */
-export default function DarkroomMarkdownView({ content }: Props) {
+function DarkroomMarkdownView({ content, prevContent }: Props) {
   const blocks = useMemo(() => parseDarkroomMarkdownBlocks(content || ''), [content])
+  const prevLineSet = useMemo(() => {
+    if (prevContent == null || prevContent === content) return null
+    return new Set(
+      prevContent
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map((l) => l.replace(/^\s*(?:#{1,6}\s+|[-*•]\s+|\d+\.\s+|>\s+)/, '').trim())
+        .filter(Boolean),
+    )
+  }, [prevContent, content])
+  const diffPrev = prevContent != null && prevContent !== content ? prevContent : undefined
 
   return (
     <div className="fc-md" style={MD_ROOT_STYLE}>
@@ -658,11 +718,12 @@ export default function DarkroomMarkdownView({ content }: Props) {
         }
         if (b.type === 'heading') {
           const { hasEmoji, node } = renderHeadingInner(b.text)
+          const headingNode = diffPrev ? renderTextWithDiff(b.text, prevLineSet, diffPrev) : node
           const baseStyle = b.level === 1 ? MD_H1_STYLE : b.level === 2 ? MD_H2_STYLE : MD_H3_STYLE
-          const style = hasEmoji ? { ...baseStyle, ...MD_HEADING_FLEX_STYLE } : baseStyle
-          if (b.level === 1) return <h3 key={idx} className="fc-md-h1" style={style}>{node}</h3>
-          if (b.level === 2) return <h4 key={idx} className="fc-md-h2" style={style}>{node}</h4>
-          return <h5 key={idx} className="fc-md-h3" style={style}>{node}</h5>
+          const style = hasEmoji && !diffPrev ? { ...baseStyle, ...MD_HEADING_FLEX_STYLE } : baseStyle
+          if (b.level === 1) return <h3 key={idx} className="fc-md-h1" style={style}>{headingNode}</h3>
+          if (b.level === 2) return <h4 key={idx} className="fc-md-h2" style={style}>{headingNode}</h4>
+          return <h5 key={idx} className="fc-md-h3" style={style}>{headingNode}</h5>
         }
         if (b.type === 'table') {
           const colPcts = computeTableColPercents(b.headers, b.rows)
@@ -724,7 +785,7 @@ export default function DarkroomMarkdownView({ content }: Props) {
           return (
             <ul key={idx} className="fc-md-list" style={MD_LIST_STYLE}>
               {b.items.map((it, ii) => (
-                <li key={ii}>{renderInline(it)}</li>
+                <li key={ii}>{renderTextWithDiff(it, prevLineSet, diffPrev)}</li>
               ))}
             </ul>
           )
@@ -738,7 +799,7 @@ export default function DarkroomMarkdownView({ content }: Props) {
               start={b.start !== 1 ? b.start : undefined}
             >
               {b.items.map((it, ii) => (
-                <li key={ii}>{renderInline(it)}</li>
+                <li key={ii}>{renderTextWithDiff(it, prevLineSet, diffPrev)}</li>
               ))}
             </ol>
           )
@@ -747,7 +808,7 @@ export default function DarkroomMarkdownView({ content }: Props) {
           return (
             <blockquote key={idx} className="fc-md-quote" style={MD_QUOTE_STYLE}>
               {b.lines.map((ln, li) => (
-                <div key={li}>{renderInline(ln)}</div>
+                <div key={li}>{renderTextWithDiff(ln, prevLineSet, diffPrev)}</div>
               ))}
             </blockquote>
           )
@@ -757,7 +818,7 @@ export default function DarkroomMarkdownView({ content }: Props) {
             {b.lines.map((ln, li) => (
               <React.Fragment key={li}>
                 {li > 0 && <br />}
-                {renderInline(ln)}
+                {renderTextWithDiff(ln, prevLineSet, diffPrev)}
               </React.Fragment>
             ))}
           </p>
@@ -766,3 +827,5 @@ export default function DarkroomMarkdownView({ content }: Props) {
     </div>
   )
 }
+
+export default React.memo(DarkroomMarkdownView)

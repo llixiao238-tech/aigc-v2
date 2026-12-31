@@ -1,0 +1,13 @@
+{
+  "name": "aigc-cli",
+  "version": "1.0.0",
+  "description": "Zero-dependency CLI for AIGC Flow Canvas orchestration",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "aigc": "./bin/aigc.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

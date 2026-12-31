@@ -8,14 +8,27 @@ export const MEDIA_RATIOS: Array<{ value: string; label: string; w: number; h: n
   { value: 'auto', label: 'Auto', w: 16, h: 9 },
   { value: '16:9', label: '16:9', w: 16, h: 9 },
   { value: '4:3', label: '4:3', w: 4, h: 3 },
+  { value: '3:2', label: '3:2', w: 3, h: 2 },
+  { value: '4:5', label: '4:5', w: 4, h: 5 },
   { value: '1:1', label: '1:1', w: 1, h: 1 },
+  { value: '2:3', label: '2:3', w: 2, h: 3 },
   { value: '3:4', label: '3:4', w: 3, h: 4 },
   { value: '9:16', label: '9:16', w: 9, h: 16 },
   { value: '21:9', label: '21:9', w: 21, h: 9 },
 ]
 
-export const mediaRatio = (value?: string) =>
-  MEDIA_RATIOS.find((r) => r.value === (value || '16:9')) || MEDIA_RATIOS[1]
+export const mediaRatio = (value?: string) => {
+  const key = value || '16:9'
+  const found = MEDIA_RATIOS.find((r) => r.value === key)
+  if (found) return found
+  if (key.includes(':')) {
+    const [rw, rh] = key.split(':').map(Number)
+    if (Number.isFinite(rw) && Number.isFinite(rh) && rw > 0 && rh > 0) {
+      return { value: key, label: key, w: rw, h: rh }
+    }
+  }
+  return MEDIA_RATIOS[1]
+}
 
 /** 图像区的 CSS 宽高比（Auto 预览按 16:9） */
 export const mediaAspectCss = (value?: string) => {
@@ -54,14 +67,35 @@ export const PROC_RAIL_GAP = 20
 export const PROC_PANEL_WIDTH = 260
 export const PROC_PANEL_GAP = 12
 
-/** 一级界面上的摘要按钮文案：只带基本参数 */
+export const VIDEO_MODE_LABEL: Record<string, string> = {
+  reference: '参考',
+  'first-frame': '首帧',
+  'first-last-frame': '首尾帧',
+}
+
+/** 一级界面上的摘要按钮文案：只带当前模型真实生效的参数 */
 export function mediaSettingsSummary(
   kind: 'image' | 'video',
-  params: { ratio?: string; resolution?: string; durationSec?: number },
+  params: {
+    ratio?: string
+    resolution?: string
+    durationSec?: number
+    mode?: string
+    showMode?: boolean
+    hideRatio?: boolean
+  },
 ) {
   if (kind === 'video') {
-    const res = (params.resolution || '768P').toLowerCase()
-    return `${mediaRatio(params.ratio).label} · ${params.durationSec || 5}s · ${res}`
+    const parts: string[] = []
+    if (params.showMode && params.mode && VIDEO_MODE_LABEL[params.mode]) {
+      parts.push(VIDEO_MODE_LABEL[params.mode])
+    }
+    if (!params.hideRatio) {
+      parts.push(mediaRatio(params.ratio).label)
+    }
+    parts.push(params.durationSec === -1 ? '自动' : `${params.durationSec || 5}s`)
+    parts.push((params.resolution || '768P').toLowerCase())
+    return parts.join(' · ')
   }
   return `${mediaRatio(params.ratio).label} · ${(params.resolution || '2K').toLowerCase()}`
 }

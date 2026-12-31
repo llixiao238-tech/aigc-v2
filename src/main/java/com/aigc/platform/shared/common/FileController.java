@@ -3,16 +3,18 @@ package com.aigc.platform.shared.common;
 import com.aigc.platform.shared.storage.AssetStorage;
 import com.aigc.platform.workshop.ProjectAccessGuard;
 import jakarta.servlet.http.HttpServletRequest;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Locale;
+import java.util.Optional;
 
 /**
  * 文件预览控制器
@@ -23,18 +25,42 @@ import java.util.Locale;
 @Slf4j
 @RestController
 @RequestMapping("/api/files")
-@RequiredArgsConstructor
 public class FileController {
 
     private final AssetStorage assetStorage;
     private final ProjectAccessGuard projectAccessGuard;
+    private final ImageThumbnailCache imageThumbnailCache;
+
+    @Autowired
+    public FileController(
+            AssetStorage assetStorage,
+            ProjectAccessGuard projectAccessGuard,
+            ImageThumbnailCache imageThumbnailCache
+    ) {
+        this.assetStorage = assetStorage;
+        this.projectAccessGuard = projectAccessGuard;
+        this.imageThumbnailCache = imageThumbnailCache;
+    }
+
+    /** 兼容单测 2 参构造（无缩略图缓存器时直接返回原文件） */
+    public FileController(AssetStorage assetStorage, ProjectAccessGuard projectAccessGuard) {
+        this(assetStorage, projectAccessGuard, null);
+    }
+
+    /** 兼容既有单测 1 参直接调用 */
+    public ResponseEntity<?> getFile(HttpServletRequest request) {
+        return getFile(request, null);
+    }
 
     /**
-     * 预览/下载文件
+     * 预览/下载文件（可选 ?w=960 自动返回磁盘缓存缩略图，显著降低画布显存与解码压力）
      * fileRef 路径中的 / 会被 Spring 当作多级路径，用 ** 通配匹配
      */
     @GetMapping("/**")
-    public ResponseEntity<?> getFile(HttpServletRequest request) {
+    public ResponseEntity<?> getFile(
+            HttpServletRequest request,
+            @RequestParam(value = "w", required = false) Integer width
+    ) {
         // 从请求 URI 中提取 fileRef（去掉 /api/files/ 前缀）
         String uri = request.getRequestURI();
         String fileRef = uri.substring("/api/files/".length());
@@ -56,8 +82,18 @@ public class FileController {
             return ResponseEntity.notFound().build();
         }
 
-        MediaType mediaType = guessMediaType(fileRef);
         boolean immutable = MediaStreamingHelper.isImmutableUuidFilename(fileRef);
+        if (imageThumbnailCache != null && width != null && width > 0 && ImageThumbnailCache.isResizableImage(fileRef)) {
+            Optional<ImageThumbnailCache.ThumbResult> thumb =
+                    imageThumbnailCache.getOrCreate(assetStorage, fileRef, width);
+            if (thumb.isPresent()) {
+                return MediaStreamingHelper.serveResource(
+                        thumb.get().resource(), thumb.get().mediaType(), null, immutable, request
+                );
+            }
+        }
+
+        MediaType mediaType = guessMediaType(fileRef);
         return MediaStreamingHelper.serveStoredFile(
                 assetStorage, fileRef, mediaType, null, immutable, request
         );
@@ -89,6 +125,12 @@ public class FileController {
                     Long pid = parseId(owner);
                     if (pid == null) yield false;
                     projectAccessGuard.checkProject(pid);
+                    yield true;
+                }
+                case "folder" -> {
+                    Long fid = parseId(owner);
+                    if (fid == null) yield false;
+                    projectAccessGuard.checkFolder(fid);
                     yield true;
                 }
                 case "episode" -> {

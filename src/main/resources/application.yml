@@ -37,6 +37,17 @@ spring:
   lifecycle:
     timeout-per-shutdown-phase: 45s
 
+  # 本地开发热重载：mvn compile 后触碰 target/classes/.reloadtrigger 即自动优雅重启（免打 Fat JAR，线上包自动排除）
+  devtools:
+    livereload:
+      enabled: false
+    restart:
+      enabled: true
+      poll-interval: 1s
+      quiet-period: 400ms
+      trigger-file: .reloadtrigger
+      additional-exclude: data/**,frontend/**,uploads/**,storage/**,flow-prompts/**
+
   # Servlet 配置
   servlet:
     multipart:
@@ -72,6 +83,20 @@ app:
   # 文件存储根目录
   storage:
     root-dir: data
+  # 短期签名公网图片直链（供可灵 Kling 4.5 等仅接受 HTTPS URL 的上游模型回源拉取首尾帧）
+  # 线上配置域名 HTTPS 后设置 APP_PUBLIC_MEDIA_BASE_URL=https://app.yourdomain.cn 即可生效
+  public-media:
+    base-url: ${APP_PUBLIC_MEDIA_BASE_URL:}
+    signing-secret: ${APP_PUBLIC_MEDIA_SIGNING_SECRET:}
+    ttl-seconds: ${APP_PUBLIC_MEDIA_TTL_SECONDS:900}
+  # 阿里云 OSS（纯 JDK 直传 + 短期签名 HTTPS URL，无需自定义域名与备案）
+  oss:
+    endpoint: ${OSS_ENDPOINT:}
+    bucket: ${OSS_BUCKET:}
+    access-key-id: ${OSS_ACCESS_KEY_ID:}
+    access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
+    prefix: ${OSS_PREFIX:temp-kling}
+    ttl-seconds: ${OSS_TTL_SECONDS:900}
   # 技能库快照（存在外部文件时优先用它，便于更新数据时无需重发 jar）
   skills:
     seed-path: ${AIGC_SKILLS_SEED:/opt/aigc/skills/skills-catalog.json}
@@ -93,8 +118,16 @@ app:
     dashscope-api-key: ${DASHSCOPE_API_KEY:}
     dashscope-base-url: https://dashscope.aliyuncs.com/compatible-mode/v1
     dashscope-asr-ws-url: wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime
-    default-fast-model: qwen4-35b-a3b
-    escalate-model: qwen4-max
+    # 三档解耦：ops=快脑门卫操控，fast=导演非思考版(qwen4-max)，deep=导演深度思考版(qwen4-max)
+    default-fast-provider: ${FLOW_FAST_PROVIDER:dashscope}
+    default-fast-model: ${FLOW_FAST_MODEL:qwen4-35b-a3b}
+    deep-provider: ${FLOW_DEEP_PROVIDER:tokengine}
+    deep-model: ${FLOW_DEEP_MODEL:qwen/qwen4-max}
+    escalate-provider: ${FLOW_ESCALATE_PROVIDER:tokengine}
+    escalate-model: ${FLOW_ESCALATE_MODEL:deepseek-v4.1-flash-1214}
+    fast-max-tokens: ${FLOW_FAST_MAX_TOKENS:8192}
+    deep-max-tokens: ${FLOW_DEEP_MAX_TOKENS:12288}
+    deep-thinking-budget: ${FLOW_DEEP_THINKING_BUDGET:4096}
   # 默认用户配置（原型阶段；内测期间默认关闭自助注册）
   account:
     default-username: admin

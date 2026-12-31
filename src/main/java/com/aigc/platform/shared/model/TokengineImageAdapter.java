@@ -100,14 +100,16 @@ public class TokengineImageAdapter implements ModelAdapter {
                 cred.userOwned() ? "USER" : "PLATFORM");
 
         try {
+            List<String> images = toImageInputs(request.getReferences());
+            String finalPrompt = enrichPromptWithReferenceLabels(prompt, request, images.size());
+
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("model", useModel);
-            body.put("prompt", prompt);
+            body.put("prompt", finalPrompt);
             body.put("size", resolveSize(aspectRatio, resolution));
             body.put("response_format", "b64_json");
             body.put("watermark", false);
 
-            List<String> images = toImageInputs(request.getReferences());
             if (images.size() == 1) {
                 body.put("image", images.get(0));
             } else if (images.size() > 1) {
@@ -140,8 +142,10 @@ public class TokengineImageAdapter implements ModelAdapter {
             return ModelResponse.builder()
                     .content(fileRef)
                     .tokenCount(quote.tokens())
-                    .estimated(true)
+                    .estimated(quote.fallback())
                     .providerTaskId("tokengine-image-" + System.currentTimeMillis())
+                    .model(useModel)
+                    .provider(PROVIDER_KEY)
                     .build();
         } catch (Exception e) {
             log.error("Tokengine image call failed: {}", e.getMessage(), e);
@@ -185,6 +189,36 @@ public class TokengineImageAdapter implements ModelAdapter {
             }
         }
         throw last;
+    }
+
+    /**
+     * 多图参考时消费上游传入的 referenceLabels，为未显式声明「图1/图2」的提示词补上紧凑图序说明，
+     * 避免 Seedream 5.5 收到多张参考图却分不清各自职责。
+     */
+    static String enrichPromptWithReferenceLabels(String prompt, ModelRequest request, int imageCount) {
+        if (prompt == null || imageCount <= 1 || request == null || request.getParams() == null) {
+            return prompt;
+        }
+        if (prompt.contains("图1")) {
+            return prompt;
+        }
+        Object rawLabels = request.getParams().get("referenceLabels");
+        if (!(rawLabels instanceof List<?> labelList) || labelList.isEmpty()) {
+            return prompt;
+        }
+        int limit = Math.min(imageCount, labelList.size());
+        List<String> parts = new ArrayList<>();
+        for (int i = 0; i < limit; i++) {
+            Object item = labelList.get(i);
+            String label = item == null ? "" : item.toString().trim();
+            if (!label.isEmpty()) {
+                parts.add("图" + (i + 1) + "为" + label);
+            }
+        }
+        if (parts.isEmpty()) {
+            return prompt;
+        }
+        return "参考图说明：" + String.join("，", parts) + "。" + prompt;
     }
 
     /** 参考素材转网关可接受的 image 入参：http 直链透传，本地文件转 Base64 Data URI */    private List<String> toImageInputs(List<AssetRef> refs) {

@@ -124,9 +124,10 @@ public class CompshareQwenImageAdapter implements ModelAdapter {
 
             // 参考图先在优云侧登记成 asset_id（最多 10 张，超出截断）
             List<String> assetIds = registerReferences(request, cred, auth);
+            String finalPrompt = TokengineImageAdapter.enrichPromptWithReferenceLabels(prompt, request, assetIds.size());
 
             Map<String, Object> body = new LinkedHashMap<>();
-            body.put("prompt", prompt);
+            body.put("prompt", finalPrompt);
             body.put("aspect_ratio", mapAspectRatio(getStringParam(request, "aspectRatio", null),
                     getStringParam(request, "size", null)));
             body.put("resolution", mapResolution(getStringParam(request, "resolution", null)));
@@ -194,6 +195,8 @@ public class CompshareQwenImageAdapter implements ModelAdapter {
                     .tokenCount(tokens)
                     .estimated(estimated)
                     .providerTaskId(taskId)
+                    .model(TokenPricing.QWEN_IMAGE_MODEL)
+                    .provider("compshare-image")
                     .build();
 
         } catch (Exception e) {

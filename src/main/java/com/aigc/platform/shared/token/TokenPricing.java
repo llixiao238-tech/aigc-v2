@@ -118,13 +118,77 @@ public class TokenPricing {
         TEXT_SCENE_TOKENS = java.util.Collections.unmodifiableMap(m);
     }
 
+    /**
+     * 按模型视频单价（元/秒）：优先对齐 Tokengine /api/pricing 实时官方 tiered_expr。
+     * 未暴露 billing_expr 的模型（如 Seedance 2.5/2.6、万相 3.0）先给参考价，后续可直接在此或配置文件调整。
+     */
+    private static final Map<String, Map<String, Double>> MODEL_VIDEO_RMB_PER_SEC;
+
+    static {
+        Map<String, Map<String, Double>> m = new LinkedHashMap<>();
+        // 以下 5 个来自 Tokengine /api/pricing 实时费率（元/秒）
+        m.put("kling/kling-video-4.5-preview", Map.of("480P", 0.40, "768P", 0.95, "1080P", 1.50));
+        m.put("kling/kling-video-4.0", Map.of("768P", 1.00, "1080P", 1.50, "2K", 2.50, "4K", 3.50));
+        m.put("alibaba/happywan", Map.of("480P", 0.30, "768P", 0.60, "1080P", 1.20));
+        m.put("alibaba/happywan-prime", Map.of("480P", 0.45, "768P", 0.90, "1080P", 1.80));
+        m.put("minimax/minimax-h3-highspeed", Map.of("480P", 0.26, "768P", 0.40));
+        // 以下 5 个网关未返回 billing_expr，按同档位参考价估算
+        m.put("wan3.0-video", Map.of("480P", 0.30, "768P", 0.60, "1080P", 1.20));
+        m.put("wan3.0-video-prime", Map.of("480P", 0.45, "768P", 0.90, "1080P", 1.80));
+        m.put("doubao-seedance-2-6-261215", Map.of("480P", 0.40, "768P", 0.80, "1080P", 1.50, "2K", 2.20, "4K", 3.00));
+        m.put("doubao-seedance-2-6-flash-261215", Map.of("480P", 0.25, "768P", 0.50, "1080P", 0.90));
+        m.put("doubao-seedance-2-5-260628", Map.of("480P", 0.35, "768P", 0.70, "1080P", 1.30, "2K", 2.00, "4K", 2.60));
+        MODEL_VIDEO_RMB_PER_SEC = java.util.Collections.unmodifiableMap(m);
+    }
+
+    /** 标记哪些视频模型单价为估算（未从供应商 pricing 接口直出 tiered_expr） */
+    private static final java.util.Set<String> ESTIMATED_VIDEO_MODELS = java.util.Set.of(
+            "wan3.0-video", "wan3.0-video-prime",
+            "doubao-seedance-2-6-261215", "doubao-seedance-2-6-flash-261215", "doubao-seedance-2-5-260628"
+    );
+
+    /**
+     * 按模型文本单价（元 / 百万 Tokens）：{输入单价, 输出单价}，取自 Tokengine /api/pricing（DeepSeek 按峰时基准）。
+     */
+    private static final Map<String, double[]> MODEL_TEXT_RMB_PER_M;
+
+    static {
+        Map<String, double[]> m = new LinkedHashMap<>();
+        m.put("deepseek-v4.1-flash", new double[]{2.0, 8.0});
+        m.put("qwen/qwen4-max", new double[]{10.0, 30.0});
+        m.put("z-ai/glm-5.4", new double[]{8.0, 28.0});
+        m.put("kimi-k3", new double[]{20.0, 100.0});
+        MODEL_TEXT_RMB_PER_M = java.util.Collections.unmodifiableMap(m);
+    }
+
+    private static final double[] DEFAULT_TEXT_RMB_PER_M = new double[]{2.0, 8.0};
+
     /** 分辨率无法识别时的兜底：沿用改造前的固定值，避免误扣 */
     private static final int FALLBACK_VIDEO_TOKENS = 200;
 
     private final int tokensPerProviderPoint;
+    /** 统一人民币换算系数：默认 1 元 = 1000 平台积分（1 积分 = 0.001 元） */
+    private final int tokensPerRmb;
 
-    public TokenPricing(@Value("${app.pricing.tokens-per-provider-point:10}") int tokensPerProviderPoint) {
+    /** 兼容旧单参构造（单测直接 new TokenPricing(10)） */
+    public TokenPricing(int tokensPerProviderPoint) {
+        this(tokensPerProviderPoint, 1000);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public TokenPricing(
+            @Value("${app.pricing.tokens-per-provider-point:10}") int tokensPerProviderPoint,
+            @Value("${app.pricing.tokens-per-rmb:1000}") int tokensPerRmb) {
         this.tokensPerProviderPoint = tokensPerProviderPoint > 0 ? tokensPerProviderPoint : 10;
+        this.tokensPerRmb = tokensPerRmb > 0 ? tokensPerRmb : 1000;
+    }
+
+    public int getTokensPerRmb() {
+        return tokensPerRmb;
+    }
+
+    public double tokensToRmb(long tokens) {
+        return Math.round((tokens / (double) tokensPerRmb) * 10000.0) / 10000.0;
     }
 
     /* ============================ 对外报价 ============================ */
@@ -143,6 +207,7 @@ public class TokenPricing {
             case THREED -> new Quote("threed", null, 0, 1, 0, 0, THREED_TOKENS, tokensPerProviderPoint, false);
             case AUDIO -> quoteAudio(request.getPrompt());
             case VIDEO -> quoteVideo(
+                    getStringParam(request, "model"),
                     getStringParam(request, "resolution"),
                     getIntParam(request, "duration"),
                     getIntParam(request, "count"));
@@ -198,11 +263,32 @@ public class TokenPricing {
     }
 
 
-    /** 视频报价：档位 × 秒数 × 条数 × 系数 */
+    /** 视频报价（兼容旧签名，默认优云 MiniMax 费率） */
     public Quote quoteVideo(String resolution, Integer duration, Integer count) {
+        return quoteVideo(null, resolution, duration, count);
+    }
+
+    /** 视频报价（按模型统一口径）：Tokengine 模型按元/秒 × tokensPerRmb；优云 MiniMax 按积分/秒 × tokensPerProviderPoint */
+    public Quote quoteVideo(String model, String resolution, Integer duration, Integer count) {
         String tier = normalizeTier(resolution);
         int seconds = clampSeconds(duration);
         int clips = count == null || count < 1 ? 1 : count;
+        if (model != null && !model.isBlank()) {
+            String key = model.trim().toLowerCase(Locale.ROOT);
+            Map<String, Double> tierMap = MODEL_VIDEO_RMB_PER_SEC.get(key);
+            if (tierMap != null && tier != null) {
+                Double rmbPerSec = tierMap.get(tier);
+                if (rmbPerSec == null) {
+                    // 回退到该模型最接近的已有档位（如 720P 映射 768P）
+                    rmbPerSec = tierMap.getOrDefault("768P", tierMap.values().iterator().next());
+                }
+                int tokensPerSec = (int) Math.round(rmbPerSec * tokensPerRmb);
+                int tokens = tokensPerSec * seconds * clips;
+                int providerPoints = (int) Math.round(tokens / (double) tokensPerProviderPoint);
+                boolean est = ESTIMATED_VIDEO_MODELS.contains(key);
+                return new Quote("video", tier, seconds, clips, tokensPerSec / tokensPerProviderPoint, providerPoints, tokens, tokensPerProviderPoint, est);
+            }
+        }
         Integer rate = POINTS_PER_SECOND.get(tier);
         if (rate == null) {
             int tokens = FALLBACK_VIDEO_TOKENS * clips;
@@ -211,6 +297,25 @@ public class TokenPricing {
         int providerPoints = rate * seconds * clips;
         int tokens = providerPoints * tokensPerProviderPoint;
         return new Quote("video", tier, seconds, clips, rate, providerPoints, tokens, tokensPerProviderPoint, false);
+    }
+
+    /** 文本按上游真实 Token 用量统一换算平台积分（最小 1 积分，便于逐条对账） */
+    public Quote quoteTextByUsage(String model, int promptTokens, int completionTokens) {
+        int p = Math.max(0, promptTokens);
+        int c = Math.max(0, completionTokens);
+        double[] rate = DEFAULT_TEXT_RMB_PER_M;
+        if (model != null && !model.isBlank()) {
+            String low = model.trim().toLowerCase(Locale.ROOT);
+            for (Map.Entry<String, double[]> e : MODEL_TEXT_RMB_PER_M.entrySet()) {
+                if (low.equals(e.getKey()) || low.startsWith(e.getKey())) {
+                    rate = e.getValue();
+                    break;
+                }
+            }
+        }
+        double costRmb = (p * rate[0] + c * rate[1]) / 1_000_000.0;
+        int tokens = (p + c) <= 0 ? 0 : Math.max(1, (int) Math.round(costRmb * tokensPerRmb));
+        return new Quote("text", "TOKEN", 0, 1, 0, 0, tokens, tokensPerProviderPoint, false);
     }
 
     /**
@@ -244,9 +349,9 @@ public class TokenPricing {
      */
     public Quote quoteVideoPerCall(ModelRequest request) {
         if (request == null) {
-            return quoteVideo(null, null, 1);
+            return quoteVideo(null, null, null, 1);
         }
-        return quoteVideo(getStringParam(request, "resolution"), getIntParam(request, "duration"), 1);
+        return quoteVideo(getStringParam(request, "model"), getStringParam(request, "resolution"), getIntParam(request, "duration"), 1);
     }
 
     /* ============================ 价目表 ============================ */
@@ -267,9 +372,27 @@ public class TokenPricing {
                 rate[0], rate[0] * tokensPerProviderPoint,
                 rate[1], rate[1] * tokensPerProviderPoint)));
 
+        List<ModelVideoRate> modelVideoRates = new ArrayList<>();
+        MODEL_VIDEO_RMB_PER_SEC.forEach((model, map) -> {
+            Map<String, Double> rmbMap = new LinkedHashMap<>();
+            Map<String, Integer> tokMap = new LinkedHashMap<>();
+            for (String tier : List.of("480P", "768P", "1080P", "2K", "4K")) {
+                if (map.containsKey(tier)) {
+                    double rmb = map.get(tier);
+                    rmbMap.put(tier, rmb);
+                    tokMap.put(tier, (int) Math.round(rmb * tokensPerRmb));
+                }
+            }
+            modelVideoRates.add(new ModelVideoRate(model, rmbMap, tokMap, ESTIMATED_VIDEO_MODELS.contains(model)));
+        });
+
+        List<ModelTextRate> modelTextRates = new ArrayList<>();
+        MODEL_TEXT_RMB_PER_M.forEach((model, r) ->
+                modelTextRates.add(new ModelTextRate(model, r[0], r[1])));
+
         return new RateCard(tiers, MIN_SECONDS, MAX_SECONDS, DEFAULT_SECONDS,
-                tokensPerProviderPoint, IMAGE_TOKENS, THREED_TOKENS, FALLBACK_VIDEO_TOKENS,
-                imageRates, QWEN_IMAGE_MAX_REFERENCES);
+                tokensPerProviderPoint, tokensPerRmb, IMAGE_TOKENS, THREED_TOKENS, FALLBACK_VIDEO_TOKENS,
+                imageRates, QWEN_IMAGE_MAX_REFERENCES, modelVideoRates, modelTextRates);
     }
 
     /* ============================ 归一化 ============================ */
@@ -365,9 +488,17 @@ public class TokenPricing {
                             int perReferencePoints, int perReferenceTokens) {
     }
 
+    public record ModelVideoRate(String model, Map<String, Double> rmbPerSecond,
+                                 Map<String, Integer> tokensPerSecond, boolean estimated) {
+    }
+
+    public record ModelTextRate(String model, double promptRmbPerM, double completionRmbPerM) {
+    }
+
     public record RateCard(List<TierRate> tiers, int minSeconds, int maxSeconds, int defaultSeconds,
-                           int tokensPerProviderPoint, int imageTokens, int threedTokens,
+                           int tokensPerProviderPoint, int tokensPerRmb, int imageTokens, int threedTokens,
                            int fallbackVideoTokens,
-                           List<ImageRate> imageRates, int imageMaxReferences) {
+                           List<ImageRate> imageRates, int imageMaxReferences,
+                           List<ModelVideoRate> modelVideoRates, List<ModelTextRate> modelTextRates) {
     }
 }

@@ -34,4 +34,10 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     /** 归属用户的回收站项目（按删除时间倒序） */
     List<Project> findByOwnerIdAndDeletedAtIsNotNullOrderByDeletedAtDesc(Long ownerId);
+
+    /** 指定项目文件夹内的全部未删除画布 */
+    List<Project> findByFolderIdAndDeletedAtIsNullOrderByUpdatedAtDescCreatedAtDesc(Long folderId);
+
+    /** 指定项目文件夹内的全部画布（含回收站，用于彻底删除文件夹或刷新缓存） */
+    List<Project> findByFolderId(Long folderId);
 }

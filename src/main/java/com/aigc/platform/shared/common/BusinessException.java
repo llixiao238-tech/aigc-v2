@@ -7,18 +7,25 @@ package com.aigc.platform.shared.common;
 public class BusinessException extends RuntimeException {
 
     private final String code;
+    private final Object detail;
 
     public BusinessException(String code, String message) {
         super(message);
         this.code = code;
+        this.detail = null;
     }
 
     public BusinessException(String code, String message, Object detail) {
         super(message);
         this.code = code;
+        this.detail = detail;
     }
 
     public String getCode() {
         return code;
+    }
+
+    public Object getDetail() {
+        return detail;
     }
 }

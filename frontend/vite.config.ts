@@ -6,6 +6,113 @@ import react from '@vitejs/plugin-react'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const LANDING_DIR = path.resolve(__dirname, '../release/landing')
+const RESOURCES_DIR = path.resolve(__dirname, '../src/main/resources')
+
+const DEBUG_PROMPT_FILES: Record<string, string> = {
+  director: 'director.txt',
+  fastOps: 'fast_ops.txt',
+  memoryCompact: 'memory_compact.txt',
+  staticLegacy: 'static_legacy.txt',
+}
+
+const DEBUG_SKILL_FILES: Record<string, string> = {
+  s1: 's1.md',
+  s2: 's2.md',
+  s3: 's3.md',
+  's3/acting': 's3_acting.md',
+  s4: 's4.md',
+  's4/action': 's4_action.md',
+  's4/repair': 's4_repair.md',
+}
+
+/** 本地开发直写 flow-prompts 与 flow-skills（免重启 Java 后端即可实时自动保存并触发热加载） */
+function flowDebugDocsDevMiddleware(): Plugin {
+  return {
+    name: 'flow-debug-docs-dev-middleware',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const rawUrl = req.url || ''
+        const pathname = rawUrl.split('?')[0]
+        if (pathname !== '/__flow-debug/docs') {
+          next()
+          return
+        }
+
+        if (req.method === 'GET') {
+          const prompts: Record<string, string> = {}
+          const promptFiles: Record<string, string> = {}
+          for (const [key, file] of Object.entries(DEBUG_PROMPT_FILES)) {
+            const p = path.join(RESOURCES_DIR, 'flow-prompts', file)
+            prompts[key] = fs.existsSync(p) ? fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n').trim() : ''
+            promptFiles[key] = `src/main/resources/flow-prompts/${file}`
+          }
+          const skills: Record<string, string> = {}
+          const skillFiles: Record<string, string> = {}
+          for (const [key, file] of Object.entries(DEBUG_SKILL_FILES)) {
+            const p = path.join(RESOURCES_DIR, 'flow-skills', file)
+            skills[key] = fs.existsSync(p) ? fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n').trim() : ''
+            skillFiles[key] = `src/main/resources/flow-skills/${file}`
+          }
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ writable: fs.existsSync(RESOURCES_DIR), prompts, skills, promptFiles, skillFiles }))
+          return
+        }
+
+        if (req.method === 'PUT') {
+          let raw = ''
+          req.on('data', (chunk) => {
+            raw += chunk
+          })
+          req.on('end', () => {
+            try {
+              const body = JSON.parse(raw || '{}') as { kind?: string; id?: string; content?: string }
+              const kind = (body.kind || '').trim().toLowerCase()
+              const id = (body.id || '').trim()
+              let targetPath = ''
+              let relPath = ''
+              if (kind === 'prompt' && DEBUG_PROMPT_FILES[id]) {
+                targetPath = path.join(RESOURCES_DIR, 'flow-prompts', DEBUG_PROMPT_FILES[id])
+                relPath = `src/main/resources/flow-prompts/${DEBUG_PROMPT_FILES[id]}`
+              } else if (kind === 'skill' && DEBUG_SKILL_FILES[id]) {
+                targetPath = path.join(RESOURCES_DIR, 'flow-skills', DEBUG_SKILL_FILES[id])
+                relPath = `src/main/resources/flow-skills/${DEBUG_SKILL_FILES[id]}`
+              } else {
+                res.statusCode = 400
+                res.setHeader('Content-Type', 'application/json; charset=utf-8')
+                res.end(JSON.stringify({ error: '无效的文档标识' }))
+                return
+              }
+              const text = String(body.content ?? '').replace(/\r\n/g, '\n')
+              const finalText = text.endsWith('\n') ? text : `${text}\n`
+              fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+              fs.writeFileSync(targetPath, finalText, 'utf8')
+              res.statusCode = 200
+              res.setHeader('Content-Type', 'application/json; charset=utf-8')
+              res.end(
+                JSON.stringify({
+                  ok: true,
+                  kind,
+                  id,
+                  path: relPath,
+                  savedAt: Date.now(),
+                  chars: finalText.trim().length,
+                }),
+              )
+            } catch (err) {
+              res.statusCode = 500
+              res.setHeader('Content-Type', 'application/json; charset=utf-8')
+              res.end(JSON.stringify({ error: err instanceof Error ? err.message : '写入失败' }))
+            }
+          })
+          return
+        }
+
+        next()
+      })
+    },
+  }
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -141,6 +248,7 @@ export default defineConfig({
   plugins: [
     react(),
     landingDevMiddleware(),
+    flowDebugDocsDevMiddleware(),
     ...(HAS_CDN_BASE ? [selectivePublicCopyPlugin(String(process.env.VITE_MEDIA_CDN_BASE || '').trim())] : []),
   ],
   build: {

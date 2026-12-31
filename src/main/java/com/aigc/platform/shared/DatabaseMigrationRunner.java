@@ -61,6 +61,7 @@ public class DatabaseMigrationRunner implements ApplicationRunner {
         stripSeedanceBrandPrefix();
         ensureFlowCanvasColumns();
         ensurePersonalizationAndLibraryColumns();
+        ensureProjectFolderColumns();
         migrateLegacyWorkshopSkillsToLibrary();
     }
 
@@ -760,6 +761,17 @@ public class DatabaseMigrationRunner implements ApplicationRunner {
             return s.substring(0, 23);
         }
         return s;
+    }
+
+    private void ensureProjectFolderColumns() {
+        ensureColumnExists("project", "folder_id", "BIGINT");
+        ensureColumnExists("workspace_node", "folder_id", "BIGINT");
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_project_folder_id ON project(folder_id)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_ws_node_folder_id ON workspace_node(folder_id)");
+        } catch (Exception e) {
+            log.debug("Skip project_folder index creation: {}", e.getMessage());
+        }
     }
 
     private void ensureColumnExists(String table, String column, String type) {

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
+import { emitNodeMotion } from '../utils/cameraFraming'
 
 export type ResizeCorner = 'tl' | 'tr' | 'bl' | 'br'
 export type NodeResizeMode = 'free' | 'aspect' | 'width'
@@ -98,9 +99,11 @@ export default function NodeResizeCorners({
     const startClientX = e.clientX
     const startClientY = e.clientY
     const baseAspect =
-      Number.isFinite(aspectRatio) && aspectRatio > 0.1
-        ? aspectRatio
-        : startW / Math.max(1, startH)
+      measuredBodyH > 0
+        ? startW / Math.max(1, measuredBodyH)
+        : Number.isFinite(aspectRatio) && aspectRatio > 0.1
+          ? aspectRatio
+          : startW / Math.max(1, startH)
 
     const isLeft = corner === 'tl' || corner === 'bl'
     const isTop = corner === 'tl' || corner === 'tr'
@@ -136,6 +139,7 @@ export default function NodeResizeCorners({
         patch.h = Math.round(latest.h)
       }
       useCanvasGraphStore.getState().resizeNode(nodeId, patch, { skipPersist: true })
+      emitNodeMotion()
     }
 
     const onMove = (ev: MouseEvent) => {
@@ -153,10 +157,10 @@ export default function NodeResizeCorners({
         nextH = startH
       } else if (mode === 'aspect' || ev.shiftKey) {
         const effAspect = mode === 'free' ? startW / Math.max(1, startH) : baseAspect
-        const wFromX = clamp(rawW, minW, maxW)
-        const wFromY = clamp(rawH * effAspect, minW, maxW)
-        nextW =
-          Math.abs(rawW - startW) >= Math.abs(rawH * effAspect - startW) ? wFromX : wFromY
+        // 对角线正交投影：单调连续无分支切换，缩到最小再拉大绝不跳变
+        const diagLenSq = startW * startW + startH * startH
+        const scale = (rawW * startW + rawH * startH) / Math.max(1, diagLenSq)
+        nextW = clamp(startW * scale, minW, maxW)
         nextH = nextW / Math.max(0.1, effAspect)
       } else {
         nextW = clamp(rawW, minW, maxW)

@@ -6,14 +6,7 @@ import {
 } from './worldGeometry'
 
 export {
-  BOARD_BAND_GAP,
   GROUP_BAR_OVERHANG_H,
-  GROUP_BOLD_PAD_BOT,
-  GROUP_BOLD_PAD_TOP_BASE,
-  GROUP_BOLD_PAD_TOP_SUBTITLE,
-  GROUP_BOLD_PAD_X,
-  GROUP_BOLD_RULE_OVERHANG_H,
-  GROUP_INLINE_DIVIDER_OVERHANG_H,
   GROUP_PAD_BOT,
   GROUP_PAD_TOP,
   GROUP_PAD_X,
@@ -22,11 +15,10 @@ export {
   NODE_CAPTION_H,
   NODE_EXTERNAL_HEAD_H,
   VIDEO_SCRUBBER_H,
-  computeBoardAutoDivider,
   computeGroupFrameRect,
   estimateNodeBox,
   estimateTextCardSize,
-  getGroupHeaderOverhang,
+  getGroupMemberIds,
   getMaxAutoTextCardHeight,
   measureAnnotationWorldBox,
   measureGroupWorldBox,
@@ -35,8 +27,6 @@ export {
   measureSceneWorldBox,
 } from './worldGeometry'
 export type {
-  BoardAutoDivider,
-  GroupFrameMeta,
   GroupFrameRect,
   MeasureNodeWorldBoxOptions,
   NodeBoxEstimate,
@@ -60,6 +50,47 @@ export interface UiLayoutSnapshot {
 export const MIN_CAM_SCALE = 0.16
 export const MAX_CAM_SCALE = 3.2
 
+/** 轻量 120fps 实时相机广播通道（供屏幕空间 Portal 浮层在缩放/运镜/拖拽中零 React 重渲染跟随锚点） */
+type LiveCamListener = (cam: WorkflowCamera) => void
+const liveCamListeners = new Set<LiveCamListener>()
+
+export function subscribeLiveCam(listener: LiveCamListener): () => void {
+  liveCamListeners.add(listener)
+  return () => {
+    liveCamListeners.delete(listener)
+  }
+}
+
+/** 轻量节点位移/尺寸广播通道（替代 ScreenSpaceNodeOverlay 60fps 空转 rAF 轮询） */
+type NodeMotionListener = () => void
+const nodeMotionListeners = new Set<NodeMotionListener>()
+
+export function subscribeNodeMotion(listener: NodeMotionListener): () => void {
+  nodeMotionListeners.add(listener)
+  return () => {
+    nodeMotionListeners.delete(listener)
+  }
+}
+
+export function emitNodeMotion(): void {
+  nodeMotionListeners.forEach((fn) => fn())
+}
+
+/** 记录用户最近一次主动平移/缩放画布的时间戳，供流式自动跟焦与收尾拉远检测“用户已接管镜头”并立即礼让 */
+let lastUserCameraInteractionMs = 0
+
+export function markUserCameraInteraction(): void {
+  lastUserCameraInteractionMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+export function getLastUserCameraInteractionAt(): number {
+  return lastUserCameraInteractionMs
+}
+
+export function emitLiveCam(cam: WorkflowCamera): void {
+  liveCamListeners.forEach((fn) => fn(cam))
+}
+
 export type ZoomLodLevel = 'macro' | 'mid' | 'detail'
 
 /** 语义缩放 LOD 分档：缩远鸟瞰去噪，近景聚焦全显（纯确定性前端反射，零模型负担） */
@@ -67,6 +98,92 @@ export function computeZoomLod(scale: number): ZoomLodLevel {
   if (scale < 0.52) return 'macro'
   if (scale < 0.82) return 'mid'
   return 'detail'
+}
+
+export type NodeHeadTier = 'all' | 'hover' | 'select' | 'none'
+
+/**
+ * 节点外顶栏（彩色实心扁平图标 + 名称）三档显隐阈值：
+ * - all    (默认常态): 节点屏幕宽 >= 260px 且缩放 >= 0.68（接近视图适配大小才常显）
+ * - hover  (鼠标悬浮): 放宽至屏幕宽 >= 150px 且缩放 >= 0.38
+ * - select (鼠标点击): 再放宽至屏幕宽 >= 72px 且缩放 >= 0.16
+ * - none   (极远缩略): < 72px 时隐藏
+ */
+export function computeNodeHeadTier(nodeW: number, scale: number): NodeHeadTier {
+  const safeScale = Math.max(0.05, scale)
+  const screenW = Math.max(0, nodeW) * safeScale
+  if (screenW >= 260 && safeScale >= 0.68) return 'all'
+  if (screenW >= 150 && safeScale >= 0.38) return 'hover'
+  if (screenW >= 72 && safeScale >= 0.16) return 'select'
+  return 'none'
+}
+
+/**
+ * 节点外顶栏反向缩放补偿：缩远时悬浮/点击显现的名称仍保持清晰可读字号
+ */
+export function computeNodeHeadScale(scale: number): number {
+  const safeScale = Math.max(0.16, scale)
+  if (safeScale >= 0.92) return 1
+  return Math.min(3.5, Number((0.92 / safeScale).toFixed(3)))
+}
+
+/**
+ * 媒体角标阻尼缩放补偿（亚线性幂函数 s^0.35）：
+ * 缩远时不会小到点不到，拉近时不会跟着卡片膨胀成大图标
+ */
+export function computeNodeFabScale(scale: number): number {
+  const safeScale = Math.max(0.16, scale)
+  const targetScreenScale = Math.max(0.72, Math.min(1.38, Math.pow(safeScale, 0.35)))
+  return Number((targetScreenScale / safeScale).toFixed(3))
+}
+
+const lastStageHeadScaleMap = new WeakMap<HTMLElement, number>()
+const lastStageVarsMap = new WeakMap<
+  HTMLElement,
+  { headScale: string; headGap: string; fabScale: string }
+>()
+
+/**
+ * 直接同步阶段 CSS 变量与各节点 data-head-tier（零 React 重渲染、零布局回流）
+ * - 纯平移（scale 未变化且非强制刷新）O(1) 立即短路，彻底避免每帧全量 querySelectorAll 与样式失效
+ */
+export function applyStageHeadVars(
+  stageEl: HTMLElement | null,
+  worldEl: HTMLElement | null,
+  scale: number,
+  force = false,
+): void {
+  const qScale = Math.round(scale * 200) / 200
+  if (stageEl && !force && lastStageHeadScaleMap.get(stageEl) === qScale) {
+    return
+  }
+  if (stageEl) {
+    lastStageHeadScaleMap.set(stageEl, qScale)
+  }
+
+  const headScale = computeNodeHeadScale(scale)
+  const fabScale = computeNodeFabScale(scale)
+  if (stageEl) {
+    const hs = String(headScale)
+    const hg = `${Math.round(8 * headScale)}px`
+    const fs = String(fabScale)
+    const prev = lastStageVarsMap.get(stageEl)
+    if (!prev || prev.headScale !== hs) stageEl.style.setProperty('--fc-head-scale', hs)
+    if (!prev || prev.headGap !== hg) stageEl.style.setProperty('--fc-head-gap', hg)
+    if (!prev || prev.fabScale !== fs) stageEl.style.setProperty('--fc-fab-scale', fs)
+    lastStageVarsMap.set(stageEl, { headScale: hs, headGap: hg, fabScale: fs })
+  }
+  if (worldEl) {
+    const els = worldEl.querySelectorAll<HTMLElement>('.fc-node[data-nw]')
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i]
+      const nw = Number(el.dataset.nw) || 380
+      const tier = computeNodeHeadTier(nw, scale)
+      if (el.dataset.headTier !== tier) {
+        el.dataset.headTier = tier
+      }
+    }
+  }
 }
 
 /** 判断目标世界包围盒是否已完整处于当前无遮挡安全视口内（用于「克制跟焦」：在屏内不动镜头） */
@@ -125,7 +242,7 @@ export function getSafeViewportInsets(
   mode: 'all' | 'group' | 'node',
 ): SafeViewportInsets {
   const rightDrawerW = ui.vaultDrawerOpen ? 364 : 0
-  const bottomDockH = ui.timelineOpen ? Math.max(150, ui.timelineHeight + 24) : 92
+  const bottomDockH = ui.timelineOpen ? Math.max(150, ui.timelineHeight + 24) : 72
   const basePad = mode === 'node' ? 14 : mode === 'group' ? 18 : 22
   return {
     left: 68 + basePad,
@@ -147,9 +264,9 @@ export function computeFittedCamera(
   const availH = Math.max(200, viewportH - insets.top - insets.bottom)
   const bw = Math.max(120, box.maxX - box.minX)
   const bh = Math.max(90, box.maxY - box.minY)
-  const fill = opts?.fillRatio ?? 0.92
+  const fill = opts?.fillRatio ?? 0.88
   const minScale = opts?.minScale ?? MIN_CAM_SCALE
-  const maxScale = opts?.maxScale ?? 1.0
+  const maxScale = opts?.maxScale ?? 1.35
 
   const rawScale = Math.min((availW * fill) / bw, (availH * fill) / bh)
   const scale = Number(Math.max(minScale, Math.min(maxScale, rawScale)).toFixed(4))
@@ -163,6 +280,159 @@ export function computeFittedCamera(
     scale,
     x: Number((cx - wx * scale).toFixed(2)),
     y: Number((cy - wy * scale).toFixed(2)),
+  }
+}
+
+export const EXPANDED_PANEL_GAP = 14
+export const EXPANDED_PROC_RAIL_W = 58
+export const EXPANDED_PROC_RAIL_GAP = 18
+
+/**
+ * 展开节点屏幕空间浮层尺寸单一真源（取景适配与 Portal 渲染共用）：
+ * 提示词区在节点左右两侧，与节点组合后比例更接近宽屏，因此给出更宽敞的输入宽度
+ */
+export function computeExpandedOverlayMetrics(
+  isProc: boolean,
+  availW: number,
+): { panelW: number; leftExtraW: number; rightExtraW: number; totalExtraW: number } {
+  const safeAvailW = Math.max(480, availW)
+  const panelW = Math.round(Math.max(380, Math.min(560, safeAvailW * 0.34)))
+  const leftExtraW = isProc ? EXPANDED_PROC_RAIL_W + EXPANDED_PROC_RAIL_GAP : 0
+  const rightExtraW = EXPANDED_PANEL_GAP + panelW
+  return {
+    panelW,
+    leftExtraW,
+    rightExtraW,
+    totalExtraW: leftExtraW + rightExtraW,
+  }
+}
+
+/**
+ * 双击展开媒体生成/处理节点的整体取景适配：
+ * 将「世界坐标中的节点本体」与「屏幕固定像素尺寸的左侧工具栏/右侧提示词面板」作为一个光学整体计算缩放与居中偏移，
+ * 确保拉近足够大、面板宽度充裕、整体严格居中且零遮挡。
+ */
+export function computeExpandedNodeCamera(
+  nodeBox: WorldBox,
+  viewportW: number,
+  viewportH: number,
+  insets: SafeViewportInsets,
+  isProc: boolean,
+  opts?: { maxScale?: number; minScale?: number; fillRatio?: number },
+): WorkflowCamera {
+  const availW = Math.max(260, viewportW - insets.left - insets.right)
+  const availH = Math.max(200, viewportH - insets.top - insets.bottom)
+  const bw = Math.max(120, nodeBox.maxX - nodeBox.minX)
+  const bh = Math.max(90, nodeBox.maxY - nodeBox.minY)
+  const fill = opts?.fillRatio ?? 0.9
+  const minScale = opts?.minScale ?? MIN_CAM_SCALE
+  const maxScale = opts?.maxScale ?? 2.4
+
+  const { leftExtraW, rightExtraW, totalExtraW } = computeExpandedOverlayMetrics(isProc, availW)
+  const usableWorldScreenW = Math.max(180, availW * fill - totalExtraW)
+  const rawScale = Math.min(usableWorldScreenW / bw, (availH * fill) / bh)
+  const scale = Number(Math.max(minScale, Math.min(maxScale, rawScale)).toFixed(4))
+
+  const cx = insets.left + availW / 2
+  const cy = insets.top + availH / 2
+  const wx = (nodeBox.minX + nodeBox.maxX) / 2
+  const wy = (nodeBox.minY + nodeBox.maxY) / 2
+  const horizontalShift = (rightExtraW - leftExtraW) / 2
+
+  return {
+    scale,
+    x: Number((cx - horizontalShift - wx * scale).toFixed(2)),
+    y: Number((cy - wy * scale).toFixed(2)),
+  }
+}
+
+/**
+ * 展板智能取景（Luma 纵深阅读模式 · 优先保字号与大标题顶对齐）：
+ * - 若整板在不压缩阅读字号的前提下能完整放进一屏（fullFitScale >= 0.84 且高不超视口），居中全览；
+ * - 否则（所有纵深海报/长故事板/分镜总表）按板宽占安全视口 ~82%（缩放稳在舒适直读区）、顶部紧贴对齐大标题，
+ *   让用户第一眼直读标题与导语，顺手滚轮/拖拽往下翻看正文与分镜表。
+ */
+export function computeBoardSmartCamera(
+  box: WorldBox,
+  viewportW: number,
+  viewportH: number,
+  insets: SafeViewportInsets,
+  opts?: {
+    maxScale?: number
+    minScale?: number
+    widthFillRatio?: number
+    fitThreshold?: number
+    fitMode?: 'smart' | 'top' | 'full'
+  },
+): WorkflowCamera {
+  const availW = Math.max(260, viewportW - insets.left - insets.right)
+  const availH = Math.max(200, viewportH - insets.top - insets.bottom)
+  const bw = Math.max(120, box.maxX - box.minX)
+  const bh = Math.max(90, box.maxY - box.minY)
+  const minScale = opts?.minScale ?? MIN_CAM_SCALE
+  const maxScale = opts?.maxScale ?? 1.28
+  const widthFill = opts?.widthFillRatio ?? 0.92
+  const mode = opts?.fitMode ?? 'smart'
+
+  if (mode === 'full') {
+    return computeFittedCamera(box, viewportW, viewportH, insets, {
+      minScale,
+      maxScale,
+      fillRatio: 0.88,
+    })
+  }
+
+  const widthFitScale = Number(Math.max(minScale, Math.min(maxScale, (availW * widthFill) / bw)).toFixed(4))
+  if (mode !== 'top') {
+    const fullFitScale = Math.min((availW * 0.90) / bw, (availH * 0.90) / bh)
+    const readableFitFloor = opts?.fitThreshold ?? 0.72
+    const fitsComfortablyInOneScreen =
+      fullFitScale >= readableFitFloor && bh * fullFitScale <= availH * 0.92
+
+    if (fitsComfortablyInOneScreen) {
+      return computeFittedCamera(box, viewportW, viewportH, insets, {
+        minScale,
+        maxScale,
+        fillRatio: 0.90,
+      })
+    }
+  }
+
+  const cx = insets.left + availW / 2
+  const wx = (box.minX + box.maxX) / 2
+  return {
+    scale: widthFitScale,
+    x: Number((cx - wx * widthFitScale).toFixed(2)),
+    y: Number((insets.top + 8 - box.minY * widthFitScale).toFixed(2)),
+  }
+}
+
+/**
+ * 流式输出底边顺滑跟焦：保持当前缩放与水平居中不变，仅当展板底边超出当前可见安全区底线时平滑向下平移，
+ * 避免流式生长期间忽大忽小或水平晃动；若底边仍在屏内返回 null（零扰动）。
+ */
+export function computeFollowBottomCamera(
+  box: WorldBox,
+  currentCam: WorkflowCamera,
+  viewportH: number,
+  insets: SafeViewportInsets,
+): WorkflowCamera | null {
+  const scale = Math.max(MIN_CAM_SCALE, currentCam.scale)
+  const screenBottom = currentCam.y + box.maxY * scale
+  const triggerBottom = viewportH - insets.bottom - 38
+  if (screenBottom <= triggerBottom) return null
+
+  const desiredBottom = viewportH - insets.bottom - 56
+  const rawY = desiredBottom - box.maxY * scale
+  // 不把展板顶边拖到顶栏安全线下方（短板保顶）
+  const maxTopY = insets.top + 8 - box.minY * scale
+  const nextY = Number(Math.min(maxTopY, rawY).toFixed(2))
+  if (Math.abs(nextY - currentCam.y) < 12) return null
+
+  return {
+    scale: currentCam.scale,
+    x: currentCam.x,
+    y: nextY,
   }
 }
 
@@ -221,6 +491,12 @@ export function applyStageGridVars(stageEl: HTMLElement | null, cam: WorkflowCam
  *   中段极轻柔地略微抬高视野再落位，让余光看清空间去向，保护心理地图且零眩晕；
  * - 任意滚轮/拖拽/新运镜可随时零跳变中断，精准停在当前真实帧。
  */
+let activeGlideCount = 0
+
+export function isCameraGliding(): boolean {
+  return activeGlideCount > 0
+}
+
 export function startOpticalCameraGlide(params: {
   from: WorkflowCamera
   to: WorkflowCamera
@@ -265,13 +541,21 @@ export function startOpticalCameraGlide(params: {
     ? Math.max(660, Math.min(880, Math.round(580 + panScreenDist * 130 + logZoomDist * 120)))
     : Math.max(300, Math.min(500, Math.round(260 + logZoomDist * 170 + panScreenDist * 160)))
 
-  // 呼吸弧中段轻抬幅度：只退一点点让余光看清路径方向，绝不缩成蚂蚁
-  const breathLift = useAerialArc ? Math.min(0.26, Math.max(0.08, panScreenDist * 0.1)) : 0
+  // 呼吸弧中段轻抬幅度：仅跨区平移时轻抬；纯拉远收镜(s1 < s0 * 0.92)保持单调舒展外拉，不回弹过冲
+  const breathLift =
+    useAerialArc && s1 >= s0 * 0.92 ? Math.min(0.24, Math.max(0.06, panScreenDist * 0.09)) : 0
 
   const startTime = performance.now()
   let rafId = 0
-  let cancelled = false
+  let finished = false
   let current: WorkflowCamera = { ...from }
+  activeGlideCount += 1
+  const releaseGlide = () => {
+    if (!finished) {
+      finished = true
+      activeGlideCount = Math.max(0, activeGlideCount - 1)
+    }
+  }
 
   const invS0 = 1 / s0
   const invS1 = 1 / s1
@@ -279,7 +563,7 @@ export function startOpticalCameraGlide(params: {
   const hasSignificantZoom = Math.abs(s1 / s0 - 1) > 0.03
 
   const step = (now: number) => {
-    if (cancelled) return
+    if (finished) return
     const rawT = Math.min(1, Math.max(0, (now - startTime) / durationMs))
 
     // 航拍模式用舒缓平滑起止（四次方对称缓入缓出，起飞与降落皆无顿挫）；近距保持干脆阻尼
@@ -309,6 +593,7 @@ export function startOpticalCameraGlide(params: {
       onFrame(current)
       rafId = window.requestAnimationFrame(step)
     } else {
+      releaseGlide()
       current = to
       onFrame(to)
       onComplete(to)
@@ -318,8 +603,8 @@ export function startOpticalCameraGlide(params: {
   rafId = window.requestAnimationFrame(step)
 
   return () => {
-    if (!cancelled) {
-      cancelled = true
+    if (!finished) {
+      releaseGlide()
       if (rafId) window.cancelAnimationFrame(rafId)
     }
     return current

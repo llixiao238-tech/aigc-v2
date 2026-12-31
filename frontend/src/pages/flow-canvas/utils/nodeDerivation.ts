@@ -152,8 +152,16 @@ export function computeNodeOutDegree(edges: WorkflowEdge[]): Map<string, number>
 
 /** 保留既有提示词中的 @引用 与 [区域N]/[框N]/[点N] 锚点，防止整体覆写误丢绑定 */
 export function preservePromptAnchors(prevPrompt: string, nextPrompt: string): string {
-  const anchors = prevPrompt.match(/(?:@[^\s，。！？,.;；]+|\[(?:区域|框|点)\d+\])/g)
-  if (!anchors || !anchors.length) return nextPrompt
+  // 中文场景下序列化 @标题 可能不加空格（如 "@女主站在雨巷，"），按长度上限与常见动词边界收紧，防止误吞整句粘回旧文
+  const spaceAnchors = prevPrompt.match(/\[(?:区域|框|点)\d+\]/g) || []
+  const rawMentions = prevPrompt.match(/@[^\s，。！？,.;；：:、()（）]{1,12}/g) || []
+  const mentions = rawMentions.filter((m) => {
+    const name = m.slice(1)
+    // 含明显长句子特征（超过8字且无分隔）不强行作为短引用死保
+    return name.length <= 8
+  })
+  const anchors = [...spaceAnchors, ...mentions]
+  if (!anchors.length) return nextPrompt
   const missing = Array.from(new Set(anchors)).filter((a) => !nextPrompt.includes(a))
   if (!missing.length) return nextPrompt
   return `${missing.join(' ')} ${nextPrompt}`.trim()

@@ -43,27 +43,41 @@ public class AccountController {
     private final ClassGroupRepository classGroupRepository;
     private final CourseRepository courseRepository;
     private final LessonRepository lessonRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.aigc.platform.shared.token.TokenPricing tokenPricing;
+
+    private int tokensPerRmb() {
+        return tokenPricing != null ? tokenPricing.getTokensPerRmb() : 1000;
+    }
+
+    private double tokensToRmb(long tokens) {
+        return tokenPricing != null ? tokenPricing.tokensToRmb(tokens) : Math.round((tokens / 1000.0) * 10000.0) / 10000.0;
+    }
 
     @Value("${app.account.self-register-enabled:false}")
     private boolean selfRegisterEnabled;
 
     /**
-     * 登录
+     * 登录（支持可选 clientType="cli" 签发 90 天长效 Bearer Token）
      */
     @PostMapping("/login")
     public Map<String, Object> login(@RequestBody LoginRequest request, HttpServletResponse response) {
         UserAccount account = accountService.login(request.getUsername(), request.getPassword());
-        String token = authInterceptor.createToken(account.getId());
+        boolean isCli = "cli".equalsIgnoreCase(request.getClientType() == null ? "" : request.getClientType().trim());
+        int ttlSeconds = isCli ? AuthInterceptor.CLI_TOKEN_TTL_SECONDS : AuthInterceptor.TOKEN_TTL_SECONDS;
+        AuthInterceptor.IssuedToken issued = authInterceptor.createTokenWithExpiry(account.getId(), ttlSeconds);
         // 媒体资源请求不带 Authorization 头，登录时同步下发鉴权 Cookie
-        response.addCookie(AuthInterceptor.buildCookie(token, AuthInterceptor.TOKEN_TTL_SECONDS));
-        return Map.of(
-                "token", token,
-                "userId", account.getId(),
-                "username", account.getUsername(),
-                "role", account.getRole().name(),
-                "tokenBalance", account.getTokenBalance(),
-                "passwordResetRequired", Boolean.TRUE.equals(account.getPasswordResetRequired())
-        );
+        response.addCookie(AuthInterceptor.buildCookie(issued.token(), issued.ttlSeconds()));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("token", issued.token());
+        out.put("userId", account.getId());
+        out.put("username", account.getUsername());
+        out.put("role", account.getRole().name());
+        out.put("tokenBalance", account.getTokenBalance());
+        out.put("passwordResetRequired", Boolean.TRUE.equals(account.getPasswordResetRequired()));
+        out.put("expiresAt", issued.expiresAt().toString());
+        out.put("ttlSeconds", issued.ttlSeconds());
+        return out;
     }
 
     /**
@@ -121,10 +135,22 @@ public class AccountController {
         List<TokenRecord> monthRecords = tokenRecordRepository
                 .findByUserIdAndOccurredAtBetween(userId, monthStart, now);
         java.util.Map<String, Long> byScene = new java.util.LinkedHashMap<>();
+        java.util.Map<String, long[]> byModelAgg = new java.util.LinkedHashMap<>();
+        java.util.Map<String, String> modelProvider = new java.util.HashMap<>();
         for (TokenRecord record : monthRecords) {
             String sceneKey = record.getScene() == null ? "UNKNOWN" : record.getScene();
             long tokens = record.getTokenCount() == null ? 0L : record.getTokenCount();
+            long provTokens = record.getProviderTokens() == null ? 0L : record.getProviderTokens();
             byScene.merge(sceneKey, tokens, Long::sum);
+
+            String modelKey = (record.getModel() == null || record.getModel().isBlank()) ? "未记录模型" : record.getModel();
+            long[] agg = byModelAgg.computeIfAbsent(modelKey, k -> new long[3]); // [calls, tokens, providerTokens]
+            agg[0] += 1;
+            agg[1] += tokens;
+            agg[2] += provTokens;
+            if (record.getProvider() != null && !record.getProvider().isBlank()) {
+                modelProvider.putIfAbsent(modelKey, record.getProvider());
+            }
         }
         List<Map<String, Object>> distribution = byScene.entrySet().stream()
                 .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
@@ -132,16 +158,66 @@ public class AccountController {
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("scene", entry.getKey());
                     item.put("tokens", entry.getValue());
+                    item.put("costRmb", tokensToRmb(entry.getValue()));
                     return item;
                 })
                 .toList();
 
-        return Map.of(
-                "balance", account.getTokenBalance(),
-                "todayConsumed", todayConsumed,
-                "monthConsumed", monthConsumed,
-                "distribution", distribution
-        );
+        List<Map<String, Object>> byModel = byModelAgg.entrySet().stream()
+                .sorted((a, b) -> Long.compare(b.getValue()[1], a.getValue()[1]))
+                .map(entry -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("model", entry.getKey());
+                    item.put("provider", modelProvider.getOrDefault(entry.getKey(), "—"));
+                    item.put("calls", entry.getValue()[0]);
+                    item.put("tokens", entry.getValue()[1]);
+                    item.put("providerTokens", entry.getValue()[2]);
+                    item.put("costRmb", tokensToRmb(entry.getValue()[1]));
+                    return item;
+                })
+                .toList();
+
+        // 最近 14 天每日趋势（含 0 消耗天，便于前端折线/柱状图连续展示）
+        LocalDate trendStart = LocalDate.now().minusDays(13);
+        List<TokenRecord> trendRecords = tokenRecordRepository
+                .findByUserIdAndOccurredAtBetween(userId, trendStart.atStartOfDay(), now);
+        java.util.Map<String, long[]> dailyAgg = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < 14; i++) {
+            dailyAgg.put(trendStart.plusDays(i).toString(), new long[2]); // [tokens, calls]
+        }
+        for (TokenRecord r : trendRecords) {
+            if (r.getOccurredAt() == null) continue;
+            String dKey = r.getOccurredAt().toLocalDate().toString();
+            long[] bucket = dailyAgg.get(dKey);
+            if (bucket != null) {
+                bucket[0] += r.getTokenCount() == null ? 0L : r.getTokenCount();
+                bucket[1] += 1;
+            }
+        }
+        List<Map<String, Object>> byDay = dailyAgg.entrySet().stream()
+                .map(e -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("date", e.getKey());
+                    item.put("tokens", e.getValue()[0]);
+                    item.put("calls", e.getValue()[1]);
+                    item.put("costRmb", tokensToRmb(e.getValue()[0]));
+                    return item;
+                })
+                .toList();
+
+        long balance = account.getTokenBalance() == null ? 0L : account.getTokenBalance();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("balance", balance);
+        out.put("balanceRmb", tokensToRmb(balance));
+        out.put("todayConsumed", todayConsumed);
+        out.put("todayCostRmb", tokensToRmb(todayConsumed));
+        out.put("monthConsumed", monthConsumed);
+        out.put("monthCostRmb", tokensToRmb(monthConsumed));
+        out.put("tokensPerRmb", tokensPerRmb());
+        out.put("distribution", distribution);
+        out.put("byModel", byModel);
+        out.put("byDay", byDay);
+        return out;
     }
 
     /**
@@ -308,6 +384,13 @@ public class AccountController {
     public static class LoginRequest {
         private String username;
         private String password;
+        /** 可选：传 "cli" 签发 90 天长效令牌，默认 7 天 */
+        private String clientType;
+
+        public LoginRequest(String username, String password) {
+            this.username = username;
+            this.password = password;
+        }
     }
 
     @Data

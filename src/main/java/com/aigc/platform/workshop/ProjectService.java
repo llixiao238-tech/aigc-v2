@@ -1,5 +1,6 @@
 package com.aigc.platform.workshop;
 
+import com.aigc.platform.flow.FlowFastRouterService;
 import com.aigc.platform.shared.common.BusinessException;
 import com.aigc.platform.shared.model.AdapterRegistry;
 import com.aigc.platform.shared.model.AssetRef;
@@ -11,6 +12,7 @@ import com.aigc.platform.shared.task.GenerationJob;
 import com.aigc.platform.shared.task.GenerationJobRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,6 +43,7 @@ import java.util.stream.Stream;
 public class ProjectService {
 
     private final ProjectRepository projectRepository;
+    private final ProjectFolderRepository projectFolderRepository;
     private final SettingRepository settingRepository;
     private final GenerationJobRepository jobRepository;
     private final AdapterRegistry adapterRegistry;
@@ -54,6 +57,7 @@ public class ProjectService {
     private final WorkspaceNodeRepository workspaceNodeRepository;
     private final AssetRepository assetRepository;
     private final ObjectMapper objectMapper;
+    private final ObjectProvider<FlowFastRouterService> flowFastRouterServiceProvider;
 
     @Value("${app.storage.root-dir:data}")
     private String storageRootDir = "data";
@@ -83,15 +87,48 @@ public class ProjectService {
     }
 
     /**
-     * 查询当前用户的项目列表（数据隔离）
+     * 查询当前用户的项目列表（数据隔离；自动过滤归属已进回收站文件夹的画布）
      */
     @Transactional(readOnly = true)
     public List<Project> listProjects(String name) {
+        return listProjects(name, null);
+    }
+
+    /**
+     * 查询当前用户的画布列表（支持按项目文件夹筛选）
+     */
+    @Transactional(readOnly = true)
+    public List<Project> listProjects(String name, Long folderId) {
         Long userId = requireUserId();
-        if (name != null && !name.trim().isEmpty()) {
-            return projectRepository.findByOwnerIdAndDeletedAtIsNullAndNameContainingIgnoreCase(userId, name.trim());
+        if (folderId != null) {
+            ProjectFolder folder = projectFolderRepository.findById(folderId)
+                    .orElseThrow(() -> new BusinessException("NOT_FOUND", "项目不存在: " + folderId));
+            if (folder.getOwnerId() != null && !folder.getOwnerId().equals(userId)) {
+                throw new BusinessException("FORBIDDEN", "无权访问该项目");
+            }
+            if (folder.getDeletedAt() != null) {
+                return List.of();
+            }
+            List<Project> list = projectRepository.findByFolderIdAndDeletedAtIsNullOrderByUpdatedAtDescCreatedAtDesc(folderId);
+            if (name != null && !name.trim().isEmpty()) {
+                String kw = name.trim().toLowerCase();
+                return list.stream().filter(p -> p.getName() != null && p.getName().toLowerCase().contains(kw)).toList();
+            }
+            return list;
         }
-        return projectRepository.findByOwnerIdAndDeletedAtIsNullOrderByCreatedAtDesc(userId);
+        List<Project> raw = (name != null && !name.trim().isEmpty())
+                ? projectRepository.findByOwnerIdAndDeletedAtIsNullAndNameContainingIgnoreCase(userId, name.trim())
+                : projectRepository.findByOwnerIdAndDeletedAtIsNullOrderByCreatedAtDesc(userId);
+        // 隐藏归属「已软删项目文件夹」的画布
+        java.util.Set<Long> trashedFolderIds = projectFolderRepository
+                .findByOwnerIdAndDeletedAtIsNotNullOrderByDeletedAtDesc(userId)
+                .stream().map(ProjectFolder::getId).collect(java.util.stream.Collectors.toSet());
+        if (trashedFolderIds.isEmpty()) {
+            return raw;
+        }
+        return raw.stream()
+                .filter(p -> p.getFolderId() == null || !trashedFolderIds.contains(p.getFolderId()))
+                .toList();
     }
 
     /**
@@ -134,6 +171,31 @@ public class ProjectService {
                                  Long lightingSkillId, Long textureSkillId,
                                  String audience, String emotion, String story,
                                  Integer episodeCount, Integer episodeDuration) {
+        return createProject(name, aspectRatio, showType, styleKey, styleSkillId,
+                lightingSkillId, textureSkillId, audience, emotion, story, episodeCount, episodeDuration, null);
+    }
+
+    /**
+     * 创建画布（可选归属指定项目文件夹）
+     */
+    @Transactional
+    public Project createProject(String name, Project.AspectRatio aspectRatio, Project.ShowType showType,
+                                 String styleKey, Long styleSkillId,
+                                 Long lightingSkillId, Long textureSkillId,
+                                 String audience, String emotion, String story,
+                                 Integer episodeCount, Integer episodeDuration, Long folderId) {
+        Long userId = requireUserId();
+        ProjectFolder folder = null;
+        if (folderId != null) {
+            folder = projectFolderRepository.findById(folderId)
+                    .orElseThrow(() -> new BusinessException("NOT_FOUND", "项目不存在: " + folderId));
+            if (folder.getOwnerId() != null && !folder.getOwnerId().equals(userId)) {
+                throw new BusinessException("FORBIDDEN", "无权访问该项目");
+            }
+            if (folder.getDeletedAt() != null) {
+                throw new BusinessException("INVALID_STATUS", "该项目位于回收站中，无法新建画布");
+            }
+        }
         Project project = Project.builder()
                 .name(name)
                 .aspectRatio(aspectRatio)
@@ -147,14 +209,19 @@ public class ProjectService {
                 .story(story)
                 .episodeCount(episodeCount)
                 .episodeDuration(episodeDuration)
+                .folderId(folderId)
                 .status(Project.ProjectStatus.ACTIVE)
-                .ownerId(requireUserId())
+                .ownerId(userId)
                 .build();
         project = projectRepository.save(project);
+        if (folder != null) {
+            folder.setUpdatedAt(java.time.LocalDateTime.now());
+            projectFolderRepository.save(folder);
+        }
 
         // 项目 = 一部剧：创建后不再自动建首集，剧集由用户在项目 Home 中按需创建；
         // 画布随剧集按需创建（canvas_key = episode-<eid>），项目本身不预设画布。
-        log.info("Project {} created (canvas-centric, no baseText)", project.getId());
+        log.info("Project {} created (folderId={}, canvas-centric, no baseText)", project.getId(), folderId);
         return project;
     }
 
@@ -265,6 +332,15 @@ public class ProjectService {
             throw new BusinessException("INVALID_STATUS", "该项目不在回收站中");
         }
         project.setDeletedAt(null);
+        // 若原属项目文件夹已不存在或仍在回收站中，恢复后自动转为独立画布，防止“恢复了却看不见”
+        if (project.getFolderId() != null) {
+            boolean folderAlive = projectFolderRepository.findById(project.getFolderId())
+                    .map(f -> f.getDeletedAt() == null)
+                    .orElse(false);
+            if (!folderAlive) {
+                project.setFolderId(null);
+            }
+        }
         project.setUpdatedAt(java.time.LocalDateTime.now());
         log.info("Project {} restored from trash", id);
         return projectRepository.save(project);
@@ -292,7 +368,11 @@ public class ProjectService {
         Project project = getProject(id);
 
         // 提前收集子实体 ID，用于完整级联清理 generation_job（不影响 token_record 历史账单审计）
-        List<WorkspaceNode> wsNodes = workspaceNodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(id);
+        // 关键保护：归属项目文件夹的画布彻底删除时，仅清理本画布私有的剪辑台(EDIT)节点，绝不碰项目共享素材！
+        boolean inFolder = project.getFolderId() != null;
+        List<WorkspaceNode> wsNodes = inFolder
+                ? workspaceNodeRepository.findByProjectIdAndNodeTypeOrderBySortOrderAscIdAsc(id, WorkspaceNode.NodeType.EDIT)
+                : workspaceNodeRepository.findByProjectIdAndFolderIdIsNullOrderBySortOrderAscIdAsc(id);
         List<Long> wsNodeIds = wsNodes.stream().map(WorkspaceNode::getId).toList();
         List<Script> scripts = scriptRepository.findByProjectId(id);
         List<Long> scriptIds = scripts.stream().map(Script::getId).toList();
@@ -301,14 +381,15 @@ public class ProjectService {
         List<Shot> shots = episodeIds.isEmpty() ? List.of() : shotRepository.findByEpisodeIdIn(episodeIds);
         List<Long> shotIds = shots.stream().map(Shot::getId).toList();
 
-        // 1. 清理该项目及其子实体关联的全部 generation_job，防止 SQLite ID 复用后 nodeRuns 寄生复活
-        deleteJobsForTargets("WF_NODE", List.of(id));
-        deleteJobsForTargets("Project", List.of(id));
-        deleteJobsForTargets("WORKSPACE_NODE", wsNodeIds);
-        deleteJobsForTargets("Script", scriptIds);
-        deleteJobsForTargets("Episode", episodeIds);
-        deleteJobsForTargets("EPISODE", episodeIds);
-        deleteJobsForTargets("Shot", shotIds);
+        // 1. 提前收集并清理该项目及其子实体关联的全部 generation_job，防止 SQLite ID 复用后 nodeRuns 寄生复活与磁盘残留
+        List<Long> deletedJobIds = new ArrayList<>();
+        deletedJobIds.addAll(deleteJobsForTargets("WF_NODE", List.of(id)));
+        deletedJobIds.addAll(deleteJobsForTargets("Project", List.of(id)));
+        deletedJobIds.addAll(deleteJobsForTargets("WORKSPACE_NODE", wsNodeIds));
+        deletedJobIds.addAll(deleteJobsForTargets("Script", scriptIds));
+        deletedJobIds.addAll(deleteJobsForTargets("Episode", episodeIds));
+        deletedJobIds.addAll(deleteJobsForTargets("EPISODE", episodeIds));
+        deletedJobIds.addAll(deleteJobsForTargets("Shot", shotIds));
 
         // 2. 清理该项目归属的 asset 记录（个人常驻库 projectId=null 的资产不受影响）
         List<Asset> projectAssets = assetRepository.findByScopeInAndProjectId(
@@ -325,7 +406,11 @@ public class ProjectService {
         }
         workspaceWorkflowGraphRepository.findByProjectId(id)
                 .ifPresent(workspaceWorkflowGraphRepository::delete);
-        workspaceNodeRepository.deleteByProjectId(id);
+        if (inFolder) {
+            workspaceNodeRepository.deleteByProjectIdAndNodeType(id, WorkspaceNode.NodeType.EDIT);
+        } else {
+            workspaceNodeRepository.deleteByProjectIdAndFolderIdIsNull(id);
+        }
 
         // 4. 清理传统剧集链路与设定
         if (!scripts.isEmpty()) {
@@ -343,41 +428,49 @@ public class ProjectService {
         }
         settingRepository.findByProjectId(id).forEach(settingRepository::delete);
         projectRepository.delete(project);
+        flowFastRouterServiceProvider.ifAvailable(r -> r.invalidateMaterialCache(id));
 
-        // 5. 事务提交后同步清理项目专属磁盘目录（workspace / voice / project / subtitle），严防路径穿越与事务回滚误删
+        // 5. 事务提交后同步清理项目专属磁盘目录与快路由素材缓存（workspace / voice / project / subtitle / generated/{jobId}）
         final Long projectIdToClean = id;
+        final List<Long> jobIdsToClean = List.copyOf(deletedJobIds);
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    cleanupProjectStorageDirectories(projectIdToClean);
+                    flowFastRouterServiceProvider.ifAvailable(r -> r.invalidateMaterialCache(projectIdToClean));
+                    cleanupProjectStorageDirectories(projectIdToClean, jobIdsToClean);
                 }
             });
         } else {
-            cleanupProjectStorageDirectories(projectIdToClean);
+            cleanupProjectStorageDirectories(projectIdToClean, jobIdsToClean);
         }
     }
 
-    private void deleteJobsForTargets(String targetType, List<Long> targetIds) {
+    private List<Long> deleteJobsForTargets(String targetType, List<Long> targetIds) {
         if (targetIds == null || targetIds.isEmpty()) {
-            return;
+            return List.of();
         }
+        List<Long> ids = new ArrayList<>();
         for (Long tid : targetIds) {
             if (tid == null) continue;
             List<GenerationJob> jobs = jobRepository.findByTargetTypeAndTargetIdOrderByCreatedAtDesc(targetType, tid);
             if (!jobs.isEmpty()) {
+                for (GenerationJob j : jobs) {
+                    if (j.getId() != null) ids.add(j.getId());
+                }
                 jobRepository.deleteAll(jobs);
             }
         }
+        return ids;
     }
 
     /**
-     * 安全递归删除项目专属磁盘目录（data/workspace/{id}、data/voice/{id}、data/project/{id}、data/subtitle/{id}）：
-     * - 强校验 projectId 为正整数；
+     * 安全递归删除项目专属磁盘目录（data/workspace/{id}、data/voice/{id}、data/project/{id}、data/subtitle/{id} 及 data/generated/{jobId}）：
+     * - 强校验 ID 为正整数；
      * - 对每个目录与子项执行 normalize + startsWith 边界检查并跳过符号链接，杜绝路径穿越；
      * - 不触碰 personal/、canvas/、library/ 等个人常驻或平台公共资产目录。
      */
-    private void cleanupProjectStorageDirectories(Long projectId) {
+    private void cleanupProjectStorageDirectories(Long projectId, List<Long> jobIds) {
         if (projectId == null || projectId <= 0) {
             return;
         }
@@ -386,33 +479,44 @@ public class ProjectService {
                 .toAbsolutePath()
                 .normalize();
         for (String scope : List.of("workspace", "voice", "project", "subtitle")) {
-            Path scopeDir = root.resolve(scope).normalize();
-            if (!scopeDir.startsWith(root) || scopeDir.equals(root)) {
-                continue;
-            }
-            Path targetDir = scopeDir.resolve(safeId).normalize();
-            if (!targetDir.startsWith(scopeDir) || targetDir.equals(scopeDir)) {
-                continue;
-            }
-            if (Files.isSymbolicLink(targetDir) || !Files.isDirectory(targetDir)) {
-                continue;
-            }
-            try (Stream<Path> walk = Files.walk(targetDir)) {
-                List<Path> paths = walk.sorted(Comparator.reverseOrder()).toList();
-                for (Path p : paths) {
-                    Path norm = p.toAbsolutePath().normalize();
-                    if (!norm.startsWith(targetDir)) {
-                        continue;
-                    }
-                    try {
-                        Files.deleteIfExists(norm);
-                    } catch (IOException ex) {
-                        log.warn("Failed to delete project storage entry {}: {}", norm, ex.getMessage());
-                    }
+            deleteScopedSubDir(root, scope, safeId);
+        }
+        if (jobIds != null && !jobIds.isEmpty()) {
+            for (Long jid : jobIds) {
+                if (jid != null && jid > 0) {
+                    deleteScopedSubDir(root, "generated", String.valueOf(jid));
                 }
-            } catch (IOException ex) {
-                log.warn("Failed to walk project storage dir {}: {}", targetDir, ex.getMessage());
             }
+        }
+    }
+
+    private void deleteScopedSubDir(Path root, String scope, String safeChildId) {
+        Path scopeDir = root.resolve(scope).normalize();
+        if (!scopeDir.startsWith(root) || scopeDir.equals(root)) {
+            return;
+        }
+        Path targetDir = scopeDir.resolve(safeChildId).normalize();
+        if (!targetDir.startsWith(scopeDir) || targetDir.equals(scopeDir)) {
+            return;
+        }
+        if (Files.isSymbolicLink(targetDir) || !Files.isDirectory(targetDir)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(targetDir)) {
+            List<Path> paths = walk.sorted(Comparator.reverseOrder()).toList();
+            for (Path p : paths) {
+                Path norm = p.toAbsolutePath().normalize();
+                if (!norm.startsWith(targetDir)) {
+                    continue;
+                }
+                try {
+                    Files.deleteIfExists(norm);
+                } catch (IOException ex) {
+                    log.warn("Failed to delete project storage entry {}: {}", norm, ex.getMessage());
+                }
+            }
+        } catch (IOException ex) {
+            log.warn("Failed to walk project storage dir {}: {}", targetDir, ex.getMessage());
         }
     }
 

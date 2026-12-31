@@ -31,6 +31,10 @@ public class AuthInterceptor implements HandlerInterceptor {
     public static final String COOKIE_AUTH = "AIGC_AUTH";
     /** 登录有效期：7 天 */
     public static final int TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+    /** CLI 长效登录有效期：90 天 */
+    public static final int CLI_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
+
+    public record IssuedToken(String token, LocalDateTime expiresAt, int ttlSeconds) {}
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
@@ -41,7 +45,8 @@ public class AuthInterceptor implements HandlerInterceptor {
                 || (path.equals("/api/beta-requests") && "POST".equalsIgnoreCase(request.getMethod()))
                 || (path.equals("/api/visit") && "POST".equalsIgnoreCase(request.getMethod()))
                 || path.equals("/api/health")
-                || path.startsWith("/api/survey/")) {
+                || path.startsWith("/api/survey/")
+                || (path.equals("/api/public/media") && "GET".equalsIgnoreCase(request.getMethod()))) {
             return true;
         }
 
@@ -91,21 +96,30 @@ public class AuthInterceptor implements HandlerInterceptor {
     }
 
     /**
-     * 生成 token 并持久化
+     * 生成 token 并持久化（默认 7 天）
      */
     public String createToken(Long userId) {
+        return createTokenWithExpiry(userId, TOKEN_TTL_SECONDS).token();
+    }
+
+    /**
+     * 按指定有效期生成 token 并持久化（支持 CLI 90 天长效令牌）
+     */
+    public IssuedToken createTokenWithExpiry(Long userId, int ttlSeconds) {
+        int effectiveTtl = ttlSeconds > 0 ? ttlSeconds : TOKEN_TTL_SECONDS;
         String token = UUID.randomUUID().toString().replace("-", "");
         LocalDateTime now = LocalDateTime.now();
+        LocalDateTime expiresAt = now.plusSeconds(effectiveTtl);
         authTokenRepository.save(AuthToken.builder()
                 .token(token)
                 .userId(userId)
                 .createdAt(now)
-                .expiresAt(now.plusSeconds(TOKEN_TTL_SECONDS))
+                .expiresAt(expiresAt)
                 .build());
         // 顺带清理长期过期的令牌，避免表无限增长
         authTokenRepository.deleteExpired(now.minusDays(1));
-        log.info("Token created for user {}", userId);
-        return token;
+        log.info("Token created for user {} (ttlSeconds={})", userId, effectiveTtl);
+        return new IssuedToken(token, expiresAt, effectiveTtl);
     }
 
     /**

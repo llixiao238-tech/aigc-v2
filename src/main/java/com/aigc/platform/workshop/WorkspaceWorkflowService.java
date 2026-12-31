@@ -31,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 画布工作流持久化（含 CAS 乐观锁与历史版本快照）、画布多节点并行直连生成、实时 SSE 广播与个人资产库互导服务
@@ -41,9 +42,25 @@ import java.util.*;
 public class WorkspaceWorkflowService {
 
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
-    private static final int MAX_GRAPH_BYTES = 5 * 1024 * 1024; // 5MB
-    private static final int MAX_VERSIONS_PER_PROJECT = 30;
+    static final int MAX_GRAPH_BYTES = 5 * 1024 * 1024; // 5MB
+    static final int MAX_VERSIONS_PER_PROJECT = 30;
     private static final long MAX_EPHEMERAL_BYTES = 80L * 1024 * 1024; // 80MB (摄像头录制视频/高清图)
+    private static final int PROJECT_SAVE_LOCK_STRIPES = 64;
+
+    private final ReentrantLock[] projectSaveLocks = createProjectSaveLocks();
+
+    private static ReentrantLock[] createProjectSaveLocks() {
+        ReentrantLock[] locks = new ReentrantLock[PROJECT_SAVE_LOCK_STRIPES];
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new ReentrantLock();
+        }
+        return locks;
+    }
+
+    ReentrantLock lockForProject(Long projectId) {
+        int idx = projectId == null ? 0 : Math.floorMod(projectId.hashCode(), PROJECT_SAVE_LOCK_STRIPES);
+        return projectSaveLocks[idx];
+    }
 
     private final WorkspaceWorkflowGraphRepository graphRepository;
     private final WorkspaceWorkflowVersionRepository versionRepository;
@@ -199,33 +216,40 @@ public class WorkspaceWorkflowService {
         }
         validateGraphJson(graphJson);
         boolean forceWrite = Boolean.TRUE.equals(force);
-        WorkspaceWorkflowGraph saved = sqliteBusyRetry.execute("save-wf-graph-" + projectId, () ->
-                transactionTemplate.execute(status -> {
-                    Optional<WorkspaceWorkflowGraph> existingOpt = graphRepository.findByProjectId(projectId);
-                    if (existingOpt.isPresent()) {
-                        WorkspaceWorkflowGraph entity = existingOpt.get();
-                        long curVer = entity.getVersion() != null ? entity.getVersion() : 1L;
-                        if (!forceWrite && expectedVersion != null && expectedVersion != curVer) {
-                            throw new BusinessException("CONFLICT",
-                                    "画布已在其他窗口更新（当前版本 v" + curVer + "，提交基准 v" + expectedVersion + "），请刷新合并");
+        ReentrantLock projectLock = lockForProject(projectId);
+        projectLock.lock();
+        WorkspaceWorkflowGraph saved;
+        try {
+            saved = sqliteBusyRetry.execute("save-wf-graph-" + projectId, () ->
+                    transactionTemplate.execute(status -> {
+                        Optional<WorkspaceWorkflowGraph> existingOpt = graphRepository.findByProjectId(projectId);
+                        if (existingOpt.isPresent()) {
+                            WorkspaceWorkflowGraph entity = existingOpt.get();
+                            long curVer = entity.getVersion() != null ? entity.getVersion() : 1L;
+                            if (!forceWrite && expectedVersion != null && expectedVersion != curVer) {
+                                throw new BusinessException("CONFLICT",
+                                        "画布已在其他窗口更新（当前版本 v" + curVer + "，提交基准 v" + expectedVersion + "），请刷新合并");
+                            }
+                            entity.setGraphJson(graphJson);
+                            entity.setVersion(curVer + 1L);
+                            entity.setUpdatedAt(LocalDateTime.now());
+                            return graphRepository.save(entity);
                         }
-                        entity.setGraphJson(graphJson);
-                        entity.setVersion(curVer + 1L);
-                        entity.setUpdatedAt(LocalDateTime.now());
+                        if (!forceWrite && expectedVersion != null && expectedVersion != 0L) {
+                            throw new BusinessException("CONFLICT", "画布尚未初始化或版本不匹配，请重新加载");
+                        }
+                        WorkspaceWorkflowGraph entity = WorkspaceWorkflowGraph.builder()
+                                .projectId(projectId)
+                                .graphJson(graphJson)
+                                .version(1L)
+                                .updatedAt(LocalDateTime.now())
+                                .build();
                         return graphRepository.save(entity);
-                    }
-                    if (!forceWrite && expectedVersion != null && expectedVersion != 0L) {
-                        throw new BusinessException("CONFLICT", "画布尚未初始化或版本不匹配，请重新加载");
-                    }
-                    WorkspaceWorkflowGraph entity = WorkspaceWorkflowGraph.builder()
-                            .projectId(projectId)
-                            .graphJson(graphJson)
-                            .version(1L)
-                            .updatedAt(LocalDateTime.now())
-                            .build();
-                    return graphRepository.save(entity);
-                })
-        );
+                    })
+            );
+        } finally {
+            projectLock.unlock();
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("projectId", projectId);
         out.put("version", saved.getVersion() != null ? saved.getVersion() : 1L);
@@ -297,69 +321,76 @@ public class WorkspaceWorkflowService {
 
     /** 恢复指定历史快照（单事务原子完成 PRE_RESTORE 保护备份 + 快照清理 + 画布覆盖递增版本，杜绝并发 503 与孤儿备份） */
     public Map<String, Object> restoreVersion(Long projectId, Long versionId) {
-        Map<String, Object> restored = sqliteBusyRetry.execute("wf-restore-" + projectId, () ->
-                transactionTemplate.execute(s -> {
-                    WorkspaceWorkflowVersion target = versionRepository.findByIdAndProjectId(versionId, projectId)
-                            .orElseThrow(() -> new BusinessException("NOT_FOUND", "历史快照不存在: " + versionId));
-                    String targetJson = target.getGraphJson();
-                    if (targetJson == null || targetJson.isBlank()) {
-                        throw new BusinessException("INVALID", "目标历史快照内容为空，无法恢复");
-                    }
-                    if (targetJson.getBytes(StandardCharsets.UTF_8).length > MAX_GRAPH_BYTES) {
-                        throw new BusinessException("PAYLOAD_TOO_LARGE", "目标历史快照超过 5MB 上限");
-                    }
-                    validateGraphJson(targetJson);
-
-                    Optional<WorkspaceWorkflowGraph> existingOpt = graphRepository.findByProjectId(projectId);
-                    LocalDateTime now = LocalDateTime.now();
-
-                    // 1. 若当前有图，在同一事务内先做 PRE_RESTORE 自动保护备份并单 SQL 清理旧快照
-                    if (existingOpt.isPresent()) {
-                        WorkspaceWorkflowGraph cur = existingOpt.get();
-                        String curJson = cur.getGraphJson();
-                        long curVer = cur.getVersion() != null ? cur.getVersion() : 1L;
-                        if (curJson != null && !curJson.isBlank()) {
-                            versionRepository.save(WorkspaceWorkflowVersion.builder()
-                                    .projectId(projectId)
-                                    .versionNo(curVer)
-                                    .label(truncateSafeLabel("恢复前自动备份 (v" + curVer + ")", 110))
-                                    .triggerType("PRE_RESTORE")
-                                    .graphJson(curJson)
-                                    .nodeCount(countNodesInGraph(curJson))
-                                    .createdAt(now)
-                                    .build());
-                            versionRepository.pruneOldVersions(projectId, MAX_VERSIONS_PER_PROJECT);
+        ReentrantLock projectLock = lockForProject(projectId);
+        projectLock.lock();
+        Map<String, Object> restored;
+        try {
+            restored = sqliteBusyRetry.execute("wf-restore-" + projectId, () ->
+                    transactionTemplate.execute(s -> {
+                        WorkspaceWorkflowVersion target = versionRepository.findByIdAndProjectId(versionId, projectId)
+                                .orElseThrow(() -> new BusinessException("NOT_FOUND", "历史快照不存在: " + versionId));
+                        String targetJson = target.getGraphJson();
+                        if (targetJson == null || targetJson.isBlank()) {
+                            throw new BusinessException("INVALID", "目标历史快照内容为空，无法恢复");
                         }
-                        cur.setGraphJson(targetJson);
-                        cur.setVersion(curVer + 1L);
-                        cur.setUpdatedAt(now);
-                        WorkspaceWorkflowGraph savedEntity = graphRepository.save(cur);
+                        if (targetJson.getBytes(StandardCharsets.UTF_8).length > MAX_GRAPH_BYTES) {
+                            throw new BusinessException("PAYLOAD_TOO_LARGE", "目标历史快照超过 5MB 上限");
+                        }
+                        validateGraphJson(targetJson);
+
+                        Optional<WorkspaceWorkflowGraph> existingOpt = graphRepository.findByProjectId(projectId);
+                        LocalDateTime now = LocalDateTime.now();
+
+                        // 1. 若当前有图，在同一事务内先做 PRE_RESTORE 自动保护备份并单 SQL 清理旧快照
+                        if (existingOpt.isPresent()) {
+                            WorkspaceWorkflowGraph cur = existingOpt.get();
+                            String curJson = cur.getGraphJson();
+                            long curVer = cur.getVersion() != null ? cur.getVersion() : 1L;
+                            if (curJson != null && !curJson.isBlank()) {
+                                versionRepository.save(WorkspaceWorkflowVersion.builder()
+                                        .projectId(projectId)
+                                        .versionNo(curVer)
+                                        .label(truncateSafeLabel("恢复前自动备份 (v" + curVer + ")", 110))
+                                        .triggerType("PRE_RESTORE")
+                                        .graphJson(curJson)
+                                        .nodeCount(countNodesInGraph(curJson))
+                                        .createdAt(now)
+                                        .build());
+                                versionRepository.pruneOldVersions(projectId, MAX_VERSIONS_PER_PROJECT);
+                            }
+                            cur.setGraphJson(targetJson);
+                            cur.setVersion(curVer + 1L);
+                            cur.setUpdatedAt(now);
+                            WorkspaceWorkflowGraph savedEntity = graphRepository.save(cur);
+                            Map<String, Object> res = new LinkedHashMap<>();
+                            res.put("projectId", projectId);
+                            res.put("version", savedEntity.getVersion() != null ? savedEntity.getVersion() : curVer + 1L);
+                            res.put("updatedAt", savedEntity.getUpdatedAt() != null ? savedEntity.getUpdatedAt().format(ISO_FMT) : now.format(ISO_FMT));
+                            res.put("ok", true);
+                            res.put("graphJson", targetJson);
+                            res.put("restoredFromVersionId", target.getId());
+                            return res;
+                        }
+
+                        WorkspaceWorkflowGraph createdEntity = graphRepository.save(WorkspaceWorkflowGraph.builder()
+                                .projectId(projectId)
+                                .graphJson(targetJson)
+                                .version(1L)
+                                .updatedAt(now)
+                                .build());
                         Map<String, Object> res = new LinkedHashMap<>();
                         res.put("projectId", projectId);
-                        res.put("version", savedEntity.getVersion() != null ? savedEntity.getVersion() : curVer + 1L);
-                        res.put("updatedAt", savedEntity.getUpdatedAt() != null ? savedEntity.getUpdatedAt().format(ISO_FMT) : now.format(ISO_FMT));
+                        res.put("version", createdEntity.getVersion() != null ? createdEntity.getVersion() : 1L);
+                        res.put("updatedAt", createdEntity.getUpdatedAt() != null ? createdEntity.getUpdatedAt().format(ISO_FMT) : now.format(ISO_FMT));
                         res.put("ok", true);
                         res.put("graphJson", targetJson);
                         res.put("restoredFromVersionId", target.getId());
                         return res;
-                    }
-
-                    WorkspaceWorkflowGraph createdEntity = graphRepository.save(WorkspaceWorkflowGraph.builder()
-                            .projectId(projectId)
-                            .graphJson(targetJson)
-                            .version(1L)
-                            .updatedAt(now)
-                            .build());
-                    Map<String, Object> res = new LinkedHashMap<>();
-                    res.put("projectId", projectId);
-                    res.put("version", createdEntity.getVersion() != null ? createdEntity.getVersion() : 1L);
-                    res.put("updatedAt", createdEntity.getUpdatedAt() != null ? createdEntity.getUpdatedAt().format(ISO_FMT) : now.format(ISO_FMT));
-                    res.put("ok", true);
-                    res.put("graphJson", targetJson);
-                    res.put("restoredFromVersionId", target.getId());
-                    return res;
-                })
-        );
+                    })
+            );
+        } finally {
+            projectLock.unlock();
+        }
 
         Map<String, Map<String, Object>> nodeRuns = collectLatestNodeRuns(projectId);
         restored.put("graphJson", mergeNodeRunsIntoGraphJson(String.valueOf(restored.get("graphJson")), nodeRuns));
@@ -372,7 +403,7 @@ public class WorkspaceWorkflowService {
     }
 
     /** 按 Unicode 码点安全截断快照标签，既不超 maxChars 个 UTF-16 码元，也绝不在 Emoji 代理对中间劈裂 */
-    private static String truncateSafeLabel(String raw, int maxChars) {
+    static String truncateSafeLabel(String raw, int maxChars) {
         if (raw == null || raw.length() <= maxChars) {
             return raw;
         }
@@ -420,7 +451,7 @@ public class WorkspaceWorkflowService {
      * 强校验画布持久化 JSON 必须是完整合法的 JSON 对象且包含 nodes 数组，
      * 防止损坏/截断字符串静默入库导致下次打开清空整张画布。
      */
-    private void validateGraphJson(String graphJson) {
+    void validateGraphJson(String graphJson) {
         try (JsonParser parser = objectMapper.getFactory().createParser(graphJson)) {
             JsonNode root = objectMapper.readTree(parser);
             if (root == null || !root.isObject()) {
@@ -440,7 +471,7 @@ public class WorkspaceWorkflowService {
         }
     }
 
-    private int countNodesInGraph(String graphJson) {
+    int countNodesInGraph(String graphJson) {
         try {
             JsonNode root = objectMapper.readTree(graphJson);
             JsonNode nodes = root.get("nodes");
@@ -850,9 +881,7 @@ public class WorkspaceWorkflowService {
         if (userId == null) {
             throw new BusinessException("UNAUTHORIZED", "请先登录");
         }
-        WorkspaceNode node = nodeRepository.findById(nodeId)
-                .filter(n -> Objects.equals(n.getProjectId(), projectId))
-                .orElseThrow(() -> new BusinessException("NOT_FOUND", "素材不存在: " + nodeId));
+        WorkspaceNode node = workspaceNodeService.requireNode(projectId, nodeId);
 
         String fileRef = null;
         String kind = node.getMediaKind() != null ? node.getMediaKind().name() : "IMAGE";

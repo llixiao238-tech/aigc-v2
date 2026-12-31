@@ -27,7 +27,7 @@ export type FlowCameraIntent =
 
 export interface FlowLlmPreset {
   id: string
-  provider: 'dashscope' | 'tokengine'
+  provider: 'auto' | 'dashscope' | 'tokengine'
   model: string
   label: string
   shortLabel: string
@@ -35,10 +35,17 @@ export interface FlowLlmPreset {
 
 export const FLOW_LLM_PRESETS: FlowLlmPreset[] = [
   {
+    id: 'auto',
+    provider: 'auto',
+    model: '',
+    label: '自动两档（a3b 语义路由 · 默认推荐）',
+    shortLabel: '自动两档',
+  },
+  {
     id: 'dashscope:qwen4-35b-a3b',
     provider: 'dashscope',
     model: 'qwen4-35b-a3b',
-    label: '百炼直连 · qwen4-35b-a3b（默认推荐 · 高智商缓存）',
+    label: '百炼直连 · qwen4-35b-a3b（锁定快档）',
     shortLabel: 'qwen4-35B',
   },
   {

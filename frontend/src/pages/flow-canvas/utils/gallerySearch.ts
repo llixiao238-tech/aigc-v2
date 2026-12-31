@@ -202,8 +202,45 @@ export async function findGalleryItemRecipeAsync(galleryItemId: string): Promise
   return catalog.find((x) => x.galleryItemId === galleryItemId) || null
 }
 
-/** 将画廊检索命中转化为统一聚焦浮层（FocusStage）内的未落位草稿项 */
+/** 解析画幅比例字符串为数值宽/高比（默认 16:9） */
+export function parseGalleryAspectRatio(ratioStr?: string): number {
+  const s = String(ratioStr || '').trim()
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/)
+  if (m) {
+    const a = Number(m[1])
+    const b = Number(m[2])
+    if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > 0) {
+      return Math.max(0.4, Math.min(2.6, a / b))
+    }
+  }
+  return 16 / 9
+}
+
+/**
+ * 等视觉面积尺寸归一化（目标视觉面积 ≈ 102,000 px²）：
+ * 消除“16:9 与 9:16 强制等宽导致竖图大出 3 倍、横图缩成邮票”的视觉失衡：
+ * - 16:9 → 426 × 240
+ * - 4:3  → 369 × 277
+ * - 1:1  → 319 × 319
+ * - 3:4  → 277 × 369
+ * - 9:16 → 240 × 426
+ */
+export function computeBalancedMediaSize(ratioStr?: string): {
+  w: number
+  h: number
+  aspect: number
+  isPortrait: boolean
+} {
+  const aspect = parseGalleryAspectRatio(ratioStr)
+  const targetArea = 102_000
+  const w = Math.max(228, Math.min(456, Math.round(Math.sqrt(targetArea * aspect))))
+  const h = Math.round(w / aspect)
+  return { w, h, aspect, isPortrait: aspect < 0.92 }
+}
+
+/** 将画廊检索命中转化为等视觉面积的画布灵感草稿项 */
 export function galleryHitToDraftNode(hit: GallerySearchHit, idx: number): FlowCanvasNode {
+  const sz = computeBalancedMediaSize(hit.hiddenRecipe?.ratio)
   return {
     id: `gal_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
     type: 'source',
@@ -215,12 +252,23 @@ export function galleryHitToDraftNode(hit: GallerySearchHit, idx: number): FlowC
     inColor: '#ffffff',
     x: 0,
     y: 0,
-    w: 340,
+    w: sz.w,
     status: 'done',
     outputUrl: hit.url,
     outputFileRef: '',
     excerpt: hit.coreIdea,
     savedInLib: false,
     galleryItemId: hit.galleryItemId,
+    ...(hit.hiddenRecipe?.ratio
+      ? {
+          params: {
+            model: hit.hiddenRecipe.modelId || '',
+            ratio: hit.hiddenRecipe.ratio,
+            resolution: '',
+            prompt: '',
+            cost: 0,
+          },
+        }
+      : {}),
   }
 }

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { useCanvasVaultStore } from '../stores/canvasVaultStore'
@@ -22,27 +23,77 @@ export default function WebcamCaptureModal() {
     vaultFolderId,
     closeWebcamCapture,
     showToast,
-  } = useCanvasUiStore()
-  const { uploadEphemeralBlob, uploadToVault } = useCanvasVaultStore()
-  const { addWebcamVideoNode } = useCanvasGraphStore()
+  } = useCanvasUiStore(
+    useShallow((s) => ({
+      webcamModalOpen: s.webcamModalOpen,
+      webcamTargetNodeId: s.webcamTargetNodeId,
+      webcamDestination: s.webcamDestination,
+      vaultFolderId: s.vaultFolderId,
+      closeWebcamCapture: s.closeWebcamCapture,
+      showToast: s.showToast,
+    })),
+  )
+  const { uploadEphemeralBlob, uploadToVault } = useCanvasVaultStore(
+    useShallow((s) => ({
+      uploadEphemeralBlob: s.uploadEphemeralBlob,
+      uploadToVault: s.uploadToVault,
+    })),
+  )
+  const addWebcamVideoNode = useCanvasGraphStore((s) => s.addWebcamVideoNode)
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const cancelledRef = useRef(false)
+  const recordingProjectIdRef = useRef<number | null>(null)
 
   const [camError, setCamError] = useState<string | null>(null)
   const [recording, setRecording] = useState(false)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [uploading, setUploading] = useState(false)
 
+  const abortActiveMedia = useCallback(() => {
+    cancelledRef.current = true
+    const rec = recorderRef.current
+    recorderRef.current = null
+    if (rec) {
+      rec.onstop = null
+      rec.ondataavailable = null
+      if (rec.state !== 'inactive') {
+        try {
+          rec.stop()
+        } catch {
+          // ignore
+        }
+      }
+    }
+    chunksRef.current = []
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null
+    }
+  }, [])
+
+  const handleClose = useCallback(() => {
+    abortActiveMedia()
+    setRecording(false)
+    closeWebcamCapture()
+  }, [abortActiveMedia, closeWebcamCapture])
+
   useEffect(() => {
     if (!webcamModalOpen) return
     let cancelled = false
+    cancelledRef.current = false
+    recordingProjectIdRef.current = useCanvasVaultStore.getState().projectId
     setCamError(null)
     setRecording(false)
     setElapsedSec(0)
+    setUploading(false)
 
     const startCam = async () => {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -54,7 +105,7 @@ export default function WebcamCaptureModal() {
           video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
           audio: false,
         })
-        if (cancelled) {
+        if (cancelled || cancelledRef.current) {
           stream.getTracks().forEach((t) => t.stop())
           return
         }
@@ -64,7 +115,7 @@ export default function WebcamCaptureModal() {
           await videoRef.current.play().catch(() => {})
         }
       } catch {
-        if (!cancelled) {
+        if (!cancelled && !cancelledRef.current) {
           setCamError('未检测到可用摄像头或权限被拒绝，可直接使用本地视频作为动作参考。')
         }
       }
@@ -73,19 +124,9 @@ export default function WebcamCaptureModal() {
 
     return () => {
       cancelled = true
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        try {
-          recorderRef.current.stop()
-        } catch {
-          // ignore
-        }
-      }
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop())
-        streamRef.current = null
-      }
+      abortActiveMedia()
     }
-  }, [webcamModalOpen])
+  }, [webcamModalOpen, abortActiveMedia])
 
   useEffect(() => {
     if (!recording) return
@@ -98,6 +139,9 @@ export default function WebcamCaptureModal() {
   const startRecording = () => {
     const stream = streamRef.current
     if (!stream) return
+    cancelledRef.current = false
+    const captureProjectId = useCanvasVaultStore.getState().projectId
+    recordingProjectIdRef.current = captureProjectId
     chunksRef.current = []
     const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
       ? 'video/webm;codecs=vp9'
@@ -110,6 +154,13 @@ export default function WebcamCaptureModal() {
       if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data)
     }
     rec.onstop = async () => {
+      if (
+        cancelledRef.current ||
+        recordingProjectIdRef.current == null ||
+        recordingProjectIdRef.current !== useCanvasVaultStore.getState().projectId
+      ) {
+        return
+      }
       const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'video/webm' })
       if (blob.size < 100) return
       setUploading(true)
@@ -118,12 +169,24 @@ export default function WebcamCaptureModal() {
         if (webcamDestination === 'vault') {
           const file = new File([blob], fname, { type: blob.type || 'video/webm' })
           const saved = await uploadToVault(file, vaultFolderId)
+          if (
+            cancelledRef.current ||
+            recordingProjectIdRef.current !== useCanvasVaultStore.getState().projectId
+          ) {
+            return
+          }
           if (saved) {
             showToast('录制视频已上传至素材库')
             closeWebcamCapture()
           }
         } else {
           const uploaded = await uploadEphemeralBlob(blob, fname)
+          if (
+            cancelledRef.current ||
+            recordingProjectIdRef.current !== useCanvasVaultStore.getState().projectId
+          ) {
+            return
+          }
           if (uploaded) {
             addWebcamVideoNode(
               { title: '录制视频', fileRef: uploaded.fileRef, url: uploaded.url },
@@ -134,7 +197,9 @@ export default function WebcamCaptureModal() {
           }
         }
       } finally {
-        setUploading(false)
+        if (!cancelledRef.current) {
+          setUploading(false)
+        }
       }
     }
     rec.start(250)
@@ -153,16 +218,25 @@ export default function WebcamCaptureModal() {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
+    const targetProjectId = useCanvasVaultStore.getState().projectId
+    if (targetProjectId == null) return
+    recordingProjectIdRef.current = targetProjectId
     setUploading(true)
     try {
       if (webcamDestination === 'vault') {
         const saved = await uploadToVault(file, vaultFolderId)
+        if (cancelledRef.current || targetProjectId !== useCanvasVaultStore.getState().projectId) {
+          return
+        }
         if (saved) {
           showToast('视频素材已上传至素材库')
           closeWebcamCapture()
         }
       } else {
         const uploaded = await uploadEphemeralBlob(file, file.name)
+        if (cancelledRef.current || targetProjectId !== useCanvasVaultStore.getState().projectId) {
+          return
+        }
         if (uploaded) {
           addWebcamVideoNode(
             { title: file.name.replace(/\.[^.]+$/, '') || '视频素材', fileRef: uploaded.fileRef, url: uploaded.url },
@@ -173,12 +247,14 @@ export default function WebcamCaptureModal() {
         }
       }
     } finally {
-      setUploading(false)
+      if (!cancelledRef.current) {
+        setUploading(false)
+      }
     }
   }
 
   return (
-    <div className="fc-backdrop" onClick={() => !uploading && closeWebcamCapture()}>
+    <div className="fc-backdrop" onClick={() => !uploading && handleClose()}>
       <div className="fc-modal" onClick={(e) => e.stopPropagation()}>
         <div className="fc-modal-head">
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
@@ -190,7 +266,7 @@ export default function WebcamCaptureModal() {
             className="fc-drawer-icon-btn"
             disabled={uploading}
             aria-label="关闭"
-            onClick={closeWebcamCapture}
+            onClick={handleClose}
           >
             <SculptCloseIcon size={13} />
           </button>

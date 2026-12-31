@@ -3,7 +3,7 @@ import { useCanvasFlowStore } from '../stores/canvasFlowStore'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 
-const MARK_RE = /^(?:标记|打标|打点|标一下|这里标记)[。，！!、\s]*$/
+const MARK_RE = /^(?:标记|打标|打点|标一下|这里标记|标记入点|标记出点|打入点|打出点)[。，！!、\s]*$/
 // 收敛高危确认词：移除模糊口语「好/行/可以/就这个」，避免头脑风暴误触发扣费运行或删除
 const CONFIRM_RE = /^(?:确认|确定|好的确认|执行|开始运行|确认删除|确认运行|确认执行)[。，！!、\s]*$/
 const CANCEL_RE = /^(?:取消|算了|不用了|不要了|别删|别跑|撤销确认)[。，！!、\s]*$/
@@ -46,7 +46,7 @@ export function isCanvasFlowL0WriteGesture(text: string): boolean {
   return UNDO_RE.test(clean) || REDO_RE.test(clean) || MARK_RE.test(clean)
 }
 
-let lastMarkAtMs = 0
+let lastMarkAtMs = -Infinity
 
 /**
  * <10ms L0 确定性操作系统手势（仅保留极简零歧义手势，绝不做业务正则拦截）：
@@ -149,16 +149,20 @@ export function tryHandleCanvasFlowL0(
     lastMarkAtMs = now
     const mEl = getNodeMediaEl(targetNode.id)
     const sec = Number((mEl?.currentTime ?? 0).toFixed(2))
-    if (targetNode.markInSec == null || targetNode.markOutSec != null) {
+    const wantsExplicitIn = /^(?:标记入点|打入点)/.test(clean)
+    const wantsExplicitOut = /^(?:标记出点|打出点)/.test(clean)
+    if (wantsExplicitIn || (!wantsExplicitOut && (targetNode.markInSec == null || targetNode.markOutSec != null))) {
       g.setNodeVideoMark(targetNode.id, 'in', sec)
       const reply = `已标记入点 ${sec.toFixed(1)}s`
       ui.showToast(reply)
       return { handled: true, path: 'L0-mark', reply }
     } else {
       g.setNodeVideoMark(targetNode.id, 'out', sec)
-      const a = Math.min(targetNode.markInSec, sec).toFixed(1)
-      const b = Math.max(targetNode.markInSec, sec).toFixed(1)
-      const reply = `已锁定区间 [${a}s – ${b}s]`
+      const inSec = targetNode.markInSec
+      const reply =
+        inSec != null
+          ? `已锁定区间 [${Math.min(inSec, sec).toFixed(1)}s – ${Math.max(inSec, sec).toFixed(1)}s]`
+          : `已标记出点 ${sec.toFixed(1)}s`
       ui.showToast(reply)
       return { handled: true, path: 'L0-mark', reply }
     }
@@ -182,14 +186,16 @@ export function tryHandleCanvasFlowL0(
     }
   }
 
-  // 7. 全局撤销 / 重做（覆盖口语高频变体，并在有可撤销栈时轻提示）
+  // 7. 全局撤销 / 重做（时间轴剪辑抽屉打开时放行，避免静默误撤主画布）
   if (UNDO_RE.test(clean)) {
+    if (ui.timelineOpen) return { handled: false }
     const hadUndo = g.undoStack.length > 0
     g.undo()
     if (hadUndo) ui.showToast('已撤销')
     return { handled: true, path: 'L0-cmd', reply: '' }
   }
   if (REDO_RE.test(clean)) {
+    if (ui.timelineOpen) return { handled: false }
     const hadRedo = g.redoStack.length > 0
     g.redo()
     if (hadRedo) ui.showToast('已重做')

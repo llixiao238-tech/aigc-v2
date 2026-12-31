@@ -9,26 +9,46 @@ import {
   SculptPlayIcon,
 } from './FlowSculptIcons'
 
-/** 轻量全局音视频句柄表：供语音 L0 <10ms 「标记」与播控实时操作视频与音频节点 */
-const activeMediaEls = new Map<string, HTMLMediaElement>()
+/** 轻量全局音视频句柄栈：支持画布卡与 HeroPreviewStage 同 nodeId 共存，卸载只移除自身元素绝不误删底层卡句柄 */
+const activeMediaStacks = new Map<string, HTMLMediaElement[]>()
 /** 画布并发播放视频预算（HeroPreviewStage 并排审看独立，不进入此表） */
 const MAX_CONCURRENT_CANVAS_VIDEOS = 2
 const activeVideoOrder: string[] = []
 
-export function registerNodeMediaEl(nodeId: string, el: HTMLMediaElement | null) {
+export function registerNodeMediaEl(
+  nodeId: string,
+  el: HTMLMediaElement | null,
+  prevEl?: HTMLMediaElement | null,
+) {
   if (el) {
-    activeMediaEls.set(nodeId, el)
+    const stack = activeMediaStacks.get(nodeId) || []
+    const existingIdx = stack.indexOf(el)
+    if (existingIdx >= 0) stack.splice(existingIdx, 1)
+    stack.push(el)
+    activeMediaStacks.set(nodeId, stack)
+    return
+  }
+  const stack = activeMediaStacks.get(nodeId)
+  if (!stack || stack.length === 0) return
+  if (prevEl) {
+    const idx = stack.indexOf(prevEl)
+    if (idx >= 0) stack.splice(idx, 1)
   } else {
-    activeMediaEls.delete(nodeId)
+    stack.length = 0
+  }
+  if (stack.length === 0) {
+    activeMediaStacks.delete(nodeId)
     const idx = activeVideoOrder.indexOf(nodeId)
     if (idx >= 0) activeVideoOrder.splice(idx, 1)
   }
 }
 
 export function pauseNodeMedia(nodeId: string) {
-  const el = activeMediaEls.get(nodeId)
-  if (el && !el.paused) {
-    el.pause()
+  const stack = activeMediaStacks.get(nodeId)
+  if (stack) {
+    for (const el of stack) {
+      if (!el.paused) el.pause()
+    }
   }
   const idx = activeVideoOrder.indexOf(nodeId)
   if (idx >= 0) activeVideoOrder.splice(idx, 1)
@@ -41,9 +61,12 @@ function claimCanvasVideoSlot(nodeId: string) {
   while (activeVideoOrder.length > MAX_CONCURRENT_CANVAS_VIDEOS) {
     const oldestId = activeVideoOrder.shift()
     if (!oldestId || oldestId === nodeId) continue
-    const el = activeMediaEls.get(oldestId)
-    if (el instanceof HTMLVideoElement && !el.paused) {
-      el.pause()
+    const stack = activeMediaStacks.get(oldestId)
+    if (!stack) continue
+    for (const el of stack) {
+      if (el instanceof HTMLVideoElement && !el.paused) {
+        el.pause()
+      }
     }
   }
 }
@@ -54,19 +77,32 @@ function releaseCanvasVideoSlot(nodeId: string) {
 }
 
 export function getNodeMediaEl(nodeId: string): HTMLMediaElement | null {
-  return activeMediaEls.get(nodeId) || null
+  const stack = activeMediaStacks.get(nodeId)
+  if (!stack || stack.length === 0) return null
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const el = stack[i]
+    if (!el.paused && !el.ended) return el
+  }
+  return stack[stack.length - 1]
 }
 
 export function getAnyPlayingMediaNodeId(): string | null {
-  for (const [id, el] of activeMediaEls.entries()) {
-    if (!el.paused && !el.ended) return id
+  for (const [id, stack] of activeMediaStacks.entries()) {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const el = stack[i]
+      if (!el.paused && !el.ended) return id
+    }
   }
   return null
 }
 
 /** 兼容既有视频句柄 API 别名 */
-export function registerNodeVideoEl(nodeId: string, el: HTMLVideoElement | null) {
-  registerNodeMediaEl(nodeId, el)
+export function registerNodeVideoEl(
+  nodeId: string,
+  el: HTMLVideoElement | null,
+  prevEl?: HTMLVideoElement | null,
+) {
+  registerNodeMediaEl(nodeId, el, prevEl)
 }
 
 export function getNodeVideoEl(nodeId: string): HTMLVideoElement | null {
@@ -91,6 +127,8 @@ interface Props {
   markInSec?: number | null
   markOutSec?: number | null
   compact?: boolean
+  /** 画布卡片内嵌极简底部进度条模式（零时间码/零按钮冗余，悬停微显并支持拖拽定位） */
+  minimal?: boolean
 }
 
 /**
@@ -102,6 +140,7 @@ export default function VideoInlineScrubber({
   markInSec,
   markOutSec,
   compact = false,
+  minimal = false,
 }: Props) {
   const setNodeVideoMark = useCanvasGraphStore((s) => s.setNodeVideoMark)
   const openWebcamCapture = useCanvasUiStore((s) => s.openWebcamCapture)
@@ -110,6 +149,14 @@ export default function VideoInlineScrubber({
   const [duration, setDuration] = useState(9)
   const [playing, setPlaying] = useState(false)
   const trackRef = useRef<HTMLDivElement>(null)
+  const scrubCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      scrubCleanupRef.current?.()
+      scrubCleanupRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     const v = videoRef.current
@@ -143,7 +190,7 @@ export default function VideoInlineScrubber({
     v.addEventListener('pause', onPause)
     if (Number.isFinite(v.duration) && v.duration > 0) setDuration(v.duration)
     return () => {
-      registerNodeVideoEl(nodeId, null)
+      registerNodeVideoEl(nodeId, null, v)
       v.removeEventListener('timeupdate', onTime)
       v.removeEventListener('loadedmetadata', onMeta)
       v.removeEventListener('play', onPlay)
@@ -176,14 +223,21 @@ export default function VideoInlineScrubber({
   const handleTrackMouseDown = (e: React.MouseEvent) => {
     e.stopPropagation()
     e.preventDefault()
+    scrubCleanupRef.current?.()
     seekByClientX(e.clientX)
     const onMove = (ev: MouseEvent) => seekByClientX(ev.clientX)
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('mouseup', cleanup)
+      window.removeEventListener('blur', cleanup)
+      if (scrubCleanupRef.current === cleanup) {
+        scrubCleanupRef.current = null
+      }
     }
+    scrubCleanupRef.current = cleanup
     window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
+    window.addEventListener('mouseup', cleanup)
+    window.addEventListener('blur', cleanup)
   }
 
   const handleMarkClick = (e: React.MouseEvent) => {
@@ -202,6 +256,36 @@ export default function VideoInlineScrubber({
   const progPct = Math.min(100, (curTime / dur) * 100)
   const inPct = markInSec != null ? Math.min(100, (markInSec / dur) * 100) : null
   const outPct = markOutSec != null ? Math.min(100, (markOutSec / dur) * 100) : null
+
+  if (minimal) {
+    return (
+      <div
+        className={`fc-video-mini-bar ${playing ? 'is-playing' : ''} ${markInSec != null ? 'is-pinned' : ''}`}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          className="fc-video-mini-hit"
+          ref={trackRef}
+          onMouseDown={handleTrackMouseDown}
+        >
+          <div className="fc-video-mini-track">
+            {inPct != null && outPct != null && (
+              <div
+                className="fc-video-mini-range"
+                style={{
+                  left: `${Math.min(inPct, outPct)}%`,
+                  width: `${Math.max(1, Math.abs(outPct - inPct))}%`,
+                }}
+              />
+            )}
+            <div className="fc-video-mini-prog" style={{ width: `${progPct}%` }} />
+            <div className="fc-video-mini-head" style={{ left: `${progPct}%` }} />
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div

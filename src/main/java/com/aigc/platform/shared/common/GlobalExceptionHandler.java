@@ -36,13 +36,14 @@ public class GlobalExceptionHandler {
         HttpStatus status = switch (ex.getCode() == null ? "" : ex.getCode()) {
             case "FORBIDDEN" -> HttpStatus.FORBIDDEN;
             case "CONFLICT" -> HttpStatus.CONFLICT;
+            case "INSUFFICIENT_CREDITS" -> HttpStatus.PAYMENT_REQUIRED;
             // 429 让程序化调用方能直接按状态码做退避重试
             case "TOO_MANY_ACTIVE_JOBS" -> HttpStatus.TOO_MANY_REQUESTS;
             default -> HttpStatus.BAD_REQUEST;
         };
         return ResponseEntity
                 .status(status)
-                .body(ErrorResponse.of(ex.getCode(), ex.getMessage()));
+                .body(ErrorResponse.of(ex.getCode(), ex.getMessage(), ex.getDetail()));
     }
 
     /**

@@ -2,13 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import { resolveMediaUrl } from '../../../lib/mediaUrl'
-import { MEDIA_RATIOS, mediaSettingsSummary } from '../../workspace/mediaRatios'
+import { MEDIA_RATIOS, VIDEO_MODE_LABEL, mediaSettingsSummary } from '../../workspace/mediaRatios'
 import {
   ModelBrandIcon,
   alignMediaParamsForModel,
   clampResolutionToSpec,
   findModelCatalogItem,
   getModelParamSpec,
+  resolveVideoModeForSpec,
   type ModelCatalogItem,
 } from '../../workspace/modelCatalog'
 import { nodePopover } from '../../workspace/nodePopovers'
@@ -41,7 +42,7 @@ function RatioGlyph({ w, h }: { w: number; h: number }) {
   )
 }
 
-/** 暗房模型规格侧卡（纯黑白暗房 × 真实原厂品牌 Logo × 零噪音完整规格） */
+/** 暗房模型规格侧卡（顶部满幅三联胶片样张 + 原厂品牌 Logo + 零噪完整参数矩阵） */
 export function FlowModelSpecCard({ model }: { model: ModelCatalogItem }) {
   const spec = getModelParamSpec(model.id, model.outputKind)
   const outLabel = model.outputKind === 'VIDEO' ? '视频' : '图像'
@@ -49,6 +50,8 @@ export function FlowModelSpecCard({ model }: { model: ModelCatalogItem }) {
     .split(/\s*\+\s*/)
     .map((s) => s.trim())
     .filter(Boolean)
+  const hasDuration =
+    model.outputKind === 'VIDEO' && spec.minSec != null && spec.maxSec != null
 
   return (
     <motion.div
@@ -62,61 +65,94 @@ export function FlowModelSpecCard({ model }: { model: ModelCatalogItem }) {
       onMouseUp={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
-      <div className="fc-mspec-head">
-        <div className="fc-mspec-brand">
-          <ModelBrandIcon vendor={model.vendor} modelId={model.id} size={22} />
-          <span className="fc-mspec-name">{model.name}</span>
+      {model.samples.length > 0 && (
+        <div className="fc-mspec-hero">
+          <div className="fc-mspec-samples">
+            {model.samples.slice(0, 3).map((src, i) => (
+              <div key={i} className="fc-mspec-sample">
+                <img
+                  src={resolveMediaUrl(src, { w: 360 })}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="fc-mspec-hero-scrim" aria-hidden="true" />
         </div>
-        <span className="fc-mspec-mod">{outLabel}</span>
-      </div>
+      )}
 
-      <div className="fc-mspec-rows">
-        {spec.aspects.length > 0 && (
-          <div className="fc-mspec-row">
-            <span className="fc-mspec-k">比例</span>
-            <div className="fc-mspec-chips">
-              {spec.aspects.map((r) => (
-                <span key={r} className="fc-mspec-chip tabular">
-                  {r}
-                </span>
-              ))}
+      <div className="fc-mspec-body">
+        <div className="fc-mspec-head">
+          <div className="fc-mspec-brand">
+            <span className="fc-mspec-logo">
+              <ModelBrandIcon vendor={model.vendor} modelId={model.id} size={20} />
+            </span>
+            <span className="fc-mspec-name">{model.name}</span>
+          </div>
+          <span className="fc-mspec-mod">{outLabel}</span>
+        </div>
+
+        <div className="fc-mspec-rows">
+          {model.outputKind === 'VIDEO' && spec.modes && spec.modes.length > 0 && (
+            <div className="fc-mspec-row">
+              <span className="fc-mspec-k">模式</span>
+              <div className="fc-mspec-chips">
+                {spec.modes.map((m) => (
+                  <span key={m} className="fc-mspec-chip">
+                    {VIDEO_MODE_LABEL[m] || m}
+                  </span>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {spec.resolutions.length > 0 && (
-          <div className="fc-mspec-row">
-            <span className="fc-mspec-k">清晰度</span>
-            <div className="fc-mspec-chips">
-              {spec.resolutions.map((res) => (
-                <span key={res} className="fc-mspec-chip tabular">
-                  {res}
-                </span>
-              ))}
+          {spec.aspects.length > 0 && (
+            <div className="fc-mspec-row">
+              <span className="fc-mspec-k">比例</span>
+              <div className="fc-mspec-chips">
+                {spec.aspects.map((r) => (
+                  <span key={r} className="fc-mspec-chip tabular">
+                    {r}
+                  </span>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {refItems.length > 0 && (
-          <div className="fc-mspec-row">
-            <span className="fc-mspec-k">参考</span>
-            <div className="fc-mspec-chips">
-              {refItems.map((item) => (
-                <span key={item} className="fc-mspec-chip is-ref">
-                  {item}
-                </span>
-              ))}
+          {(spec.resolutions.length > 0 || hasDuration) && (
+            <div className="fc-mspec-row">
+              <span className="fc-mspec-k">{spec.resolutions.length > 0 ? '清晰度' : '时长'}</span>
+              <div className="fc-mspec-chips">
+                {spec.resolutions.map((res) => (
+                  <span key={res} className="fc-mspec-chip is-hi tabular">
+                    {res}
+                  </span>
+                ))}
+                {hasDuration && (
+                  <span className="fc-mspec-chip is-dur tabular">
+                    {spec.minSec === spec.maxSec ? `${spec.maxSec}s` : `${spec.minSec}–${spec.maxSec}s`}
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
 
-      <div className="fc-mspec-samples">
-        {model.samples.map((src, i) => (
-          <div key={i} className="fc-mspec-sample">
-            <img src={resolveMediaUrl(src, { w: 320 })} alt="" loading="lazy" decoding="async" draggable={false} />
-          </div>
-        ))}
+          {refItems.length > 0 && (
+            <div className="fc-mspec-row">
+              <span className="fc-mspec-k">参考</span>
+              <div className="fc-mspec-chips">
+                {refItems.map((item) => (
+                  <span key={item} className="fc-mspec-chip is-ref">
+                    {item}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </motion.div>
   )
@@ -193,11 +229,11 @@ export function FlowModelPicker({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false)
     }
-    window.addEventListener('mousedown', onDocDown)
+    window.addEventListener('mousedown', onDocDown, true)
     window.addEventListener('keydown', onKey)
     window.addEventListener('resize', update)
     return () => {
-      window.removeEventListener('mousedown', onDocDown)
+      window.removeEventListener('mousedown', onDocDown, true)
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', update)
     }
@@ -207,12 +243,12 @@ export function FlowModelPicker({
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
-  const listW = Math.min(256, vw - 24)
-  const cardW = Math.min(340, vw - 24)
+  const listW = Math.min(252, vw - 24)
+  const cardW = Math.min(352, vw - 24)
   const gap = 10
   const canFitSpec = vw >= 720
-  const estListH = Math.min(350, connectedModels.length * 40 + 18)
-  const estSpecH = 312
+  const estListH = Math.min(350, connectedModels.length * 42 + 18)
+  const estSpecH = 336
   const listLeft = anchor
     ? Math.max(12, Math.min(anchor.left, vw - listW - 12))
     : 20
@@ -290,10 +326,12 @@ export function FlowModelPicker({
                             ratio: currentParams.ratio,
                             resolution: currentParams.resolution,
                             durationSec: currentParams.durationSec,
+                            mode: currentParams.mode,
                           })
                           onSelect({
                             model: m.id,
                             cost: m.cost,
+                            ...(aligned.mode ? { mode: aligned.mode } : {}),
                             ...(aligned.ratio ? { ratio: aligned.ratio } : {}),
                             ...(aligned.resolution ? { resolution: aligned.resolution } : {}),
                             ...(aligned.durationSec != null ? { durationSec: aligned.durationSec } : {}),
@@ -371,11 +409,11 @@ export function FlowMediaSettingsPopover({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false)
     }
-    window.addEventListener('mousedown', onDocDown)
+    window.addEventListener('mousedown', onDocDown, true)
     window.addEventListener('keydown', onKey)
     window.addEventListener('resize', update)
     return () => {
-      window.removeEventListener('mousedown', onDocDown)
+      window.removeEventListener('mousedown', onDocDown, true)
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', update)
     }
@@ -385,18 +423,52 @@ export function FlowMediaSettingsPopover({
   const fallbackResolutions = kind === 'video' ? FALLBACK_VIDEO_RESOLUTIONS : FALLBACK_IMAGE_RESOLUTIONS
   const resolutions = spec.resolutions.length > 0 ? spec.resolutions : fallbackResolutions
   const resolution = clampResolutionToSpec(params.resolution || resolutions[0], spec) || resolutions[0]
-  const ratios = MEDIA_RATIOS.filter(
-    (r) => r.value === 'auto' || spec.aspects.length === 0 || spec.aspects.includes(r.value),
+  const modes = kind === 'video' ? (spec.modes ?? []) : []
+  const showMode = kind === 'video' && modes.length > 0
+  const hasMultipleModes = modes.length > 1
+  const activeMode = kind === 'video' ? resolveVideoModeForSpec(params.mode, spec) : undefined
+  const isFrameLockedRatio =
+    kind === 'video' &&
+    Boolean(spec.omitAspectInFrameMode) &&
+    (activeMode === 'first-frame' || activeMode === 'first-last-frame')
+  const ratios = MEDIA_RATIOS.filter((r) =>
+    r.value === 'auto'
+      ? Boolean(spec.allowAutoAspect)
+      : spec.aspects.length === 0 || spec.aspects.includes(r.value),
   )
+  const effectiveRatio =
+    ratios.some((r) => r.value === (params.ratio || '16:9'))
+      ? params.ratio || '16:9'
+      : ratios.find((r) => r.value === '16:9')?.value || ratios[0]?.value || '16:9'
   const durationMin = spec.minSec ?? 4
   const durationMax = kind === 'video' ? (spec.maxSec ?? 12) : 0
-  const durationSec = kind === 'video' ? Math.min(durationMax, Math.max(durationMin, params.durationSec || 5)) : 0
+  const isAutoDuration = kind === 'video' && Boolean(spec.supportsAutoDuration) && params.durationSec === -1
+  const durationSec =
+    kind === 'video'
+      ? Math.min(
+          durationMax,
+          Math.max(durationMin, params.durationSec && params.durationSec > 0 ? params.durationSec : 5),
+        )
+      : 0
+  const supportsAudioToggle = kind === 'video' && Boolean(spec.supportsAudioToggle)
   const audioOn = params.audioOn ?? true
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
-  const popW = Math.min(288, vw - 24)
-  const estH = kind === 'video' ? 350 : 240
+  const popW = Math.min(304, vw - 24)
+  const estH =
+    kind === 'video'
+      ? (hasMultipleModes ? 62 : showMode ? 32 : 0) +
+        (isFrameLockedRatio ? 40 : 148) +
+        64 +
+        78 +
+        (supportsAudioToggle ? 46 : 0) +
+        32
+      : 254
+  const durationPct =
+    durationMax > durationMin
+      ? Math.round(((durationSec - durationMin) / (durationMax - durationMin)) * 100)
+      : 100
   const left = anchor ? Math.max(12, Math.min(anchor.left, vw - popW - 12)) : 20
   const openAbove = Boolean(
     anchor && anchor.bottom + 8 + estH > vh - 16 && anchor.top > estH + 24,
@@ -422,9 +494,16 @@ export function FlowMediaSettingsPopover({
         }}
       >
         <span className="fc-ctrl-label">
-          {mediaSettingsSummary(kind, { ratio: params.ratio, resolution, durationSec })}
+          {mediaSettingsSummary(kind, {
+            ratio: effectiveRatio,
+            resolution,
+            durationSec: isAutoDuration ? -1 : durationSec,
+            mode: activeMode,
+            showMode,
+            hideRatio: isFrameLockedRatio,
+          })}
         </span>
-        {kind === 'video' && (
+        {supportsAudioToggle && (
           <span
             className={`fc-audio-dot ${audioOn ? 'is-on' : ''}`}
             aria-hidden="true"
@@ -450,38 +529,81 @@ export function FlowMediaSettingsPopover({
                 onMouseUp={(e) => e.stopPropagation()}
                 onWheel={(e) => e.stopPropagation()}
               >
-                <div className="fc-msp-sec">
-                  <div className="fc-msp-label">比例</div>
-                  <div className="fc-msp-ratio-grid">
-                    {ratios.map((r) => (
-                      <button
-                        key={r.value}
-                        type="button"
-                        className={`fc-msp-ratio-card ${(params.ratio || '16:9') === r.value ? 'is-on' : ''}`}
-                        onClick={() => onUpdate({ ratio: r.value })}
-                      >
-                        {r.value === 'auto' ? (
-                          <span className="fc-msp-ratio-auto">Auto</span>
-                        ) : (
-                          <>
-                            <RatioGlyph w={r.w} h={r.h} />
-                            <span className="fc-msp-ratio-text tabular">{r.label}</span>
-                          </>
-                        )}
-                      </button>
-                    ))}
+                {showMode &&
+                  (hasMultipleModes ? (
+                    <div className="fc-msp-sec">
+                      <div className="fc-msp-label">生成模式</div>
+                      <div className="fc-msp-seg">
+                        {modes.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className={`fc-msp-seg-btn ${activeMode === m ? 'is-on' : ''}`}
+                            onClick={() => onUpdate({ mode: m })}
+                          >
+                            {VIDEO_MODE_LABEL[m] || m}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="fc-msp-sec is-row">
+                      <span className="fc-msp-label">生成模式</span>
+                      <span className="fc-msp-val">
+                        {activeMode ? VIDEO_MODE_LABEL[activeMode] || activeMode : ''}
+                      </span>
+                    </div>
+                  ))}
+
+                {isFrameLockedRatio ? (
+                  <div className="fc-msp-sec is-row">
+                    <span className="fc-msp-label">画幅比例</span>
+                    <span className="fc-msp-val">跟随首帧</span>
                   </div>
-                </div>
+                ) : (
+                  ratios.length > 0 && (
+                    <div className="fc-msp-sec">
+                      <div className="fc-msp-label is-split">
+                        <span>画幅比例</span>
+                        <span className="fc-msp-val tabular">
+                          {effectiveRatio === 'auto' ? 'Auto' : effectiveRatio}
+                        </span>
+                      </div>
+                      <div className="fc-msp-ratio-grid">
+                        {ratios.map((r) => (
+                          <button
+                            key={r.value}
+                            type="button"
+                            className={`fc-msp-ratio-card ${effectiveRatio === r.value ? 'is-on' : ''}`}
+                            onClick={() => onUpdate({ ratio: r.value })}
+                          >
+                            {r.value === 'auto' ? (
+                              <>
+                                <span className="fc-ratio-glyph is-auto" aria-hidden="true" />
+                                <span className="fc-msp-ratio-text">Auto</span>
+                              </>
+                            ) : (
+                              <>
+                                <RatioGlyph w={r.w} h={r.h} />
+                                <span className="fc-msp-ratio-text tabular">{r.label}</span>
+                              </>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                )}
 
                 {resolutions.length > 0 && (
                   <div className="fc-msp-sec">
                     <div className="fc-msp-label">清晰度</div>
-                    <div className="fc-msp-pills">
+                    <div className="fc-msp-seg">
                       {resolutions.map((v) => (
                         <button
                           key={v}
                           type="button"
-                          className={`fc-msp-pill tabular ${resolution === v ? 'is-on' : ''}`}
+                          className={`fc-msp-seg-btn tabular ${resolution === v ? 'is-on' : ''}`}
                           onClick={() => onUpdate({ resolution: v })}
                         >
                           {v}
@@ -495,22 +617,42 @@ export function FlowMediaSettingsPopover({
                   <div className="fc-msp-sec">
                     <div className="fc-msp-label is-split">
                       <span>时长</span>
-                      <span className="fc-msp-val tabular">{durationSec}s</span>
+                      <div className="fc-msp-dur-head">
+                        {spec.supportsAutoDuration && (
+                          <button
+                            type="button"
+                            className={`fc-msp-auto-pill ${isAutoDuration ? 'is-on' : ''}`}
+                            onClick={() => onUpdate({ durationSec: isAutoDuration ? durationSec : -1 })}
+                          >
+                            自动
+                          </button>
+                        )}
+                        <span className="fc-msp-val tabular">
+                          {isAutoDuration ? '自动' : `${durationSec}s`}
+                        </span>
+                      </div>
                     </div>
-                    <input
-                      type="range"
-                      className="fc-dark-slider"
-                      min={durationMin}
-                      max={durationMax}
-                      step={1}
-                      value={durationSec}
-                      onChange={(e) => onUpdate({ durationSec: Number(e.target.value) })}
-                    />
+                    <div className={`fc-msp-slider-wrap ${isAutoDuration ? 'is-dim' : ''}`}>
+                      <input
+                        type="range"
+                        className="fc-dark-slider is-illuminated"
+                        style={{ '--slider-pct': `${durationPct}%` } as React.CSSProperties}
+                        min={durationMin}
+                        max={durationMax}
+                        step={1}
+                        value={durationSec}
+                        onChange={(e) => onUpdate({ durationSec: Number(e.target.value) })}
+                      />
+                      <div className="fc-msp-slider-ticks tabular" aria-hidden="true">
+                        <span>{durationMin}s</span>
+                        <span>{durationMax}s</span>
+                      </div>
+                    </div>
                   </div>
                 )}
 
-                {kind === 'video' && (
-                  <div className="fc-msp-sec is-row">
+                {supportsAudioToggle && (
+                  <div className="fc-msp-sec is-row is-footer">
                     <span className="fc-msp-label">同步音频</span>
                     <button
                       type="button"
@@ -578,10 +720,10 @@ export function FlowSlotVaultPicker({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false)
     }
-    window.addEventListener('mousedown', onDocDown)
+    window.addEventListener('mousedown', onDocDown, true)
     window.addEventListener('keydown', onKey)
     return () => {
-      window.removeEventListener('mousedown', onDocDown)
+      window.removeEventListener('mousedown', onDocDown, true)
       window.removeEventListener('keydown', onKey)
     }
   }, [open])

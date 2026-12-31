@@ -1,13 +1,17 @@
 package com.aigc.platform.workshop;
 
+import com.aigc.platform.flow.FlowFastRouterService;
 import com.aigc.platform.shared.common.BusinessException;
+import com.aigc.platform.shared.common.FileController;
 import com.aigc.platform.shared.common.SqliteBusyRetry;
+import com.aigc.platform.shared.context.UserContext;
 import com.aigc.platform.shared.storage.AssetStorage;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
@@ -22,6 +26,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -37,6 +42,9 @@ import java.util.zip.ZipOutputStream;
 public class WorkspaceNodeService {
 
     private static final int MAX_CONTAINER_DEPTH = 5;
+    private static final int FFMPEG_OUTPUT_TAIL_MAX_BYTES = 32 * 1024;
+    private static final long FFMPEG_TIMEOUT_SECONDS = 120L;
+    private static final long FFMPEG_PROBE_TIMEOUT_SECONDS = 15L;
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
 
     // 与前端 canvasLayout.ts 完全同构的画布几何常数
@@ -78,28 +86,146 @@ public class WorkspaceNodeService {
     private final ObjectMapper objectMapper;
     private final SqliteBusyRetry sqliteBusyRetry;
     private final TransactionTemplate transactionTemplate;
+    private final FileController fileController;
+    private final ObjectProvider<FlowFastRouterService> flowRouterProvider;
+
+    /** 解析画布所属项目文件夹 ID（null = 独立画布；非空 = 归属项目文件夹并共享项目素材） */
+    public Long resolveFolderId(Long projectId) {
+        if (projectId == null) return null;
+        return projectRepository.findById(projectId).map(Project::getFolderId).orElse(null);
+    }
+
+    /** 拉取画布当前可见的全部工作台节点：项目内画布 = 文件夹共享素材树 + 本画布私有剪辑台(EDIT)；独立画布 = 本画布节点 */
+    private List<WorkspaceNode> listVisibleNodes(Long projectId, Long folderId) {
+        if (folderId == null) {
+            return nodeRepository.findByProjectIdAndFolderIdIsNullOrderBySortOrderAscIdAsc(projectId);
+        }
+        List<WorkspaceNode> shared = nodeRepository.findByFolderIdAndNodeTypeNotOrderBySortOrderAscIdAsc(
+                folderId, WorkspaceNode.NodeType.EDIT);
+        List<WorkspaceNode> privateEdits = nodeRepository.findByProjectIdAndNodeTypeOrderBySortOrderAscIdAsc(
+                projectId, WorkspaceNode.NodeType.EDIT);
+        if (privateEdits.isEmpty()) return shared;
+        List<WorkspaceNode> combined = new ArrayList<>(shared.size() + privateEdits.size());
+        combined.addAll(shared);
+        combined.addAll(privateEdits);
+        return combined;
+    }
+
+    private List<WorkspaceNode> listScopeNodes(Long projectId, Long folderId, boolean isEdit) {
+        if (isEdit) {
+            return nodeRepository.findByProjectIdAndNodeTypeOrderBySortOrderAscIdAsc(projectId, WorkspaceNode.NodeType.EDIT);
+        }
+        if (folderId != null) {
+            return nodeRepository.findByFolderIdAndNodeTypeNotOrderBySortOrderAscIdAsc(folderId, WorkspaceNode.NodeType.EDIT);
+        }
+        return nodeRepository.findByProjectIdAndFolderIdIsNullOrderBySortOrderAscIdAsc(projectId);
+    }
+
+    private List<WorkspaceNode> listScopeSiblings(Long projectId, Long folderId, Long parentId, boolean isEdit) {
+        if (isEdit) {
+            return nodeRepository.findByProjectIdAndNodeTypeOrderBySortOrderAscIdAsc(projectId, WorkspaceNode.NodeType.EDIT)
+                    .stream().filter(n -> Objects.equals(n.getParentId(), parentId)).toList();
+        }
+        if (folderId != null) {
+            return nodeRepository.findByFolderIdAndParentIdAndNodeTypeNotOrderBySortOrderAscIdAsc(
+                    folderId, parentId, WorkspaceNode.NodeType.EDIT);
+        }
+        return nodeRepository.findByProjectIdAndParentIdOrderBySortOrderAscIdAsc(projectId, parentId)
+                .stream().filter(n -> n.getFolderId() == null).toList();
+    }
 
     /**
-     * 拉取项目完整节点树；若首次进入新版工作台则自动从项目现有剧本/主体/分集/分镜/素材无损桥接初始化
+     * 入库即固化（Copy/Link-on-Archive）：
+     * 将画布生成产物（如 generated/{jobId}/...）或跨画布临时引用零拷贝硬链接（不支持时复制）到持久化域：
+     * - 项目文件夹内画布 → folder/{folderId}/...
+     * - 独立画布 → workspace/{projectId}/...
+     * 彻底杜绝「画布用完彻底删除后，已入库项目素材变 403/404」的风险。
+     */
+    public String solidifyTakesJsonForVault(Long projectId, Long folderId, String takesJson) {
+        if (takesJson == null || takesJson.isBlank()) {
+            return takesJson;
+        }
+        List<Map<String, Object>> takes = parseList(takesJson);
+        if (takes.isEmpty()) {
+            return takesJson;
+        }
+        String dstScope = folderId != null ? "folder" : "workspace";
+        String dstOwnerKey = String.valueOf(folderId != null ? folderId : projectId);
+        String durablePrefix = dstScope + "/" + dstOwnerKey + "/";
+        Long currentUserId = UserContext.get();
+        boolean changed = false;
+
+        for (Map<String, Object> take : takes) {
+            Object rawRef = take.get("fileRef");
+            if (rawRef == null) continue;
+            String ref = String.valueOf(rawRef).trim();
+            if (ref.isEmpty()) continue;
+            String lower = ref.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("http://") || lower.startsWith("https://")
+                    || lower.startsWith("mock:") || lower.startsWith("personal/")
+                    || lower.startsWith("library/") || ref.startsWith(durablePrefix)) {
+                continue;
+            }
+            if (!assetStorage.exists(ref)) {
+                continue;
+            }
+            if (fileController != null && currentUserId != null && !fileController.canAccess(ref, currentUserId)) {
+                throw new BusinessException("FORBIDDEN", "无权归档该媒体文件");
+            }
+            try {
+                String durableRef = assetStorage.linkOrCopy(ref, dstScope, dstOwnerKey);
+                take.put("fileRef", durableRef);
+                take.put("url", assetStorage.previewUrl(durableRef));
+                changed = true;
+            } catch (IOException e) {
+                log.warn("Solidify take fileRef failed ({} -> {}/{}): {}", ref, dstScope, dstOwnerKey, e.getMessage());
+            }
+        }
+        return changed ? toJson(takes) : takesJson;
+    }
+
+    private void invalidateMaterialCache(Long projectId) {
+        if (projectId == null || flowRouterProvider == null) return;
+        Long folderId = resolveFolderId(projectId);
+        flowRouterProvider.ifAvailable(r -> {
+            r.invalidateMaterialCache(projectId);
+            if (folderId != null) {
+                for (Project sibling : projectRepository.findByFolderId(folderId)) {
+                    if (sibling.getId() != null && !sibling.getId().equals(projectId)) {
+                        r.invalidateMaterialCache(sibling.getId());
+                    }
+                }
+            }
+        });
+    }
+
+    /**
+     * 拉取项目完整节点树；
+     * - 属于项目文件夹的画布：返回「项目共享素材树 + 本画布私有剪辑台(EDIT)」；
+     * - 独立画布：首次进入时自动从旧版剧本/主体/分集/分镜/素材无损桥接初始化。
      */
     public List<WorkspaceNode> listOrBootstrap(Long projectId) {
-        List<WorkspaceNode> existing = nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId);
+        Long folderId = resolveFolderId(projectId);
+        if (folderId != null) {
+            return listVisibleNodes(projectId, folderId);
+        }
+        List<WorkspaceNode> existing = nodeRepository.findByProjectIdAndFolderIdIsNullOrderBySortOrderAscIdAsc(projectId);
         if (!existing.isEmpty()) {
             List<WorkspaceNode> normalized = normalizeLegacyAssetSlots(projectId, existing);
             return repairOverflowingLayoutIfNeeded(projectId, normalized);
         }
         return sqliteBusyRetry.execute("bootstrap-workspace-" + projectId, () ->
                 transactionTemplate.execute(status -> {
-                    List<WorkspaceNode> checkAgain = nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId);
+                    List<WorkspaceNode> checkAgain = nodeRepository.findByProjectIdAndFolderIdIsNullOrderBySortOrderAscIdAsc(projectId);
                     if (!checkAgain.isEmpty()) {
                         List<WorkspaceNode> normalized = normalizeLegacyAssetSlots(projectId, checkAgain);
                         return repairOverflowingLayoutIfNeeded(projectId, normalized);
                     }
                     bootstrapFromLegacyProject(projectId);
-                    List<WorkspaceNode> fresh = nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId);
+                    List<WorkspaceNode> fresh = nodeRepository.findByProjectIdAndFolderIdIsNullOrderBySortOrderAscIdAsc(projectId);
                     List<WorkspaceNode> normalized = normalizeLegacyAssetSlots(projectId, fresh);
                     recomputeAndSaveTreeLayout(normalized);
-                    return nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId);
+                    return nodeRepository.findByProjectIdAndFolderIdIsNullOrderBySortOrderAscIdAsc(projectId);
                 })
         );
     }
@@ -652,7 +778,15 @@ public class WorkspaceNodeService {
     }
 
     public WorkspaceNode createNode(Long projectId, WorkspaceNodeController.CreateNodeRequest req) {
-        return sqliteBusyRetry.execute("create-ws-node-" + projectId, () ->
+        Long folderId = resolveFolderId(projectId);
+        WorkspaceNode.NodeType requestedType = req.getNodeType() != null ? req.getNodeType() : WorkspaceNode.NodeType.ASSET;
+        boolean isEdit = requestedType == WorkspaceNode.NodeType.EDIT;
+        Long effectiveFolderId = isEdit ? null : folderId;
+        String solidifiedTakesJson = (!isEdit && req.getTakesJson() != null)
+                ? solidifyTakesJsonForVault(projectId, effectiveFolderId, req.getTakesJson())
+                : (req.getTakesJson() != null ? req.getTakesJson() : "[]");
+
+        WorkspaceNode result = sqliteBusyRetry.execute("create-ws-node-" + projectId, () ->
                 transactionTemplate.execute(status -> {
                     if (req.getParentId() != null) {
                         WorkspaceNode parent = requireNode(projectId, req.getParentId());
@@ -660,16 +794,16 @@ public class WorkspaceNodeService {
                                 && parent.getNodeType() != WorkspaceNode.NodeType.SEQUENCE) {
                             throw new BusinessException("INVALID", "目标父节点不是分组或序列容器");
                         }
-                        if (isContainer(req.getNodeType()) && computeDepth(projectId, req.getParentId()) >= MAX_CONTAINER_DEPTH) {
+                        if (isContainer(requestedType) && computeDepth(projectId, req.getParentId()) >= MAX_CONTAINER_DEPTH) {
                             throw new BusinessException("INVALID", "容器嵌套最多支持 " + MAX_CONTAINER_DEPTH + " 层");
                         }
                     }
 
-                    List<WorkspaceNode> siblings = nodeRepository.findByProjectIdAndParentIdOrderBySortOrderAscIdAsc(projectId, req.getParentId());
+                    List<WorkspaceNode> siblings = listScopeSiblings(projectId, effectiveFolderId, req.getParentId(), isEdit);
                     int nextOrder = req.getSortOrder() != null ? req.getSortOrder()
                             : siblings.stream().mapToInt(WorkspaceNode::getSortOrder).max().orElse(-1) + 1;
 
-                    WorkspaceNode.NodeType type = req.getNodeType() != null ? req.getNodeType() : WorkspaceNode.NodeType.ASSET;
+                    WorkspaceNode.NodeType type = requestedType;
                     WorkspaceNode.ScopeCategory scope = req.getScopeCategory() != null ? req.getScopeCategory() : inferScope(type, req.getParentId(), projectId);
                     WorkspaceNode.MediaKind mediaKind = req.getMediaKind() != null ? req.getMediaKind() : inferMediaKind(type);
 
@@ -725,6 +859,7 @@ public class WorkspaceNodeService {
 
                     WorkspaceNode node = WorkspaceNode.builder()
                             .projectId(projectId)
+                            .folderId(effectiveFolderId)
                             .parentId(req.getParentId())
                             .nodeType(type)
                             .scopeCategory(scope)
@@ -734,7 +869,7 @@ public class WorkspaceNodeService {
                             .sortOrder(nextOrder)
                             .canvasX(cx).canvasY(cy).canvasW(cw).canvasH(ch)
                             .favoriteTakeId(req.getFavoriteTakeId())
-                            .takesJson(req.getTakesJson() != null ? req.getTakesJson() : "[]")
+                            .takesJson(solidifiedTakesJson)
                             .recipesJson(req.getRecipesJson() != null ? req.getRecipesJson() : "[]")
                             .contentJson(defaultContent)
                             .updatedAt(LocalDateTime.now())
@@ -746,12 +881,17 @@ public class WorkspaceNodeService {
                     return saved;
                 })
         );
+        invalidateMaterialCache(projectId);
+        return result;
     }
 
     public WorkspaceNode updateNode(Long projectId, Long nodeId, WorkspaceNodeController.UpdateNodeRequest req) {
-        return sqliteBusyRetry.execute("update-ws-node-" + nodeId, () ->
+        Long folderId = resolveFolderId(projectId);
+        WorkspaceNode result = sqliteBusyRetry.execute("update-ws-node-" + nodeId, () ->
                 transactionTemplate.execute(status -> {
                     WorkspaceNode node = requireNode(projectId, nodeId);
+                    boolean isEdit = node.getNodeType() == WorkspaceNode.NodeType.EDIT;
+                    Long effectiveFolderId = isEdit ? null : folderId;
 
                     Long oldParentId = node.getParentId();
                     boolean parentChanged = false;
@@ -790,7 +930,12 @@ public class WorkspaceNodeService {
                     if (req.getCanvasW() != null) node.setCanvasW(req.getCanvasW());
                     if (req.getCanvasH() != null) node.setCanvasH(req.getCanvasH());
                     if (req.getFavoriteTakeId() != null) node.setFavoriteTakeId(req.getFavoriteTakeId());
-                    if (req.getTakesJson() != null) node.setTakesJson(req.getTakesJson());
+                    if (req.getTakesJson() != null) {
+                        String solidified = isEdit
+                                ? req.getTakesJson()
+                                : solidifyTakesJsonForVault(projectId, effectiveFolderId, req.getTakesJson());
+                        node.setTakesJson(solidified);
+                    }
                     if (req.getRecipesJson() != null) node.setRecipesJson(req.getRecipesJson());
                     if (req.getContentJson() != null) node.setContentJson(req.getContentJson());
 
@@ -801,7 +946,7 @@ public class WorkspaceNodeService {
                         double w = node.getCanvasW() != null ? node.getCanvasW() : (isContainer(node.getNodeType()) ? MIN_CONTAINER_W : LEAF_W);
                         double[] targetPos;
                         if (node.getParentId() != null) {
-                            List<WorkspaceNode> siblings = nodeRepository.findByProjectIdAndParentIdOrderBySortOrderAscIdAsc(projectId, node.getParentId())
+                            List<WorkspaceNode> siblings = listScopeSiblings(projectId, effectiveFolderId, node.getParentId(), isEdit)
                                     .stream().filter(s -> !s.getId().equals(nodeId)).toList();
                             targetPos = computeNextChildPosition(projectId, node.getParentId(), siblings, w);
                         } else {
@@ -837,15 +982,18 @@ public class WorkspaceNodeService {
                     return saved;
                 })
         );
+        invalidateMaterialCache(projectId);
+        return result;
     }
 
     public List<WorkspaceNode> batchLayout(Long projectId, List<WorkspaceNodeController.BatchLayoutItem> items) {
+        Long folderId = resolveFolderId(projectId);
         if (items == null || items.isEmpty()) {
-            return nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId);
+            return listVisibleNodes(projectId, folderId);
         }
         return sqliteBusyRetry.execute("batch-layout-" + projectId, () ->
                 transactionTemplate.execute(status -> {
-                    Map<Long, WorkspaceNode> byId = nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId)
+                    Map<Long, WorkspaceNode> byId = listVisibleNodes(projectId, folderId)
                             .stream().collect(Collectors.toMap(WorkspaceNode::getId, n -> n));
                     LocalDateTime now = LocalDateTime.now();
                     List<WorkspaceNode> dirty = new ArrayList<>();
@@ -868,16 +1016,18 @@ public class WorkspaceNodeService {
                     if (!dirty.isEmpty()) {
                         nodeRepository.saveAll(dirty);
                     }
-                    return nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId);
+                    return listVisibleNodes(projectId, folderId);
                 })
         );
     }
 
     public void deleteNode(Long projectId, Long nodeId) {
+        Long folderId = resolveFolderId(projectId);
         sqliteBusyRetry.execute("delete-ws-node-" + nodeId, () ->
                 transactionTemplate.execute(status -> {
-                    requireNode(projectId, nodeId);
-                    List<WorkspaceNode> all = nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId);
+                    WorkspaceNode target = requireNode(projectId, nodeId);
+                    boolean isEdit = target.getNodeType() == WorkspaceNode.NodeType.EDIT;
+                    List<WorkspaceNode> all = listScopeNodes(projectId, isEdit ? null : folderId, isEdit);
                     Set<Long> toDelete = new LinkedHashSet<>();
                     collectSubtree(nodeId, all, toDelete);
                     for (WorkspaceNode candidate : all) {
@@ -889,6 +1039,7 @@ public class WorkspaceNodeService {
                     return null;
                 })
         );
+        invalidateMaterialCache(projectId);
     }
 
     private boolean isProtectedAgentsDoc(WorkspaceNode node) {
@@ -898,11 +1049,12 @@ public class WorkspaceNodeService {
     }
 
     public WorkspaceNode duplicateNode(Long projectId, Long nodeId) {
-        return sqliteBusyRetry.execute("duplicate-ws-node-" + nodeId, () ->
+        WorkspaceNode result = sqliteBusyRetry.execute("duplicate-ws-node-" + nodeId, () ->
                 transactionTemplate.execute(status -> {
                     WorkspaceNode src = requireNode(projectId, nodeId);
                     WorkspaceNode copy = WorkspaceNode.builder()
                             .projectId(projectId)
+                            .folderId(src.getNodeType() == WorkspaceNode.NodeType.EDIT ? null : src.getFolderId())
                             .parentId(src.getParentId())
                             .nodeType(src.getNodeType())
                             .scopeCategory(src.getScopeCategory())
@@ -923,6 +1075,70 @@ public class WorkspaceNodeService {
                     return nodeRepository.save(copy);
                 })
         );
+        invalidateMaterialCache(projectId);
+        return result;
+    }
+
+    /**
+     * 更新画布纯净截图封面（由前端离屏 Canvas 按节点/连线/展板合成，不含四周 UI 按钮）：
+     * 存放于 workspace/{projectId}/covers/...，替换时自动清理旧封面，零磁盘堆积且绝不误删用户素材。
+     */
+    public Map<String, Object> updateCanvasCover(Long projectId, MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException("INVALID", "封面图片不能为空");
+        }
+        if (file.getSize() > 3L * 1024 * 1024) {
+            throw new BusinessException("PAYLOAD_TOO_LARGE", "封面图片不能超过 3MB");
+        }
+        String ct = file.getContentType() != null ? file.getContentType().toLowerCase(Locale.ROOT) : "image/webp";
+        if (!ct.startsWith("image/")) {
+            throw new BusinessException("INVALID", "仅支持图片格式封面");
+        }
+        try {
+            String newRef = assetStorage.put(file.getInputStream(), ct, "workspace", projectId + "/covers");
+            String coverPrefix = "workspace/" + projectId + "/covers/";
+            String oldRef = sqliteBusyRetry.execute("update-canvas-cover-" + projectId, () ->
+                    transactionTemplate.execute(status -> {
+                        Project project = projectRepository.findById(projectId)
+                                .orElseThrow(() -> new BusinessException("NOT_FOUND", "画布不存在: " + projectId));
+                        String prev = project.getCoverImage();
+                        project.setCoverImage(newRef);
+                        project.setUpdatedAt(LocalDateTime.now());
+                        projectRepository.save(project);
+                        return prev;
+                    })
+            );
+            if (oldRef != null && oldRef.startsWith(coverPrefix) && !oldRef.equals(newRef)) {
+                assetStorage.delete(oldRef);
+            }
+            return Map.of(
+                    "ok", true,
+                    "coverImage", newRef,
+                    "url", assetStorage.previewUrl(newRef)
+            );
+        } catch (IOException e) {
+            throw new BusinessException("UPLOAD_FAILED", "保存画布封面失败: " + e.getMessage());
+        }
+    }
+
+    /** 清空画布封面（画布清空所有节点时调用） */
+    public void clearCanvasCover(Long projectId) {
+        String coverPrefix = "workspace/" + projectId + "/covers/";
+        String oldRef = sqliteBusyRetry.execute("clear-canvas-cover-" + projectId, () ->
+                transactionTemplate.execute(status -> {
+                    Project project = projectRepository.findById(projectId).orElse(null);
+                    if (project == null) return null;
+                    String prev = project.getCoverImage();
+                    if (prev != null && !prev.isBlank()) {
+                        project.setCoverImage(null);
+                        projectRepository.save(project);
+                    }
+                    return prev;
+                })
+        );
+        if (oldRef != null && oldRef.startsWith(coverPrefix)) {
+            assetStorage.delete(oldRef);
+        }
     }
 
     /**
@@ -930,16 +1146,19 @@ public class WorkspaceNodeService {
      */
     public WorkspaceNode uploadMedia(Long projectId, Long parentId, Long targetNodeId, MultipartFile file) {
         try {
+            Long folderId = resolveFolderId(projectId);
             String origName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "upload.bin";
             String ct = file.getContentType() != null ? file.getContentType() : "application/octet-stream";
-            String fileRef = assetStorage.put(file.getInputStream(), ct, "workspace", String.valueOf(projectId));
+            String storageScope = folderId != null ? "folder" : "workspace";
+            String storageOwner = String.valueOf(folderId != null ? folderId : projectId);
+            String fileRef = assetStorage.put(file.getInputStream(), ct, storageScope, storageOwner);
 
             String kind = detectTakeKind(ct, origName);
             WorkspaceNode.MediaKind mediaKind = WorkspaceNode.MediaKind.valueOf(kind);
             String takeId = UUID.randomUUID().toString();
             Map<String, Object> take = buildTake(takeId, kind, fileRef, origName, "READY", null, null, 1, null, 0);
 
-            return sqliteBusyRetry.execute("upload-ws-media-" + projectId, () ->
+            WorkspaceNode result = sqliteBusyRetry.execute("upload-ws-media-" + projectId, () ->
                     transactionTemplate.execute(status -> {
                         if (targetNodeId != null) {
                             WorkspaceNode node = requireNode(projectId, targetNodeId);
@@ -955,7 +1174,10 @@ public class WorkspaceNodeService {
                             node.setUpdatedAt(LocalDateTime.now());
                             return nodeRepository.save(node);
                         }
-                        List<WorkspaceNode> siblings = nodeRepository.findByProjectIdAndParentIdOrderBySortOrderAscIdAsc(projectId, parentId);
+                        if (parentId != null) {
+                            requireNode(projectId, parentId);
+                        }
+                        List<WorkspaceNode> siblings = listScopeSiblings(projectId, folderId, parentId, false);
                         WorkspaceNode.ScopeCategory scope = inferScope(WorkspaceNode.NodeType.ASSET, parentId, projectId);
                         String title = origName.contains(".") ? origName.substring(0, origName.lastIndexOf('.')) : origName;
                         double[] pos = parentId != null
@@ -963,6 +1185,7 @@ public class WorkspaceNodeService {
                                 : computeNextRootPosition(projectId, WorkspaceNode.NodeType.ASSET);
                         WorkspaceNode created = WorkspaceNode.builder()
                                 .projectId(projectId)
+                                .folderId(folderId)
                                 .parentId(parentId)
                                 .nodeType(WorkspaceNode.NodeType.ASSET)
                                 .scopeCategory(scope)
@@ -985,6 +1208,8 @@ public class WorkspaceNodeService {
                         return saved;
                     })
             );
+            invalidateMaterialCache(projectId);
+            return result;
         } catch (IOException e) {
             throw new BusinessException("UPLOAD_FAILED", "上传媒体失败: " + e.getMessage());
         }
@@ -1023,6 +1248,7 @@ public class WorkspaceNodeService {
      * 准备流式导出剪辑台剪映专业版草稿 ZIP（前置完成 DB 与参数校验，ZIP 直接边写边推至 HTTP 输出流，零堆内存缓冲）
      */
     public StreamingResponseBody prepareJianyingDraftExport(Long projectId, Long editNodeId) {
+        Long currentUserId = UserContext.get();
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new BusinessException("NOT_FOUND", "项目不存在"));
         WorkspaceNode editNode = requireNode(projectId, editNodeId);
@@ -1033,16 +1259,19 @@ public class WorkspaceNodeService {
         Map<String, Object> timeline = parseMap(editNode.getContentJson());
         List<Map<String, Object>> tracks = asListOfMaps(timeline.get("tracks"));
         String aspectRatio = String.valueOf(timeline.getOrDefault("aspectRatio", "16:9"));
-        int width = "9:16".equals(aspectRatio) ? 1080 : 1920;
-        int height = "9:16".equals(aspectRatio) ? 1920 : 1080;
+        int[] dims = resolveExportDimensions(aspectRatio);
+        int width = dims[0];
+        int height = dims[1];
+        double rawFps = toDouble(timeline.get("fps"), 24.0);
+        double fps = (Double.isFinite(rawFps) && rawFps > 0.0 && rawFps <= 120.0) ? rawFps : 24.0;
 
         String folderName = "Jianying_" + sanitizeFileName(project.getName() + "_" + editNode.getTitle());
         List<Map<String, Object>> jyVideos = new ArrayList<>();
         List<Map<String, Object>> jyAudios = new ArrayList<>();
         List<Map<String, Object>> jyTexts = new ArrayList<>();
         List<Map<String, Object>> jyTracks = new ArrayList<>();
-        StringBuilder srtBuilder = new StringBuilder();
-        int srtIndex = 1;
+        record SrtEntry(double startSec, double durSec, String text) {}
+        List<SrtEntry> srtEntries = new ArrayList<>();
         Map<String, String> mediaZipMap = new LinkedHashMap<>();
 
         long totalDurationUs = 0L;
@@ -1051,6 +1280,7 @@ public class WorkspaceNodeService {
             String tType = String.valueOf(track.getOrDefault("type", "VIDEO"));
             boolean muted = Boolean.TRUE.equals(track.get("muted"));
             boolean hidden = Boolean.TRUE.equals(track.get("hidden"));
+            double trackVol = Math.max(0.0, Math.min(2.0, toDouble(track.get("volume"), 1.0)));
             List<Map<String, Object>> clips = asListOfMaps(track.get("clips"));
             if (hidden) continue;
 
@@ -1062,14 +1292,15 @@ public class WorkspaceNodeService {
                 long startUs = Math.round(startSec * 1_000_000L);
                 long durUs = Math.round(durSec * 1_000_000L);
                 long trimInUs = Math.round(trimIn * 1_000_000L);
+                double sourceDurSec = toDouble(clip.get("sourceDurationSec"), -1.0);
+                double materialDurSec = sourceDurSec >= durSec ? sourceDurSec : durSec;
+                long matDurUs = Math.round(materialDurSec * 1_000_000L);
                 totalDurationUs = Math.max(totalDurationUs, startUs + durUs);
 
                 if ("SUBTITLE".equalsIgnoreCase(tType)) {
                     String text = String.valueOf(clip.getOrDefault("text", clip.getOrDefault("title", "")));
                     if (!text.isBlank()) {
-                        srtBuilder.append(srtIndex++).append("\n")
-                                .append(formatSrtTime(startSec)).append(" --> ").append(formatSrtTime(startSec + durSec)).append("\n")
-                                .append(text).append("\n\n");
+                        srtEntries.add(new SrtEntry(Math.max(0.0, startSec), Math.max(0.0, durSec), text));
                         String textMatId = UUID.randomUUID().toString();
                         Map<String, Object> textMat = new LinkedHashMap<>();
                         textMat.put("id", textMatId);
@@ -1087,11 +1318,17 @@ public class WorkspaceNodeService {
 
                 String fileRef = clip.get("fileRef") != null ? String.valueOf(clip.get("fileRef")) : null;
                 if (fileRef == null || fileRef.isBlank()) continue;
+                if (!fileController.canAccess(fileRef, currentUserId)) {
+                    throw new BusinessException("FORBIDDEN", "无权导出该素材文件");
+                }
 
                 String ext = fileRef.contains(".") ? fileRef.substring(fileRef.lastIndexOf('.')).toLowerCase(Locale.ROOT) : ("AUDIO".equalsIgnoreCase(tType) ? ".mp3" : ".mp4");
-                String mediaFileName = sanitizeFileName(String.valueOf(clip.getOrDefault("title", "clip"))) + "_" + UUID.randomUUID().toString().substring(0, 6) + ext;
-                String relMediaPath = "media/" + mediaFileName;
-                mediaZipMap.put(fileRef, relMediaPath);
+                String relMediaPath = mediaZipMap.computeIfAbsent(fileRef, k -> {
+                    String base = sanitizeFileName(String.valueOf(clip.getOrDefault("title", "clip")));
+                    if (base.isEmpty()) base = "clip";
+                    return "media/" + base + "_" + UUID.randomUUID().toString().substring(0, 6) + ext;
+                });
+                String mediaFileName = relMediaPath.substring(relMediaPath.lastIndexOf('/') + 1);
 
                 String matId = UUID.randomUUID().toString();
                 if ("AUDIO".equalsIgnoreCase(tType)) {
@@ -1099,7 +1336,7 @@ public class WorkspaceNodeService {
                             "id", matId,
                             "name", mediaFileName,
                             "path", relMediaPath,
-                            "duration", durUs,
+                            "duration", matDurUs,
                             "type", "extract_music"
                     ));
                 } else {
@@ -1109,7 +1346,7 @@ public class WorkspaceNodeService {
                             "id", matId,
                             "material_name", mediaFileName,
                             "path", relMediaPath,
-                            "duration", durUs,
+                            "duration", matDurUs,
                             "width", width,
                             "height", height,
                             "type", isPhoto ? "photo" : "video"
@@ -1119,7 +1356,7 @@ public class WorkspaceNodeService {
                 Map<String, Object> seg = new LinkedHashMap<>();
                 seg.put("id", UUID.randomUUID().toString());
                 seg.put("material_id", matId);
-                seg.put("volume", muted ? 0.0 : toDouble(clip.get("volume"), 1.0));
+                seg.put("volume", muted ? 0.0 : Math.max(0.0, Math.min(2.0, trackVol * toDouble(clip.get("volume"), 1.0))));
                 seg.put("source_timerange", Map.of("start", trimInUs, "duration", durUs));
                 seg.put("target_timerange", Map.of("start", startUs, "duration", durUs));
                 segments.add(seg);
@@ -1137,10 +1374,19 @@ public class WorkspaceNodeService {
             }
         }
 
+        srtEntries.sort(Comparator.comparingDouble(SrtEntry::startSec));
+        StringBuilder srtBuilder = new StringBuilder();
+        int srtIndex = 1;
+        for (SrtEntry se : srtEntries) {
+            srtBuilder.append(srtIndex++).append("\n")
+                    .append(formatSrtTime(se.startSec())).append(" --> ").append(formatSrtTime(se.startSec() + se.durSec())).append("\n")
+                    .append(se.text()).append("\n\n");
+        }
+
         Map<String, Object> draftInfo = new LinkedHashMap<>();
         draftInfo.put("id", UUID.randomUUID().toString());
         draftInfo.put("name", editNode.getTitle());
-        draftInfo.put("fps", 24.0);
+        draftInfo.put("fps", fps);
         draftInfo.put("duration", totalDurationUs);
         draftInfo.put("canvas_config", Map.of("width", width, "height", height, "ratio", aspectRatio));
         draftInfo.put("materials", Map.of("videos", jyVideos, "audios", jyAudios, "texts", jyTexts));
@@ -1188,6 +1434,7 @@ public class WorkspaceNodeService {
      * 调用方负责在流式写出完毕后关闭 {@link TempExportFile} 以清理临时目录。
      */
     public TempExportFile exportEditVideoMp4File(Long projectId, Long editNodeId) {
+        Long currentUserId = UserContext.get();
         WorkspaceNode editNode = requireNode(projectId, editNodeId);
         if (editNode.getNodeType() != WorkspaceNode.NodeType.EDIT) {
             throw new BusinessException("INVALID", "目标节点不是剪辑工程");
@@ -1196,22 +1443,31 @@ public class WorkspaceNodeService {
         Map<String, Object> timeline = parseMap(editNode.getContentJson());
         List<Map<String, Object>> tracks = asListOfMaps(timeline.get("tracks"));
         String aspectRatio = String.valueOf(timeline.getOrDefault("aspectRatio", "16:9"));
-        int width = "9:16".equals(aspectRatio) ? 720 : 1280;
-        int height = "9:16".equals(aspectRatio) ? 1280 : 720;
+        int[] dims = resolveExportDimensions(aspectRatio);
+        int width = dims[0];
+        int height = dims[1];
 
         List<Map<String, Object>> videoClips = new ArrayList<>();
         List<Map<String, Object>> audioClips = new ArrayList<>();
         List<Map<String, Object>> subtitleClips = new ArrayList<>();
         boolean videoTrackMuted = false;
+        double videoTrackVolume = 1.0;
         for (Map<String, Object> t : tracks) {
             if (Boolean.TRUE.equals(t.get("hidden"))) continue;
             String type = String.valueOf(t.getOrDefault("type", "VIDEO"));
             List<Map<String, Object>> clips = asListOfMaps(t.get("clips"));
+            double tVol = Math.max(0.0, Math.min(2.0, toDouble(t.get("volume"), 1.0)));
             if ("VIDEO".equalsIgnoreCase(type)) {
                 if (Boolean.TRUE.equals(t.get("muted"))) videoTrackMuted = true;
+                videoTrackVolume = tVol;
                 videoClips.addAll(clips);
-            } else if ("AUDIO".equalsIgnoreCase(type) && !Boolean.TRUE.equals(t.get("muted"))) {
-                audioClips.addAll(clips);
+            } else if ("AUDIO".equalsIgnoreCase(type) && !Boolean.TRUE.equals(t.get("muted")) && tVol > 0.001) {
+                for (Map<String, Object> c : clips) {
+                    Map<String, Object> copy = new LinkedHashMap<>(c);
+                    double cVol = Math.max(0.0, Math.min(2.0, toDouble(c.get("volume"), 1.0)));
+                    copy.put("volume", Math.max(0.0, Math.min(2.0, tVol * cVol)));
+                    audioClips.add(copy);
+                }
             } else if ("SUBTITLE".equalsIgnoreCase(type)) {
                 subtitleClips.addAll(clips);
             }
@@ -1219,6 +1475,20 @@ public class WorkspaceNodeService {
         videoClips.sort(Comparator.comparingDouble(c -> toDouble(c.get("startSec"), 0.0)));
         if (videoClips.isEmpty()) {
             throw new BusinessException("EMPTY_TIMELINE", "主视频轨暂无片段，请先从上方拖入分镜或素材");
+        }
+
+        // 前置全量素材权限校验（视频 + 音频），防止 IDOR 越权导出且避免创建临时目录或触发 FFmpeg
+        for (Map<String, Object> clip : videoClips) {
+            String ref = clip.get("fileRef") != null ? String.valueOf(clip.get("fileRef")) : null;
+            if (ref != null && !ref.isBlank() && !fileController.canAccess(ref, currentUserId)) {
+                throw new BusinessException("FORBIDDEN", "无权导出该素材文件");
+            }
+        }
+        for (Map<String, Object> ac : audioClips) {
+            String ref = ac.get("fileRef") != null ? String.valueOf(ac.get("fileRef")) : null;
+            if (ref != null && !ref.isBlank() && !fileController.canAccess(ref, currentUserId)) {
+                throw new BusinessException("FORBIDDEN", "无权导出该素材文件");
+            }
         }
 
         Path tempDir = null;
@@ -1231,7 +1501,7 @@ public class WorkspaceNodeService {
             int idx = 0;
             for (Map<String, Object> clip : videoClips) {
                 String fileRef = clip.get("fileRef") != null ? String.valueOf(clip.get("fileRef")) : null;
-                if (fileRef == null || !assetStorage.exists(fileRef)) continue;
+                if (fileRef == null || fileRef.isBlank() || !assetStorage.exists(fileRef)) continue;
                 double startSec = Math.max(0.0, toDouble(clip.get("startSec"), timelineCursor));
                 double dur = Math.max(0.5, toDouble(clip.get("durationSec"), 5.0));
                 double trimIn = Math.max(0.0, toDouble(clip.get("trimIn"), 0.0));
@@ -1242,7 +1512,7 @@ public class WorkspaceNodeService {
                     Path gapFile = tempDir.resolve("gap_" + idx + ".mp4");
                     String gapStr = String.format(Locale.ROOT, "%.2f", gap);
                     runFfmpeg(List.of(
-                            ffmpeg, "-y",
+                            ffmpeg, "-nostdin", "-y",
                             "-f", "lavfi", "-t", gapStr, "-i", "color=c=black:s=" + width + "x" + height + ":r=24",
                             "-f", "lavfi", "-t", gapStr, "-i", "anullsrc=r=44100:cl=stereo",
                             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
@@ -1265,13 +1535,14 @@ public class WorkspaceNodeService {
                 String trimStr = String.format(Locale.ROOT, "%.2f", trimIn);
                 String clipKind = String.valueOf(clip.getOrDefault("kind", "")).toUpperCase(Locale.ROOT);
                 boolean isImage = "IMAGE".equals(clipKind) || ext.equals(".png") || ext.equals(".jpg") || ext.equals(".jpeg") || ext.equals(".webp");
-                boolean needSilentAudio = isImage || videoTrackMuted || !hasAudioStream(ffmpeg, rawFile);
+                boolean needSilentAudio = isImage || videoTrackMuted || videoTrackVolume <= 0.001 || !hasAudioStream(ffmpeg, rawFile);
 
                 List<String> cmd = new ArrayList<>();
                 cmd.add(ffmpeg);
+                cmd.add("-nostdin");
                 cmd.add("-y");
                 if (isImage) {
-                    cmd.addAll(List.of("-loop", "1", "-t", durStr, "-i", rawFile.toString(),
+                    cmd.addAll(List.of("-xerror", "-loop", "1", "-t", durStr, "-i", rawFile.toString(),
                             "-f", "lavfi", "-t", durStr, "-i", "anullsrc=r=44100:cl=stereo"));
                 } else {
                     cmd.addAll(List.of("-ss", trimStr, "-t", durStr, "-i", rawFile.toString()));
@@ -1282,7 +1553,12 @@ public class WorkspaceNodeService {
                 cmd.addAll(List.of(
                         "-map", "0:v:0",
                         "-map", needSilentAudio ? "1:a:0" : "0:a:0",
-                        "-vf", "scale=" + width + ":" + height + ":force_original_aspect_ratio=decrease,pad=" + width + ":" + height + ":(ow-iw)/2:(oh-ih)/2,fps=24,format=yuv420p",
+                        "-vf", "scale=" + width + ":" + height + ":force_original_aspect_ratio=decrease,pad=" + width + ":" + height + ":(ow-iw)/2:(oh-ih)/2,fps=24,format=yuv420p"
+                ));
+                if (!needSilentAudio && Math.abs(videoTrackVolume - 1.0) > 0.01) {
+                    cmd.addAll(List.of("-af", String.format(Locale.ROOT, "volume=%.2f", videoTrackVolume)));
+                }
+                cmd.addAll(List.of(
                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                         "-c:a", "aac", "-ar", "44100", "-ac", "2", "-shortest",
                         normFile.toString()
@@ -1307,7 +1583,7 @@ public class WorkspaceNodeService {
             Files.writeString(listFile, listContent.toString(), StandardCharsets.UTF_8);
 
             Path mergedVideo = tempDir.resolve("merged.mp4");
-            runFfmpeg(List.of(ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", listFile.toString(), "-c", "copy", "-movflags", "+faststart", mergedVideo.toString()));
+            runFfmpeg(List.of(ffmpeg, "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", listFile.toString(), "-c", "copy", "-movflags", "+faststart", mergedVideo.toString()));
 
             Path finalOut = mergedVideo;
 
@@ -1317,7 +1593,7 @@ public class WorkspaceNodeService {
             int aIdx = 0;
             for (Map<String, Object> ac : audioClips) {
                 String ref = ac.get("fileRef") != null ? String.valueOf(ac.get("fileRef")) : null;
-                if (ref == null || !assetStorage.exists(ref)) continue;
+                if (ref == null || ref.isBlank() || !assetStorage.exists(ref)) continue;
                 String aExt = ref.contains(".") ? ref.substring(ref.lastIndexOf('.')).toLowerCase(Locale.ROOT) : ".mp3";
                 Path aFile = tempDir.resolve("audio_" + (aIdx++) + aExt);
                 try (InputStream is = assetStorage.get(ref)) {
@@ -1335,6 +1611,7 @@ public class WorkspaceNodeService {
                 Path mixedOut = tempDir.resolve("mixed.mp4");
                 List<String> mixCmd = new ArrayList<>();
                 mixCmd.add(ffmpeg);
+                mixCmd.add("-nostdin");
                 mixCmd.add("-y");
                 mixCmd.addAll(List.of("-i", mergedVideo.toString()));
                 StringBuilder fc = new StringBuilder();
@@ -1383,7 +1660,7 @@ public class WorkspaceNodeService {
                     Files.writeString(srtFile, srt.toString(), StandardCharsets.UTF_8);
                     Path subOut = tempDir.resolve("with_subs.mp4");
                     runFfmpeg(List.of(
-                            ffmpeg, "-y",
+                            ffmpeg, "-nostdin", "-y",
                             "-i", finalOut.toString(),
                             "-i", srtFile.toString(),
                             "-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text",
@@ -1409,12 +1686,101 @@ public class WorkspaceNodeService {
     }
 
     /**
+     * 将剪辑台成片渲染并直接存入项目存储，返回可直接落回画布卡片的 fileRef / url / 比例 / 时长
+     */
+    public Map<String, Object> renderEditVideoToCanvas(Long projectId, Long editNodeId) {
+        WorkspaceNode editNode = requireNode(projectId, editNodeId);
+        Map<String, Object> timeline = parseMap(editNode.getContentJson());
+        String aspectRatio = String.valueOf(timeline.getOrDefault("aspectRatio", "16:9"));
+        List<Map<String, Object>> tracks = asListOfMaps(timeline.get("tracks"));
+        double durationSec = 0.0;
+        for (Map<String, Object> t : tracks) {
+            if (Boolean.TRUE.equals(t.get("hidden"))) continue;
+            if (!"VIDEO".equalsIgnoreCase(String.valueOf(t.getOrDefault("type", "")))) continue;
+            for (Map<String, Object> c : asListOfMaps(t.get("clips"))) {
+                durationSec = Math.max(durationSec, toDouble(c.get("startSec"), 0.0) + toDouble(c.get("durationSec"), 0.0));
+            }
+        }
+        try (TempExportFile exported = exportEditVideoMp4File(projectId, editNodeId);
+             InputStream is = Files.newInputStream(exported.file())) {
+            String fileRef = assetStorage.put(is, "video/mp4", "workspace", String.valueOf(projectId));
+            Map<String, Object> res = new LinkedHashMap<>();
+            res.put("fileRef", fileRef);
+            res.put("url", assetStorage.previewUrl(fileRef));
+            res.put("title", (editNode.getTitle() != null && !editNode.getTitle().isBlank() ? editNode.getTitle() : "剪辑成片") + " · 成片");
+            res.put("aspectRatio", aspectRatio);
+            res.put("durationSec", Math.round(durationSec * 100.0) / 100.0);
+            return res;
+        } catch (BusinessException be) {
+            throw be;
+        } catch (Exception e) {
+            log.error("Render edit video to canvas failed", e);
+            throw new BusinessException("EXPORT_FAILED", "成片回画布渲染失败: " + e.getMessage());
+        }
+    }
+
+    /** 按任意 W:H 画幅比例解析 1080p 偶数导出尺寸（兼容 16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 4:5 / 21:9 等） */
+    private static int[] resolveExportDimensions(String aspectRatio) {
+        if (aspectRatio == null || aspectRatio.isBlank()) return new int[]{1920, 1080};
+        String norm = aspectRatio.trim();
+        return switch (norm) {
+            case "16:9" -> new int[]{1920, 1080};
+            case "9:16" -> new int[]{1080, 1920};
+            case "1:1" -> new int[]{1080, 1080};
+            case "4:3" -> new int[]{1440, 1080};
+            case "3:4" -> new int[]{1080, 1440};
+            case "4:5" -> new int[]{1080, 1350};
+            case "3:2" -> new int[]{1620, 1080};
+            case "2:3" -> new int[]{1080, 1620};
+            case "21:9" -> new int[]{2520, 1080};
+            default -> {
+                String[] parts = norm.split(":");
+                if (parts.length == 2) {
+                    try {
+                        double rw = Double.parseDouble(parts[0].trim());
+                        double rh = Double.parseDouble(parts[1].trim());
+                        if (rw > 0 && rh > 0) {
+                            double ratio = Math.max(0.35, Math.min(3.0, rw / rh));
+                            int w;
+                            int h;
+                            if (ratio >= 1.0) {
+                                h = 1080;
+                                w = (int) Math.round(h * ratio);
+                            } else {
+                                w = 1080;
+                                h = (int) Math.round(w / ratio);
+                            }
+                            w = Math.max(320, (w / 2) * 2);
+                            h = Math.max(320, (h / 2) * 2);
+                            yield new int[]{w, h};
+                        }
+                    } catch (NumberFormatException ignored) {
+                        // fallback
+                    }
+                }
+                yield new int[]{1920, 1080};
+            }
+        };
+    }
+
+    /**
      * 准备流式打包导出整个项目文档与媒体文件 ZIP（边压缩边写出至 HTTP 输出流，零堆内存缓冲）
      */
     public StreamingResponseBody prepareProjectFilesExport(Long projectId) {
+        Long currentUserId = UserContext.get();
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new BusinessException("NOT_FOUND", "项目不存在"));
         List<WorkspaceNode> all = listOrBootstrap(projectId);
+        // 前置校验所有资产 fileRef 访问权限
+        for (WorkspaceNode node : all) {
+            if (node.getNodeType() != WorkspaceNode.NodeType.ASSET) continue;
+            for (Map<String, Object> take : parseList(node.getTakesJson())) {
+                String ref = take.get("fileRef") != null ? String.valueOf(take.get("fileRef")) : null;
+                if (ref != null && !ref.isBlank() && !fileController.canAccess(ref, currentUserId)) {
+                    throw new BusinessException("FORBIDDEN", "无权导出该素材文件");
+                }
+            }
+        }
         Map<Long, WorkspaceNode> byId = all.stream().collect(Collectors.toMap(WorkspaceNode::getId, n -> n));
         String rootPrefix = sanitizeFileName(project.getName()) + "/";
 
@@ -1456,10 +1822,23 @@ public class WorkspaceNodeService {
         return nodeRepository.save(n);
     }
 
-    private WorkspaceNode requireNode(Long projectId, Long nodeId) {
+    public WorkspaceNode requireNode(Long projectId, Long nodeId) {
         WorkspaceNode node = nodeRepository.findById(nodeId)
                 .orElseThrow(() -> new BusinessException("NOT_FOUND", "节点不存在: " + nodeId));
-        if (!projectId.equals(node.getProjectId())) {
+        if (node.getNodeType() == WorkspaceNode.NodeType.EDIT) {
+            if (!projectId.equals(node.getProjectId())) {
+                throw new BusinessException("FORBIDDEN", "剪辑工程不属于当前画布");
+            }
+            return node;
+        }
+        Long folderId = resolveFolderId(projectId);
+        if (folderId != null) {
+            if (!folderId.equals(node.getFolderId())) {
+                throw new BusinessException("FORBIDDEN", "素材不属于当前项目");
+            }
+            return node;
+        }
+        if (node.getFolderId() != null || !projectId.equals(node.getProjectId())) {
             throw new BusinessException("FORBIDDEN", "节点不属于当前项目");
         }
         return node;
@@ -1470,7 +1849,8 @@ public class WorkspaceNodeService {
     }
 
     private int computeDepth(Long projectId, Long nodeId) {
-        Map<Long, WorkspaceNode> byId = nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId)
+        Long folderId = resolveFolderId(projectId);
+        Map<Long, WorkspaceNode> byId = listScopeNodes(projectId, folderId, false)
                 .stream().collect(Collectors.toMap(WorkspaceNode::getId, n -> n));
         int depth = 0;
         Long cur = nodeId;
@@ -1485,7 +1865,8 @@ public class WorkspaceNodeService {
     }
 
     private boolean isDescendant(Long projectId, Long ancestorId, Long candidateId) {
-        Map<Long, WorkspaceNode> byId = nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId)
+        Long folderId = resolveFolderId(projectId);
+        Map<Long, WorkspaceNode> byId = listScopeNodes(projectId, folderId, false)
                 .stream().collect(Collectors.toMap(WorkspaceNode::getId, n -> n));
         Long cur = candidateId;
         Set<Long> visited = new HashSet<>();
@@ -1508,9 +1889,16 @@ public class WorkspaceNodeService {
 
     private WorkspaceNode.ScopeCategory inferScope(WorkspaceNode.NodeType type, Long parentId, Long projectId) {
         if (parentId != null) {
+            Long folderId = resolveFolderId(projectId);
             Optional<WorkspaceNode> parent = nodeRepository.findById(parentId);
-            if (parent.isPresent() && projectId.equals(parent.get().getProjectId())) {
-                return parent.get().getScopeCategory();
+            if (parent.isPresent()) {
+                WorkspaceNode p = parent.get();
+                boolean sameScope = folderId != null
+                        ? folderId.equals(p.getFolderId())
+                        : (p.getFolderId() == null && projectId.equals(p.getProjectId()));
+                if (sameScope) {
+                    return p.getScopeCategory();
+                }
             }
         }
         return switch (type) {
@@ -1681,7 +2069,7 @@ public class WorkspaceNodeService {
     public WorkspaceNode appendPlaceholderTake(Long projectId, Long nodeId,
                                                Map<String, Object> take,
                                                Map<String, Object> recipe) {
-        return sqliteBusyRetry.execute("append-placeholder-take-" + nodeId, () ->
+        WorkspaceNode result = sqliteBusyRetry.execute("append-placeholder-take-" + nodeId, () ->
                 transactionTemplate.execute(status -> {
                     WorkspaceNode node = requireNode(projectId, nodeId);
                     List<Map<String, Object>> takes = new ArrayList<>(parseList(node.getTakesJson()));
@@ -1713,6 +2101,8 @@ public class WorkspaceNodeService {
                     return nodeRepository.save(node);
                 })
         );
+        invalidateMaterialCache(projectId);
+        return result;
     }
 
     /**
@@ -1721,7 +2111,7 @@ public class WorkspaceNodeService {
     public WorkspaceNode completeTake(Long nodeId, String takeId, String statusText,
                                       String primaryFileRef, String errorMessage,
                                       int creditsCost, List<Map<String, Object>> extraReadyTakes) {
-        return sqliteBusyRetry.execute("complete-take-" + nodeId, () ->
+        WorkspaceNode result = sqliteBusyRetry.execute("complete-take-" + nodeId, () ->
                 transactionTemplate.execute(status -> {
                     WorkspaceNode node = nodeRepository.findById(nodeId).orElse(null);
                     if (node == null) return null;
@@ -1760,36 +2150,145 @@ public class WorkspaceNodeService {
                     return nodeRepository.save(node);
                 })
         );
+        if (result != null) {
+            invalidateMaterialCache(result.getProjectId());
+        }
+        return result;
+    }
+
+    /** 固定容量 32KB 环形尾部缓冲，彻底杜绝 FFmpeg 刷屏日志撑爆 JVM 堆内存 */
+    private static final class BoundedTailOutput {
+        private final byte[] buf;
+        private int pos = 0;
+        private boolean wrapped = false;
+
+        BoundedTailOutput(int capacity) {
+            this.buf = new byte[capacity];
+        }
+
+        void append(byte[] data, int len) {
+            if (len <= 0) return;
+            if (len >= buf.length) {
+                System.arraycopy(data, len - buf.length, buf, 0, buf.length);
+                pos = 0;
+                wrapped = true;
+                return;
+            }
+            int first = Math.min(len, buf.length - pos);
+            System.arraycopy(data, 0, buf, pos, first);
+            int rem = len - first;
+            if (rem > 0) {
+                System.arraycopy(data, first, buf, 0, rem);
+                pos = rem;
+                wrapped = true;
+            } else {
+                pos += first;
+                if (pos == buf.length) {
+                    pos = 0;
+                    wrapped = true;
+                }
+            }
+        }
+
+        String asUtf8String() {
+            if (!wrapped) {
+                return new String(buf, 0, pos, StandardCharsets.UTF_8);
+            }
+            byte[] ordered = new byte[buf.length];
+            int tailLen = buf.length - pos;
+            System.arraycopy(buf, pos, ordered, 0, tailLen);
+            System.arraycopy(buf, 0, ordered, tailLen, pos);
+            return new String(ordered, StandardCharsets.UTF_8);
+        }
+    }
+
+    private static Thread startBoundedDrainThread(InputStream in, BoundedTailOutput tail, String threadName) {
+        Thread t = new Thread(() -> {
+            byte[] chunk = new byte[4096];
+            try (InputStream is = in) {
+                int n;
+                while ((n = is.read(chunk)) != -1) {
+                    tail.append(chunk, n);
+                }
+            } catch (IOException ignored) {
+            }
+        }, threadName);
+        t.setDaemon(true);
+        t.start();
+        return t;
     }
 
     private boolean hasAudioStream(String ffmpeg, Path mediaFile) {
+        Process p = null;
         try {
-            ProcessBuilder pb = new ProcessBuilder(ffmpeg, "-hide_banner", "-i", mediaFile.toString());
+            ProcessBuilder pb = new ProcessBuilder(ffmpeg, "-nostdin", "-hide_banner", "-i", mediaFile.toString());
             pb.redirectErrorStream(true);
-            Process p = pb.start();
-            String output;
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                output = br.lines().collect(Collectors.joining("\n"));
+            p = pb.start();
+            try {
+                p.getOutputStream().close();
+            } catch (IOException ignored) {
             }
-            p.waitFor();
-            return output.contains("Audio:");
+            BoundedTailOutput tail = new BoundedTailOutput(FFMPEG_OUTPUT_TAIL_MAX_BYTES);
+            Thread reader = startBoundedDrainThread(p.getInputStream(), tail, "ffmpeg-probe-drain");
+            boolean finished = p.waitFor(FFMPEG_PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!finished) {
+                p.destroyForcibly();
+                p.waitFor(3, TimeUnit.SECONDS);
+                reader.join(1000);
+                log.warn("FFmpeg audio probe timed out for {}", mediaFile.getFileName());
+                return false;
+            }
+            reader.join(2000);
+            return tail.asUtf8String().contains("Audio:");
+        } catch (InterruptedException ie) {
+            if (p != null) p.destroyForcibly();
+            Thread.currentThread().interrupt();
+            return false;
         } catch (Exception e) {
+            if (p != null) p.destroyForcibly();
             return false;
         }
     }
 
     private void runFfmpeg(List<String> cmd) throws IOException, InterruptedException {
-        ProcessBuilder pb = new ProcessBuilder(cmd);
+        List<String> effectiveCmd = cmd;
+        if (cmd != null && !cmd.isEmpty() && !cmd.contains("-nostdin")) {
+            effectiveCmd = new ArrayList<>(cmd.size() + 1);
+            effectiveCmd.add(cmd.get(0));
+            effectiveCmd.add("-nostdin");
+            effectiveCmd.addAll(cmd.subList(1, cmd.size()));
+        }
+        ProcessBuilder pb = new ProcessBuilder(effectiveCmd);
         pb.redirectErrorStream(true);
         Process p = pb.start();
-        String output;
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-            output = br.lines().collect(Collectors.joining("\n"));
+        try {
+            p.getOutputStream().close();
+        } catch (IOException ignored) {
         }
-        int code = p.waitFor();
-        if (code != 0) {
-            log.warn("FFmpeg exited {}: {}", code, output.length() > 600 ? output.substring(output.length() - 600) : output);
-            throw new BusinessException("FFMPEG_ERROR", "FFmpeg 处理失败（退出码 " + code + "）");
+        BoundedTailOutput tail = new BoundedTailOutput(FFMPEG_OUTPUT_TAIL_MAX_BYTES);
+        Thread reader = startBoundedDrainThread(p.getInputStream(), tail, "ffmpeg-output-drain");
+        try {
+            boolean finished = p.waitFor(FFMPEG_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!finished) {
+                p.destroyForcibly();
+                p.waitFor(5, TimeUnit.SECONDS);
+                reader.join(2000);
+                String output = tail.asUtf8String();
+                log.warn("FFmpeg timed out after {}s: {}", FFMPEG_TIMEOUT_SECONDS,
+                        output.length() > 600 ? output.substring(output.length() - 600) : output);
+                throw new BusinessException("EXPORT_FAILED", "导出超时");
+            }
+            reader.join(5000);
+            int code = p.exitValue();
+            if (code != 0) {
+                String output = tail.asUtf8String();
+                log.warn("FFmpeg exited {}: {}", code, output.length() > 600 ? output.substring(output.length() - 600) : output);
+                throw new BusinessException("FFMPEG_ERROR", "FFmpeg 处理失败（退出码 " + code + "）");
+            }
+        } catch (InterruptedException ie) {
+            p.destroyForcibly();
+            Thread.currentThread().interrupt();
+            throw ie;
         }
     }
 
@@ -2040,7 +2539,9 @@ public class WorkspaceNodeService {
     }
 
     private double[] computeNextRootPosition(Long projectId, WorkspaceNode.NodeType type) {
-        List<WorkspaceNode> allRoots = nodeRepository.findByProjectIdAndParentIdOrderBySortOrderAscIdAsc(projectId, null);
+        Long folderId = resolveFolderId(projectId);
+        boolean isEdit = type == WorkspaceNode.NodeType.EDIT;
+        List<WorkspaceNode> allRoots = listScopeSiblings(projectId, isEdit ? null : folderId, null, isEdit);
         if (allRoots.isEmpty()) {
             return new double[]{ORIGIN_X, ORIGIN_Y};
         }
@@ -2065,7 +2566,8 @@ public class WorkspaceNodeService {
 
     private void expandAncestorEnvelopesInTx(Long projectId, Long startParentId) {
         if (startParentId == null) return;
-        List<WorkspaceNode> all = nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId);
+        Long folderId = resolveFolderId(projectId);
+        List<WorkspaceNode> all = listScopeNodes(projectId, folderId, false);
         Map<Long, WorkspaceNode> byId = all.stream().collect(Collectors.toMap(WorkspaceNode::getId, n -> n, (a, b) -> a));
         List<WorkspaceNode> dirty = new ArrayList<>();
         Set<Long> visited = new HashSet<>();
@@ -2127,7 +2629,8 @@ public class WorkspaceNodeService {
     }
 
     private void shiftDescendantsInTx(Long projectId, Long rootId, double dx, double dy) {
-        List<WorkspaceNode> all = nodeRepository.findByProjectIdOrderBySortOrderAscIdAsc(projectId);
+        Long folderId = resolveFolderId(projectId);
+        List<WorkspaceNode> all = listScopeNodes(projectId, folderId, false);
         Map<Long, List<WorkspaceNode>> byParent = new HashMap<>();
         for (WorkspaceNode n : all) {
             if (n.getParentId() != null) {

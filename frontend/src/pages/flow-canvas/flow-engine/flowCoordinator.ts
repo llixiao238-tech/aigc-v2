@@ -10,12 +10,15 @@ import {
   FLOW_LLM_PRESETS,
   type FlowExecutedToolCallRecord,
   type FlowLatencyMetrics,
+  type FlowSessionTurn,
 } from '../../workspace/flow/flowTypes'
 import { registerClearSessionHook, useCanvasFlowStore } from '../stores/canvasFlowStore'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
+import { getGroupMemberIds } from '../utils/worldGeometry'
 import { buildFlowCanvasDigest } from './flowDigest'
 import {
+  applyFlowToolCallDelta,
   createFlowExecContext,
   executeFlowCanvasToolCall,
   finalizeFlowExec,
@@ -40,10 +43,58 @@ interface ActiveTurn {
 const MAX_REACT_HOPS = 3
 const COMPACT_TRIGGER_TURNS = 14
 const COMPACT_TRIGGER_CHARS = 18_000
+const COMPACT_MIN_TURNS_FOR_CHARS = 6
 const COMPACT_KEEP_RECENT = 8
+const RECENT_CONTEXT_MAX_CHARS = 1200
 /** Append-Only 归档硬预算：单条工具返回入库当下即定型为 <=360 字结构化摘要，之后永不原地篡改以保 KV Prefix Cache */
 const ARCHIVE_RESULT_MAX_CHARS = 360
 const ARCHIVE_ARG_STR_MAX_CHARS = 180
+
+/** 浓缩保留的近期对话窗口（<=1200 字）供 /compact-memory 感知最新转向，避免把已被推翻的旧决策冻进 sessionMemory */
+function buildRecentContextSummary(keptTurns: FlowSessionTurn[]): string {
+  if (!keptTurns.length) return ''
+  const lines: string[] = []
+  for (const t of keptTurns) {
+    const userPart = (t.userText || '').trim().replace(/\s+/g, ' ').slice(0, 100)
+    const toolParts: string[] = []
+    if (t.executedToolCalls?.length) {
+      for (const tc of t.executedToolCalls.slice(0, 4)) {
+        const args = tc.arguments || {}
+        const meta: string[] = []
+        for (const key of ['model', 'modelId', 'title', 'label', 'group_label', 'kind', 'aspectRatio']) {
+          const v = args[key]
+          if (typeof v === 'string' && v.trim()) {
+            meta.push(`${key}=${v.trim().slice(0, 28)}`)
+          }
+        }
+        toolParts.push(meta.length ? `${tc.name}(${meta.slice(0, 3).join(',')})` : tc.name)
+      }
+    } else if (t.tools?.length) {
+      toolParts.push(...t.tools.slice(0, 4))
+    }
+    const replyPart =
+      !toolParts.length && t.reply ? ` => ${t.reply.trim().replace(/\s+/g, ' ').slice(0, 60)}` : ''
+    const toolsStr = toolParts.length ? ` [${toolParts.join('; ')}]` : ''
+    if (userPart || toolsStr || replyPart) {
+      lines.push(`- U:${userPart}${toolsStr}${replyPart}`)
+    }
+  }
+  const kept: string[] = []
+  let total = 0
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]
+    const add = kept.length === 0 ? line.length : line.length + 1
+    if (total + add > RECENT_CONTEXT_MAX_CHARS) {
+      if (kept.length === 0) {
+        kept.push(`${line.slice(0, RECENT_CONTEXT_MAX_CHARS - 1)}…`)
+      }
+      break
+    }
+    kept.unshift(line)
+    total += add
+  }
+  return kept.join('\n')
+}
 
 const AUTO_COLLAPSE_DRAWER_TOOLS = new Set([
   'canvas_create_tool_node',
@@ -65,11 +116,17 @@ function assignUniqueToolCallIds(
   }))
 }
 
-/** 递归裁剪归档参数中的超长文本字段，避免单卡长剧本/长提示词无限膨胀多轮上下文 */
+const LONG_WRITING_ARG_KEYS = new Set(['content', 'prompt', 'content_append', 'text'])
+
+/**
+ * 历史归档参数减熵（零污染）：
+ * - 对超长写作字段（content/prompt/text）直接省略该键，保留全部结构化元信息（tool_id/doc_kind/group_label/label/target/params）；
+ * - 严禁在 assistant 历史参数中伪造「…[共N字]」截断占位符，彻底杜绝大模型 In-Context 模仿偷懒截断输出。
+ */
 function compactArgsForArchive(val: unknown, depth = 0): unknown {
   if (typeof val === 'string') {
     if (val.length <= ARCHIVE_ARG_STR_MAX_CHARS) return val
-    return `${val.slice(0, ARCHIVE_ARG_STR_MAX_CHARS - 12)}…[共${val.length}字]`
+    return val.slice(0, ARCHIVE_ARG_STR_MAX_CHARS)
   }
   if (depth >= 3 || val == null || typeof val !== 'object') return val
   if (Array.isArray(val)) {
@@ -79,6 +136,9 @@ function compactArgsForArchive(val: unknown, depth = 0): unknown {
   const next: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(obj)) {
     if (v === undefined) continue
+    if (LONG_WRITING_ARG_KEYS.has(k) && typeof v === 'string' && v.length > ARCHIVE_ARG_STR_MAX_CHARS) {
+      continue
+    }
     next[k] = compactArgsForArchive(v, depth + 1)
   }
   return next
@@ -102,6 +162,12 @@ function archiveToolResult(toolName: string, rawResult: string): string {
       .filter(Boolean)
     const condensed: string[] = []
     for (const line of lines) {
+      const mSkill = line.match(/^\[专业技法\s+(s[1-4](?:\/[a-z_]+)?)\]/i)
+      if (mSkill) {
+        condensed.push(`技法 ${mSkill[1]}`)
+        if (condensed.join(' | ').length >= ARCHIVE_RESULT_MAX_CHARS - 42) break
+        continue
+      }
       const mHead = line.match(/^((?:#\d+|m\d+)「[^」]+」)/)
       if (mHead) {
         const contentIdx = line.indexOf('content="""')
@@ -130,7 +196,7 @@ function archiveToolResult(toolName: string, rawResult: string): string {
     return `${clean.slice(0, maxBody)}…${suffix}`
   }
 
-  const suffix = `…[共${clean.length}字]`
+  const suffix = ' (已略余文)'
   return `${clean.slice(0, ARCHIVE_RESULT_MAX_CHARS - suffix.length)}${suffix}`
 }
 
@@ -163,6 +229,8 @@ export class FlowCanvasCoordinator {
   private activeTurn: ActiveTurn | null = null
   private idleClearTimer: number | null = null
   private compacting = false
+  private compactController: AbortController | null = null
+  private compactEpoch = 0
   private unregisterClearHook: (() => void) | null = null
 
   constructor(
@@ -180,7 +248,7 @@ export class FlowCanvasCoordinator {
   bindClearSessionHook() {
     if (this.unregisterClearHook) return
     this.unregisterClearHook = registerClearSessionHook(() => {
-      this.abortAll()
+      this.abortAll({ preserveListening: true })
     })
   }
 
@@ -220,8 +288,14 @@ export class FlowCanvasCoordinator {
     this.clearIdleTimer()
     this.idleClearTimer = window.setTimeout(() => {
       const f = useCanvasFlowStore.getState()
-      // 提问态（clarifying）、待确认态（pendingConfirm）与收音态（listening）不自动闪没
-      if (!this.activeTurn && !f.pendingConfirm && f.status !== 'clarifying' && f.status !== 'listening') {
+      // 提问态（clarifying）、待确认态（pendingConfirm）、连接态（connecting）与收音态（listening）不自动闪没
+      if (
+        !this.activeTurn &&
+        !f.pendingConfirm &&
+        f.status !== 'clarifying' &&
+        f.status !== 'listening' &&
+        f.status !== 'connecting'
+      ) {
         f.setUserLiveText('')
         f.setAgentReply('')
         f.setWorkStage('')
@@ -232,10 +306,17 @@ export class FlowCanvasCoordinator {
     }, ms)
   }
 
-  abortAll() {
+  abortAll(opts?: { preserveListening?: boolean }) {
     this.clearIdleTimer()
     this.turnEpoch += 1
     this.queue = []
+    this.compactEpoch += 1
+    if (this.compactController) {
+      const cCtrl = this.compactController
+      this.compactController = null
+      cCtrl.abort()
+    }
+    this.compacting = false
     const f = useCanvasFlowStore.getState()
     f.setQueuedCount(0)
     if (this.activeTurn) {
@@ -247,7 +328,16 @@ export class FlowCanvasCoordinator {
     f.resetTransientConfirm({ clearClarifying: true })
     f.setWorkStage('')
     f.setAgentReply('')
-    f.setStatus('idle')
+    if (!opts?.preserveListening || f.status !== 'listening') {
+      f.setStatus('idle')
+    }
+    // 清理中途 Esc 终止后仅含 <=1 项成员的孤儿展板框（保留节点/标注本身，仅解散空壳单卡框）
+    const gs = useCanvasGraphStore.getState()
+    for (const grp of [...gs.groups]) {
+      if (getGroupMemberIds(grp).length <= 1) {
+        gs.ungroup(grp.id)
+      }
+    }
   }
 
   handleSpeechStart() {
@@ -273,14 +363,28 @@ export class FlowCanvasCoordinator {
     releasePerfMs: number | null,
   ) {
     const f = useCanvasFlowStore.getState()
+    // 只读视口/播控 L0 手势（如放大/缩小/全览/暂停）不抹掉在途 clarifying 提问与状态
+    const preserveClarifying = f.status === 'clarifying' && !l0.reply
     f.setUserLiveText(text)
-    f.setAgentReply('')
+    if (!preserveClarifying) {
+      f.setAgentReply('')
+    }
     const totalMs = Math.max(1, Math.round(performance.now() - (releasePerfMs ?? onsetPerfMs)))
     const metrics: FlowLatencyMetrics = { path: l0.path || 'L0', totalMs }
     f.setLastMetrics(metrics)
     f.appendHistory({ userText: text, reply: l0.reply || '', tools: [l0.path || 'L0'], metrics })
-    if (!this.activeTurn && !f.pendingConfirm) f.setStatus('idle')
-    this.scheduleIdleClear(800)
+    if (!this.activeTurn && !f.pendingConfirm && !preserveClarifying) {
+      f.setStatus('idle')
+    }
+    if (preserveClarifying) {
+      this.clearIdleTimer()
+      this.idleClearTimer = window.setTimeout(() => {
+        const cur = useCanvasFlowStore.getState()
+        if (cur.userLiveText === text) cur.setUserLiveText('')
+      }, 800)
+    } else {
+      this.scheduleIdleClear(800)
+    }
   }
 
   handleFinal(rawText: string, onsetPerfMs: number, releasePerfMs: number | null, source: 'voice' | 'text' = 'voice') {
@@ -386,8 +490,9 @@ export class FlowCanvasCoordinator {
       !controller.signal.aborted &&
       useCanvasFlowStore.getState().sessionClearEpoch === startClearEpoch
 
-    // 开启新一轮正式指令时清除上轮残留待确认闸门与候选徽章，避免过期确认劫持后续对话
+    // 开启新一轮正式指令时清除上轮残留待确认闸门、候选徽章与旧修改微亮，避免过期态干扰本轮
     f.resetTransientConfirm({ keepStatus: true })
+    f.clearAllRecentEdits()
     f.setUserLiveText(transcript)
     f.setAgentReply('')
     f.setWorkStage('思考中')
@@ -396,6 +501,7 @@ export class FlowCanvasCoordinator {
 
     const tTurnStart = performance.now()
     let execCtx: FlowExecContext | null = null
+    let pendingExec = Promise.resolve()
     const reactSteps: Array<{ tool_calls: FlowExecutedToolCallRecord[] }> = []
     const allToolNames: string[] = []
     const allExecuted: FlowExecutedToolCallRecord[] = []
@@ -411,8 +517,10 @@ export class FlowCanvasCoordinator {
     let anyEscalated = false
     let anyRepaired = false
     let lastModelUsed: string | undefined
+    let lockedTurnTier: 'ops' | 'fast' | 'deep' | undefined
     const seenErrSigs = new Set<string>()
     let hitMaxHops = false
+    let maxHopsHadError = false
     let hitErrCircuitBreak = false
     let hadInspectInTurn = false
     let streamErrorMsg: string | null = null
@@ -438,9 +546,11 @@ export class FlowCanvasCoordinator {
         }))
 
         const body = {
+          turnId: turnUid,
           transcript,
-          provider: preset.provider,
-          model: preset.model,
+          ...(preset.provider !== 'auto'
+            ? { provider: preset.provider, model: preset.model }
+            : { tier: lockedTurnTier || 'auto' }),
           topologyText: hopDigest.topology_text,
           ...(hop > 0 ? { initialTopologyText: initialDigest.topology_text, reactSteps } : {}),
           canvasDigest: {
@@ -465,7 +575,7 @@ export class FlowCanvasCoordinator {
         let hopReply = ''
         let hopToolCalled = false
         let hopStreamError: string | null = null
-        let pendingExec = Promise.resolve()
+        pendingExec = Promise.resolve()
 
         const streamRes: FlowStreamResult = await streamFlowRoute(
           pid,
@@ -481,6 +591,30 @@ export class FlowCanvasCoordinator {
               const stNow = useCanvasFlowStore.getState()
               stNow.setWorkStage('')
               stNow.setAgentReply(hopReply)
+            },
+            onToolCallDelta: (delta) => {
+              if (!isTurnAlive()) return
+              if (firstToolMs === undefined) {
+                firstToolMs = Math.round(performance.now() - tTurnStart)
+                if (source === 'text') {
+                  const stNow = useCanvasFlowStore.getState()
+                  if (stNow.userLiveText === transcript) stNow.setUserLiveText('')
+                }
+              }
+              if (
+                !autoCollapsedDrawer &&
+                AUTO_COLLAPSE_DRAWER_TOOLS.has(delta.name) &&
+                useCanvasFlowStore.getState().transcriptOpen
+              ) {
+                autoCollapsedDrawer = true
+                const stNow = useCanvasFlowStore.getState()
+                stNow.setTranscriptOpen(false)
+                if (stNow.userLiveText === transcript) stNow.setUserLiveText('')
+              }
+              pendingExec = pendingExec.then(() => {
+                if (!isTurnAlive() || !execCtx) return
+                applyFlowToolCallDelta(delta, execCtx)
+              })
             },
             onToolCall: (tc) => {
               if (!isTurnAlive()) return
@@ -518,12 +652,12 @@ export class FlowCanvasCoordinator {
                 if (!isTurnAlive()) return
                 allToolNames.push(tc.name)
                 const rawArgs = tc.arguments || {}
-                // 兼容同轮「写/建卡工具 + 末尾并列 flow_clarify(question)」：捕获短问/提醒供回合收口统一判定
+                // 兼容同轮「写/建卡工具 + 末尾并列 flow_clarify(question)」：捕获短问/提醒并统一裁至 <=24 字
                 if (tc.name === 'flow_clarify') {
                   const q =
                     (typeof rawArgs.question === 'string' && rawArgs.question.trim()) ||
                     useCanvasFlowStore.getState().agentReply.trim()
-                  if (q) clarifyReply = q
+                  if (q) clarifyReply = q.length > 24 ? `${q.slice(0, 23)}…` : q
                 }
                 const rec: FlowExecutedToolCallRecord = {
                   id: tc.id || `${turnUid}_h${hop}_${hopRecords.length}`,
@@ -560,6 +694,14 @@ export class FlowCanvasCoordinator {
               if (payload.escalated) anyEscalated = true
               if (payload.repaired) anyRepaired = true
               if (payload.modelUsed) lastModelUsed = payload.modelUsed
+              if (
+                !lockedTurnTier &&
+                (payload.resolvedTier === 'ops' ||
+                  payload.resolvedTier === 'fast' ||
+                  payload.resolvedTier === 'deep')
+              ) {
+                lockedTurnTier = payload.resolvedTier
+              }
               if (!hopToolCalled && payload.reply && !hopReply) hopReply = payload.reply
             },
             onError: (msg) => {
@@ -587,7 +729,13 @@ export class FlowCanvasCoordinator {
         lastHopToolCalled = hopToolCalled
         if (!hopToolCalled && hopReply) finalReply = hopReply
 
-        const wantsNextHop = hopRecords.length > 0 && (hopHadError || hopNeedsInspect)
+        const stBeforeNextHop = useCanvasFlowStore.getState()
+        const wantsNextHop =
+          !hitErrCircuitBreak &&
+          !stBeforeNextHop.pendingConfirm &&
+          stBeforeNextHop.status !== 'confirming' &&
+          hopRecords.length > 0 &&
+          (hopHadError || hopNeedsInspect)
         if (wantsNextHop) {
           if (hop + 1 < MAX_REACT_HOPS) {
             // 保留完整本轮观测供续跳阅读，赋予全局唯一 tool_call_id
@@ -601,6 +749,7 @@ export class FlowCanvasCoordinator {
             continue
           }
           hitMaxHops = true
+          maxHopsHadError = hopHadError
         }
         break
       }
@@ -649,23 +798,30 @@ export class FlowCanvasCoordinator {
         const hasTools = allToolNames.length > 0
         const hasPendingConfirm = Boolean(st.pendingConfirm)
 
-        // 优先保留并发 flow_clarify 短问/提醒，其次保留末跳无工具纯文本终答，最后回退到工具附带 say
-        let spokenReply =
-          clarifyReply ||
-          (!lastHopToolCalled && finalReply
-            ? finalReply
-            : hasTools
-              ? st.agentReply
-              : finalReply || st.agentReply)
-
-        // ReAct 熔断 / 撞 3 跳上限兜底：严禁 100% 静默回 idle，必须给 <=20 字明确收口反馈
+        // 先判连续失败熔断：严禁被前跳（Hop-0）残留 st.agentReply 掩盖真实错误
+        let spokenReply = ''
         let endedInError = false
-        if (!spokenReply && !hasPendingConfirm) {
-          if (hitErrCircuitBreak) {
-            spokenReply = '该操作连续失败，请指定具体目标'
-            endedInError = true
-          } else if (hitMaxHops) {
-            spokenReply = hadInspectInTurn ? '资料已读完，要继续下一步吗？' : '步骤较多未完成，要继续吗？'
+        if (hitErrCircuitBreak && !clarifyReply && !hasPendingConfirm) {
+          spokenReply = '该操作连续失败，请指定具体目标'
+          endedInError = true
+        } else {
+          // 优先保留并发 flow_clarify 短问/提醒，其次保留末跳无工具纯文本终答，最后回退到工具附带 say
+          spokenReply =
+            clarifyReply ||
+            (!lastHopToolCalled && finalReply
+              ? finalReply
+              : hasTools
+                ? st.agentReply
+                : finalReply || st.agentReply)
+
+          // 撞 3 跳上限兜底：报错优先报真实错误（严禁被前跳 hadInspectInTurn 掩盖成“资料已读完”）
+          if (!spokenReply && !hasPendingConfirm) {
+            if (hitMaxHops && maxHopsHadError) {
+              spokenReply = '部分操作未成功，请重试或指定目标'
+              endedInError = true
+            } else if (hitMaxHops) {
+              spokenReply = hadInspectInTurn ? '资料已读完，要继续下一步吗？' : '步骤较多未完成，要继续吗？'
+            }
           }
         }
 
@@ -743,7 +899,24 @@ export class FlowCanvasCoordinator {
         }
       }
     } catch (e: any) {
-      if (isTurnAlive()) {
+      const wasAlive = isTurnAlive()
+      // 先中止 controller 并推进 turnEpoch，杜绝已入队 pendingExec 在 catch/finally 后以僵尸态继续执行
+      controller.abort()
+      if (this.turnEpoch === epoch) {
+        this.turnEpoch += 1
+      }
+      const catchEpoch = this.turnEpoch
+      await pendingExec.catch(() => {})
+
+      if (
+        wasAlive &&
+        this.turnEpoch === catchEpoch &&
+        useCanvasFlowStore.getState().sessionClearEpoch === startClearEpoch
+      ) {
+        // 断流前若已有工具落卡，务必先收口自动编组/布局/聚焦，避免残留未整理卡片
+        if (execCtx && execCtx.createdNodeIds.length > 0) {
+          finalizeFlowExec(execCtx)
+        }
         const rawMsg = typeof e?.message === 'string' ? e.message.trim() : ''
         const isNetErr =
           e instanceof TypeError ||
@@ -770,14 +943,14 @@ export class FlowCanvasCoordinator {
 
   /**
    * 后台非阻塞记忆压缩（Compaction）：
-   * - 透传精简归档后的 executedToolCalls 摘要（防止静默操作轮丢失关键决策）
-   * - 按 sessionClearEpoch + lastCompactedTurn 对象锚点安全推进水位，免疫清空历史复活与环缓冲越界误删
+   * - 透传精简归档后的 executedToolCalls 摘要与保留窗口 recentContext（防止新旧记忆脑裂）
+   * - 严校验 res.ok === true + AbortController 联动 abortAll + sessionClearEpoch/lastCompactedTurn 锚点安全推进水位
    */
   private async maybeCompactMemory(projectId: number) {
     if (this.compacting) return
     const st = useCanvasFlowStore.getState()
     const turns = st.sessionTurns
-    if (turns.length <= COMPACT_KEEP_RECENT + 2) return
+    if (turns.length < COMPACT_MIN_TURNS_FOR_CHARS) return
     const estChars = turns.reduce(
       (sum, t) =>
         sum +
@@ -791,9 +964,16 @@ export class FlowCanvasCoordinator {
     )
     if (turns.length < COMPACT_TRIGGER_TURNS && estChars < COMPACT_TRIGGER_CHARS) return
 
+    const keepRecent =
+      turns.length >= COMPACT_KEEP_RECENT + 2
+        ? COMPACT_KEEP_RECENT
+        : Math.max(2, Math.floor(turns.length / 2))
+    const compactCount = turns.length - keepRecent
+    if (compactCount <= 0) return
+
     const expectedClearEpoch = st.sessionClearEpoch
-    const compactCount = turns.length - COMPACT_KEEP_RECENT
     const rawSlice = turns.slice(0, compactCount)
+    const keptSlice = turns.slice(compactCount)
     const lastCompactedTurn = rawSlice[rawSlice.length - 1]
     const sliceToCompact = rawSlice.map((t) => ({
       user: t.userText,
@@ -808,33 +988,65 @@ export class FlowCanvasCoordinator {
           }
         : {}),
     }))
+    const recentContext = buildRecentContextSummary(keptSlice)
+
+    const myCompactEpoch = ++this.compactEpoch
+    const compactCtrl = new AbortController()
+    this.compactController = compactCtrl
     this.compacting = true
+    let applied = false
     try {
       const res = await api<{ ok?: boolean; summary?: string }>(
         `/api/flow/projects/${projectId}/compact-memory`,
         {
           method: 'POST',
+          signal: compactCtrl.signal,
           body: JSON.stringify({
             previousSummary: st.sessionMemory || '',
             turns: sliceToCompact,
+            ...(recentContext ? { recentContext } : {}),
           }),
         },
       )
       const cur = useCanvasFlowStore.getState()
+      // 严校验 res?.ok === true && 非空 summary：后端压缩失败返回 ok:false 回退流水账时绝不覆写正式备忘录或删除原对话
       if (
-        res?.summary &&
+        res?.ok === true &&
+        Boolean(res?.summary?.trim()) &&
+        this.compactEpoch === myCompactEpoch &&
+        !compactCtrl.signal.aborted &&
         cur.activeProjectId === projectId &&
         cur.sessionClearEpoch === expectedClearEpoch
       ) {
-        cur.applyCompactedMemory(res.summary, compactCount, {
+        const beforeLen = cur.sessionTurns.length
+        cur.applyCompactedMemory(res.summary!.trim(), compactCount, {
           expectedClearEpoch,
           lastCompactedTurn,
+          minKeepTurns: keepRecent,
         })
+        applied = useCanvasFlowStore.getState().sessionTurns.length < beforeLen
       }
     } catch {
-      // 压缩失败静默跳过，绝不影响主流程
+      // 压缩失败或被 abortAll 取消静默跳过，绝不影响主流程
     } finally {
-      this.compacting = false
+      if (this.compactEpoch === myCompactEpoch) {
+        this.compacting = false
+        if (this.compactController === compactCtrl) {
+          this.compactController = null
+        }
+        if (applied) {
+          const after = useCanvasFlowStore.getState()
+          if (
+            after.activeProjectId === projectId &&
+            after.sessionClearEpoch === expectedClearEpoch &&
+            after.sessionTurns.length >= COMPACT_TRIGGER_TURNS
+          ) {
+            window.setTimeout(() => {
+              void this.maybeCompactMemory(projectId)
+            }, 0)
+          }
+        }
+      }
     }
   }
 }

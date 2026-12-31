@@ -17,9 +17,24 @@ import type {
 } from '../types'
 import { useCanvasUiStore } from './canvasUiStore'
 
+/** 单调递增项目加载纪元，彻底阻断切项目后慢响应回写覆盖新项目状态 */
+let vaultLoadEpoch = 0
+let lastSilentVaultRefreshAt = 0
+
+export interface SiblingCanvasItem {
+  id: number
+  name: string
+  coverImage?: string | null
+  status?: string
+  updatedAt?: string
+}
+
 interface ProjectMeta {
   id: number
   name: string
+  folderId?: number | null
+  folderName?: string | null
+  coverImage?: string | null
   aspectRatio?: string
   showType?: string
 }
@@ -28,11 +43,14 @@ interface CanvasVaultState {
   projectId: number | null
   projectName: string
   projectMeta: ProjectMeta | null
+  folderId: number | null
+  folderName: string | null
+  siblingCanvases: SiblingCanvasItem[]
   loading: boolean
   error: string | null
   /** 项目正式素材树（彻底过滤 AGENTS.md，与画布试错草稿严格隔离） */
   materials: WorkspaceNode[]
-  /** 剪辑工程节点（供暗房 TimelineDrawer 使用） */
+  /** 剪辑工程节点（仅归属当前画布私有，供暗房 TimelineDrawer 使用） */
   editNodes: WorkspaceNode[]
   credits: number | null
 
@@ -40,6 +58,9 @@ interface CanvasVaultState {
   ephemeralUrlCache: Record<string, { fileRef: string; url: string }>
 
   loadProjectVault: (projectId: number) => Promise<WorkspaceNode[]>
+  refreshVaultMaterialsSilent: (force?: boolean) => Promise<void>
+  refreshSiblingCanvases: () => Promise<void>
+  createSiblingCanvas: (name?: string) => Promise<number | null>
   renameProject: (name: string) => Promise<void>
   refreshCredits: () => Promise<void>
   uploadToVault: (file: File, parentId?: number | null) => Promise<WorkspaceNode | null>
@@ -83,6 +104,9 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
   projectId: null,
   projectName: '',
   projectMeta: null,
+  folderId: null,
+  folderName: null,
+  siblingCanvases: [],
   loading: false,
   error: null,
   materials: [],
@@ -91,32 +115,125 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
   ephemeralUrlCache: {},
 
   loadProjectVault: async (projectId) => {
-    set({ projectId, loading: true, error: null })
+    const epoch = ++vaultLoadEpoch
+    set({
+      projectId,
+      projectName: '',
+      projectMeta: null,
+      folderId: null,
+      folderName: null,
+      siblingCanvases: [],
+      loading: true,
+      error: null,
+      materials: [],
+      editNodes: [],
+      ephemeralUrlCache: {},
+    })
     try {
       const [proj, rawNodes] = await Promise.all([
         api<ProjectMeta>(`/api/workshop/projects/${projectId}`),
         api<WorkspaceNodeDTO[]>(`/api/workshop/projects/${projectId}/workspace/nodes`),
       ])
+      if (epoch !== vaultLoadEpoch) return []
       const parsed = (Array.isArray(rawNodes) ? rawNodes : []).map(parseNodeDTO)
       // 严格排除 AGENTS.md，不在 Flow 画布与正式素材抽屉中出现
       const visible = parsed.filter((n) => !isAgentsSpecNode(n))
       const editNodes = visible.filter((n) => n.nodeType === 'EDIT')
       const materials = visible.filter((n) => n.nodeType !== 'EDIT')
+      const fid = proj?.folderId != null ? Number(proj.folderId) : null
       set({
         projectId,
         projectName: proj?.name || '未命名画布',
         projectMeta: proj || null,
+        folderId: fid,
+        folderName: proj?.folderName || null,
         materials,
         editNodes,
         loading: false,
         error: null,
       })
+      lastSilentVaultRefreshAt = Date.now()
       void get().refreshCredits()
+      if (fid != null) {
+        void get().refreshSiblingCanvases()
+      }
       return visible
     } catch (e: any) {
+      if (epoch !== vaultLoadEpoch) return []
       const msg = e?.message || '加载画布失败'
       set({ loading: false, error: msg })
       return []
+    }
+  },
+
+  refreshVaultMaterialsSilent: async (force = false) => {
+    const { projectId, folderId, loading } = get()
+    if (!projectId || folderId == null || loading) return
+    const now = Date.now()
+    if (!force && now - lastSilentVaultRefreshAt < 2500) return
+    lastSilentVaultRefreshAt = now
+    try {
+      const rawNodes = await api<WorkspaceNodeDTO[]>(`/api/workshop/projects/${projectId}/workspace/nodes`)
+      if (get().projectId !== projectId) return
+      const parsed = (Array.isArray(rawNodes) ? rawNodes : []).map(parseNodeDTO)
+      const visible = parsed.filter((n) => !isAgentsSpecNode(n))
+      const editNodes = visible.filter((n) => n.nodeType === 'EDIT')
+      const materials = visible.filter((n) => n.nodeType !== 'EDIT')
+      set({ materials, editNodes })
+    } catch {
+      // ignore non-fatal silent sync error
+    }
+  },
+
+  refreshSiblingCanvases: async () => {
+    const { projectId, folderId } = get()
+    if (!projectId || folderId == null) return
+    try {
+      const detail = await api<{
+        name?: string
+        canvases?: Array<{ id: number | string; name: string; coverImage?: string | null; status?: string; updatedAt?: string }>
+      }>(`/api/workshop/folders/${folderId}`)
+      if (get().projectId !== projectId || get().folderId !== folderId) return
+      const list: SiblingCanvasItem[] = (Array.isArray(detail?.canvases) ? detail.canvases : []).map((c) => ({
+        id: Number(c.id),
+        name: c.name || '未命名画布',
+        coverImage: c.coverImage ?? null,
+        status: c.status,
+        updatedAt: c.updatedAt,
+      }))
+      set({
+        folderName: detail?.name || get().folderName,
+        siblingCanvases: list,
+      })
+    } catch {
+      // ignore non-fatal sibling fetch error
+    }
+  },
+
+  createSiblingCanvas: async (name) => {
+    const { folderId } = get()
+    if (folderId == null) return null
+    try {
+      const created = await api<{ id: number | string }>('/api/workshop/projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: (name || '').trim() || '未命名画布',
+          aspectRatio: 'RATIO_16_9',
+          showType: 'LIVE_ACTION',
+          styleKey: null,
+          styleSkillId: null,
+          lightingSkillId: null,
+          textureSkillId: null,
+          episodeCount: 12,
+          episodeDuration: null,
+          story: '人物成长',
+          folderId,
+        }),
+      })
+      return created?.id != null ? Number(created.id) : null
+    } catch (e: any) {
+      useCanvasUiStore.getState().showToast(e?.message || '新建画布失败')
+      return null
     }
   },
 
@@ -129,10 +246,16 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
         method: 'PUT',
         body: JSON.stringify({ name: clean }),
       })
-      set({ projectName: clean })
+      if (get().projectId !== pid) return
+      set((s) => ({
+        projectName: clean,
+        siblingCanvases: s.siblingCanvases.map((c) => (c.id === pid ? { ...c, name: clean } : c)),
+      }))
       useCanvasUiStore.getState().showToast('画布名称已更新')
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '重命名失败')
+      if (get().projectId === pid) {
+        useCanvasUiStore.getState().showToast(e?.message || '重命名失败')
+      }
     }
   },
 
@@ -147,14 +270,15 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
   },
 
   uploadToVault: async (file, parentId = null) => {
-    const pid = get().projectId
-    if (!pid) return null
+    const targetPid = get().projectId
+    if (!targetPid) return null
     try {
       const qs = parentId != null ? `?parentId=${parentId}` : ''
       const dto = (await uploadFile(
-        `/api/workshop/projects/${pid}/workspace/upload${qs}`,
+        `/api/workshop/projects/${targetPid}/workspace/upload${qs}`,
         file,
       )) as WorkspaceNodeDTO
+      if (get().projectId !== targetPid) return null
       const parsed = parseNodeDTO(dto)
       if (!isAgentsSpecNode(parsed)) {
         set((s) => ({
@@ -164,39 +288,46 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
       useCanvasUiStore.getState().showToast(`已入库：${parsed.title}`)
       return parsed
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '上传正式素材失败')
+      if (get().projectId === targetPid) {
+        useCanvasUiStore.getState().showToast(e?.message || '上传正式素材失败')
+      }
       return null
     }
   },
 
   uploadEphemeralBlob: async (blob, filename) => {
-    const pid = get().projectId
-    if (!pid) return null
+    const targetPid = get().projectId
+    if (!targetPid) return null
     try {
       const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' })
       const res = (await uploadFile(
-        `/api/workshop/projects/${pid}/workspace/upload-ephemeral`,
+        `/api/workshop/projects/${targetPid}/workspace/upload-ephemeral`,
         file,
       )) as { fileRef: string; url: string }
+      if (get().projectId !== targetPid) return null
       if (!res?.fileRef) return null
       return { fileRef: res.fileRef, url: res.url || `/api/files/${res.fileRef}` }
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '画布临时文件上传失败')
+      if (get().projectId === targetPid) {
+        useCanvasUiStore.getState().showToast(e?.message || '画布临时文件上传失败')
+      }
       return null
     }
   },
 
   materializeLocalAssetUrl: async (localUrl) => {
-    if (!localUrl) return null
+    const targetPid = get().projectId
+    if (!targetPid || !localUrl) return null
     const cached = get().ephemeralUrlCache[localUrl]
     if (cached) return cached
     try {
       const resp = await fetch(resolveMediaUrl(localUrl))
-      if (!resp.ok) return null
+      if (!resp.ok || get().projectId !== targetPid) return null
       const blob = await resp.blob()
+      if (get().projectId !== targetPid) return null
       const cleanName = localUrl.split('/').pop()?.split('?')[0] || `insp-${Date.now()}.jpg`
       const uploaded = await get().uploadEphemeralBlob(blob, cleanName)
-      if (!uploaded) return null
+      if (!uploaded || get().projectId !== targetPid) return null
       set((s) => ({
         ephemeralUrlCache: { ...s.ephemeralUrlCache, [localUrl]: uploaded },
       }))
@@ -220,11 +351,16 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
           title: title.trim(),
         }),
       })
+      if (get().projectId !== pid) return null
       const parsed = parseNodeDTO(dto)
-      set((s) => ({ materials: [...s.materials, parsed] }))
+      if (!isAgentsSpecNode(parsed)) {
+        set((s) => ({ materials: [...s.materials, parsed] }))
+      }
       return parsed
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '创建分组失败')
+      if (get().projectId === pid) {
+        useCanvasUiStore.getState().showToast(e?.message || '创建分组失败')
+      }
       return null
     }
   },
@@ -244,11 +380,16 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
           contentJson: JSON.stringify({ docKind: 'NOTE', markdown }),
         }),
       })
+      if (get().projectId !== pid) return null
       const parsed = parseNodeDTO(dto)
-      set((s) => ({ materials: [parsed, ...s.materials] }))
+      if (!isAgentsSpecNode(parsed)) {
+        set((s) => ({ materials: [parsed, ...s.materials] }))
+      }
       return parsed
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '新建文档失败')
+      if (get().projectId === pid) {
+        useCanvasUiStore.getState().showToast(e?.message || '新建文档失败')
+      }
       return null
     }
   },
@@ -261,12 +402,17 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
         `/api/workshop/projects/${pid}/workspace/nodes/${nodeId}/duplicate`,
         { method: 'POST' },
       )
+      if (get().projectId !== pid) return null
       const parsed = parseNodeDTO(dto)
-      set((s) => ({ materials: [parsed, ...s.materials] }))
+      if (!isAgentsSpecNode(parsed)) {
+        set((s) => ({ materials: [parsed, ...s.materials] }))
+      }
       useCanvasUiStore.getState().showToast(`已创建副本：${parsed.title}`)
       return parsed
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '创建副本失败')
+      if (get().projectId === pid) {
+        useCanvasUiStore.getState().showToast(e?.message || '创建副本失败')
+      }
       return null
     }
   },
@@ -282,6 +428,7 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
           body: JSON.stringify({ parentId, assetIds }),
         },
       )
+      if (get().projectId !== pid) return 0
       const added = (Array.isArray(dtos) ? dtos : []).map(parseNodeDTO).filter((n) => !isAgentsSpecNode(n))
       if (added.length) {
         const addedIds = new Set(added.map((a) => a.id))
@@ -292,7 +439,9 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
       }
       return added.length
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '从资产库导入失败')
+      if (get().projectId === pid) {
+        useCanvasUiStore.getState().showToast(e?.message || '从资产库导入失败')
+      }
       return 0
     }
   },
@@ -322,11 +471,14 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
           ),
         }),
       })
+      if (get().projectId !== pid) return null
       const parsed = parseNodeDTO(dto)
       set((s) => ({ editNodes: [...s.editNodes, parsed] }))
       return parsed
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '新建时间轴工程失败')
+      if (get().projectId === pid) {
+        useCanvasUiStore.getState().showToast(e?.message || '新建时间轴工程失败')
+      }
       return null
     }
   },
@@ -346,20 +498,24 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
         method: 'PUT',
         body: JSON.stringify(body),
       })
+      if (get().projectId !== pid) return null
       const parsed = parseNodeDTO(dto)
+      const hiddenSpec = isAgentsSpecNode(parsed)
       set((s) => ({
         materials:
-          parsed.nodeType === 'EDIT'
-            ? s.materials
+          parsed.nodeType === 'EDIT' || hiddenSpec
+            ? s.materials.filter((m) => m.id !== parsed.id)
             : s.materials.map((m) => (m.id === parsed.id ? parsed : m)),
         editNodes:
-          parsed.nodeType === 'EDIT'
+          parsed.nodeType === 'EDIT' && !hiddenSpec
             ? s.editNodes.map((e) => (e.id === parsed.id ? parsed : e))
-            : s.editNodes,
+            : s.editNodes.filter((e) => e.id !== parsed.id),
       }))
       return parsed
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '更新素材失败')
+      if (get().projectId === pid) {
+        useCanvasUiStore.getState().showToast(e?.message || '更新素材失败')
+      }
       return null
     }
   },
@@ -369,6 +525,7 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
     if (!pid) return false
     try {
       await api(`/api/workshop/projects/${pid}/workspace/nodes/${nodeId}`, { method: 'DELETE' })
+      if (get().projectId !== pid) return false
       set((s) => ({
         materials: s.materials.filter((m) => m.id !== nodeId && m.parentId !== nodeId),
         editNodes: s.editNodes.filter((e) => e.id !== nodeId),
@@ -376,7 +533,9 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
       useCanvasUiStore.getState().showToast('已移出素材')
       return true
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '移出素材失败')
+      if (get().projectId === pid) {
+        useCanvasUiStore.getState().showToast(e?.message || '移出素材失败')
+      }
       return false
     }
   },
@@ -388,6 +547,7 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
       for (const id of nodeIds) {
         await api(`/api/workshop/projects/${pid}/workspace/nodes/${id}`, { method: 'DELETE' })
       }
+      if (get().projectId !== pid) return false
       const rm = new Set(nodeIds)
       set((s) => ({
         materials: s.materials.filter((m) => !rm.has(m.id) && (m.parentId == null || !rm.has(m.parentId))),
@@ -396,7 +556,9 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
       useCanvasUiStore.getState().showToast(`已移出 ${nodeIds.length} 项素材`)
       return true
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '批量移出失败')
+      if (get().projectId === pid) {
+        useCanvasUiStore.getState().showToast(e?.message || '批量移出失败')
+      }
       return false
     }
   },
@@ -464,12 +626,17 @@ export const useCanvasVaultStore = create<CanvasVaultState>((set, get) => ({
           }),
         }),
       })
+      if (get().projectId !== pid) return null
       const parsed = parseNodeDTO(dto)
-      set((s) => ({ materials: [parsed, ...s.materials] }))
+      if (!isAgentsSpecNode(parsed)) {
+        set((s) => ({ materials: [parsed, ...s.materials] }))
+      }
       useCanvasUiStore.getState().showToast(`已存入项目正式素材：${parsed.title}`)
       return parsed
     } catch (e: any) {
-      useCanvasUiStore.getState().showToast(e?.message || '存入正式素材库失败')
+      if (get().projectId === pid) {
+        useCanvasUiStore.getState().showToast(e?.message || '存入正式素材库失败')
+      }
       return null
     }
   },

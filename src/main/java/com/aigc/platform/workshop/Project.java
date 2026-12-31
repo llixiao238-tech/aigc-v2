@@ -26,6 +26,10 @@ public class Project {
     @Column(name = "owner_id")
     private Long ownerId;
 
+    /** 所属项目文件夹 ID（null = 独立散落画布；非空 = 属于该项目文件夹并共享项目素材） */
+    @Column(name = "folder_id")
+    private Long folderId;
+
     /** 项目名称 */
     @Column(nullable = false)
     private String name;

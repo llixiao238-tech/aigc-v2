@@ -1,9 +1,12 @@
 package com.aigc.platform.shared.model;
 
+import com.aigc.platform.shared.common.SignedMediaUrlService;
+import com.aigc.platform.shared.storage.AliyunOssService;
 import com.aigc.platform.shared.storage.AssetStorage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -26,7 +29,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Tokengine AI 网关视频适配器（万相 3.0 / Seedance 2.0 & 2.5 / HappyWan / MiniMax H3）
+ * Tokengine AI 网关视频适配器（万相 3.0 / Seedance 2.0 & 2.5 & 2.6 / Kling 4.5 / HappyWan / MiniMax H3）
  *
  * <p>网关按 OpenAI Video 协议暴露 {@code POST /v1/videos} 提交、{@code GET /v1/videos/{id}} 轮询：
  * 提交返回 {@code {"id":"task_xxx","status":"queued"}}，完成（status=completed）时若响应体
@@ -51,6 +54,10 @@ public class TokengineVideoAdapter implements ModelAdapter {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ApiKeyResolver apiKeyResolver;
     private final AssetStorage assetStorage;
+    private final SignedMediaUrlService signedMediaUrlService;
+    private final AliyunOssService aliyunOssService;
+    @Autowired(required = false)
+    private com.aigc.platform.shared.token.TokenPricing tokenPricing;
 
     private final RestClient restClient;
     private final HttpClient downloadClient;
@@ -78,8 +85,24 @@ public class TokengineVideoAdapter implements ModelAdapter {
     };
 
     public TokengineVideoAdapter(ApiKeyResolver apiKeyResolver, AssetStorage assetStorage) {
+        this(apiKeyResolver, assetStorage, null, null);
+    }
+
+    public TokengineVideoAdapter(ApiKeyResolver apiKeyResolver,
+                                 AssetStorage assetStorage,
+                                 SignedMediaUrlService signedMediaUrlService) {
+        this(apiKeyResolver, assetStorage, signedMediaUrlService, null);
+    }
+
+    @Autowired
+    public TokengineVideoAdapter(ApiKeyResolver apiKeyResolver,
+                                 AssetStorage assetStorage,
+                                 SignedMediaUrlService signedMediaUrlService,
+                                 AliyunOssService aliyunOssService) {
         this.apiKeyResolver = apiKeyResolver;
         this.assetStorage = assetStorage;
+        this.signedMediaUrlService = signedMediaUrlService;
+        this.aliyunOssService = aliyunOssService;
 
         // 固定 HTTP/1.1：网关对 HTTP/2 长连接复用在并发时易发生 Connection reset
         HttpClient httpClient = HttpClient.newBuilder()
@@ -162,11 +185,24 @@ public class TokengineVideoAdapter implements ModelAdapter {
                     taskId, useModel, submitReqId[0].isEmpty() ? "-" : submitReqId[0]);
 
             String fileRef = pollAndStore(submitUrl + "/" + taskId, cred.authHeader(), taskId, request);
+            int billedTokens = 200;
+            boolean estimated = true;
+            if (tokenPricing != null) {
+                var q = tokenPricing.quoteVideo(
+                        useModel,
+                        getStringParam(request, "resolution", null),
+                        toInt(getParam(request, "duration")),
+                        1);
+                billedTokens = q.tokens();
+                estimated = q.fallback();
+            }
             return ModelResponse.builder()
                     .content(fileRef)
-                    .tokenCount(200)
-                    .estimated(true)
+                    .tokenCount(billedTokens)
+                    .estimated(estimated)
                     .providerTaskId(taskId)
+                    .model(useModel)
+                    .provider(PROVIDER_KEY)
                     .build();
         } catch (Exception e) {
             log.error("Tokengine video call failed: {}", e.getMessage(), e);
@@ -196,7 +232,7 @@ public class TokengineVideoAdapter implements ModelAdapter {
      *       <b>首帧与首尾帧模式必须省略 ratio</b>（输出比例由首帧决定）。</li>
      * </ul>
      */
-    private Map<String, Object> buildBody(ModelRequest request, String useModel, String prompt) {
+    Map<String, Object> buildBody(ModelRequest request, String useModel, String prompt) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", useModel);
         body.put("prompt", prompt);
@@ -204,6 +240,8 @@ public class TokengineVideoAdapter implements ModelAdapter {
         boolean minimax = isMiniMax(useModel);
         boolean seedance = isSeedance(useModel);
         boolean happywan = isHappyWan(useModel);
+        boolean kling = isKling(useModel);
+        boolean kling45 = isKling45Preview(useModel);
 
         List<AssetRef> refs = request.getReferences();
         boolean hasVideoRef = refs != null && refs.stream().anyMatch(TokengineVideoAdapter::isVideoRef);
@@ -213,11 +251,14 @@ public class TokengineVideoAdapter implements ModelAdapter {
         if (seedance) {
             return buildSeedanceBody(body, request, useModel, prompt, refs, hasVideoRef, normalizedMode);
         }
+        if (kling45) {
+            return buildKling45Body(body, request, refs, hasVideoRef, normalizedMode);
+        }
 
         Integer duration = toInt(getParam(request, "duration"));
         if (duration != null && duration > 0) {
-            int min = minimax ? 4 : 2;
-            int max = minimax ? 15 : (happywan ? 45 : 30);
+            int min = kling ? 3 : (minimax ? 4 : 2);
+            int max = minimax ? 15 : ((happywan || kling) ? 45 : 30);
             body.put("seconds", Math.max(min, Math.min(max, duration)));
         }
 
@@ -230,7 +271,7 @@ public class TokengineVideoAdapter implements ModelAdapter {
         }
 
         String ratio = getStringParam(request, "aspectRatio", getStringParam(request, "ratio", null));
-        Set<String> ratios = minimax ? ALLOWED_RATIOS_WIDE : ALLOWED_RATIOS;
+        Set<String> ratios = (minimax || kling) ? ALLOWED_RATIOS_WIDE : ALLOWED_RATIOS;
         if (ratio != null && ratios.contains(ratio)) {
             body.put("ratio", ratio);
         }
@@ -240,7 +281,7 @@ public class TokengineVideoAdapter implements ModelAdapter {
             for (AssetRef ref : refs) {
                 if (isVideoRef(ref)) {
                     // 万相 / HappyWan / MiniMax(Tokengine) 仅开放文生与首帧图生
-                    throw new RuntimeException("该视频模型暂不支持参考视频素材，请改用「首帧生成」、文生视频或切换 Seedance 2.0 / 2.5");
+                    throw new RuntimeException("该视频模型暂不支持参考视频素材，请改用「首帧生成」、文生视频或切换 Seedance 2.0 / 2.5 / 2.6");
                 }
                 if (image == null) {
                     image = toImageUrl(ref.getFileRef());
@@ -394,20 +435,25 @@ public class TokengineVideoAdapter implements ModelAdapter {
     }
 
     private static boolean isSeedance25(String model) {
-        return model != null && model.toLowerCase(Locale.ROOT).startsWith("doubao-seedance-2-5");
+        if (model == null) return false;
+        String m = model.toLowerCase(Locale.ROOT);
+        return m.startsWith("doubao-seedance-2-5") || m.startsWith("doubao-seedance-2-6");
     }
 
-    /** 按文档能力矩阵 + 实测映射 Seedance 分辨率（Flash 实测仅支持 480p/720p，1080p 会被上游 400 拒绝） */
+    /** 按能力矩阵映射 Seedance 分辨率：旗舰 2.6 / 2.5 / 2.0 放开至 4K；2.6 Flash 放开至 1080P；2.5/2.6 实测不支持 480p 自动抬升 720p */
     private static String mapSeedanceResolution(String model, String resolution) {
         String r = resolution.trim().toLowerCase(Locale.ROOT);
         String m = model == null ? "" : model.toLowerCase(Locale.ROOT);
-        boolean supports4k = m.startsWith("doubao-seedance-2-5-260628") || m.startsWith("doubao-seedance-2-0-260128");
-        boolean supports1080 = supports4k;
+        boolean supports4k = m.startsWith("doubao-seedance-2-6-261215")
+                || m.startsWith("doubao-seedance-2-5-260628")
+                || m.startsWith("doubao-seedance-2-0-260128");
+        boolean supports1080 = supports4k || m.startsWith("doubao-seedance-2-6-flash");
+        boolean supports480 = !m.startsWith("doubao-seedance-2-6") && !m.startsWith("doubao-seedance-2-5");
         return switch (r) {
-            case "4k", "2160p" -> supports4k ? "4k" : "720p";
+            case "4k", "2160p" -> supports4k ? "4k" : (supports1080 ? "1080p" : "720p");
             case "1080p", "1080" -> supports1080 ? "1080p" : "720p";
             case "720p", "768p", "720", "768" -> "720p";
-            case "480p", "480" -> "480p";
+            case "480p", "480" -> supports480 ? "480p" : "720p";
             default -> null;
         };
     }
@@ -425,6 +471,137 @@ public class TokengineVideoAdapter implements ModelAdapter {
     /** 网关上的 HappyWan（万相快乐版）：模型 ID 为 alibaba/happywan 与 alibaba/happywan-prime */
     private static boolean isHappyWan(String model) {
         return model != null && model.toLowerCase(Locale.ROOT).contains("happywan");
+    }
+
+    /**
+     * 按 Tokengine《可灵（Kling）系列视频模型接入文档》组装 4.5 Preview /v1/videos 请求体：
+     * - 所有生成参数必须放 JSON 顶层（resolution / seconds / aspect_ratio / first_frame / last_frame），严禁包入 settings 或 metadata
+     * - 仅支持 480p（默认）与 1080p，时长 3~45 秒，不支持参考视频
+     */
+    private Map<String, Object> buildKling45Body(Map<String, Object> body,
+                                                 ModelRequest request,
+                                                 List<AssetRef> refs,
+                                                 boolean hasVideoRef,
+                                                 String normalizedMode) {
+        if (hasVideoRef) {
+            throw new RuntimeException("可灵 Kling 4.5 暂不支持参考视频素材，请改用文生、首帧或首尾帧生成");
+        }
+
+        Integer duration = toInt(getParam(request, "duration"));
+        if (duration != null && duration > 0) {
+            body.put("seconds", Math.max(3, Math.min(45, duration)));
+        }
+
+        String resolution = getStringParam(request, "resolution", null);
+        if (resolution != null && !resolution.isBlank()) {
+            String mappedRes = mapKling45Resolution(resolution);
+            if (mappedRes != null) {
+                body.put("resolution", mappedRes);
+            }
+        }
+
+        List<String> imgUrls = (refs != null && !refs.isEmpty()) ? collectHttpsImageUrls(refs) : List.of();
+
+        // 与 Seedance 一致：首帧 / 首尾帧模式由首帧决定画幅，省略 aspect_ratio 避免上游拒单
+        if (imgUrls.isEmpty()) {
+            String ratio = getStringParam(request, "aspectRatio", getStringParam(request, "ratio", null));
+            if (ratio != null && ALLOWED_RATIOS_WIDE.contains(ratio) && !"adaptive".equals(ratio)) {
+                body.put("aspect_ratio", ratio);
+            }
+        } else {
+            body.put("first_frame", imgUrls.get(0));
+            if ("first-last-frame".equals(normalizedMode) && imgUrls.size() >= 2) {
+                body.put("last_frame", imgUrls.get(1));
+            }
+        }
+
+        return body;
+    }
+
+    private List<String> collectHttpsImageUrls(List<AssetRef> refs) {
+        List<String> out = new ArrayList<>();
+        for (AssetRef ref : refs) {
+            if (isVideoRef(ref)) {
+                continue;
+            }
+            String u = toHttpsImageUrl(ref.getFileRef());
+            if (u != null) {
+                out.add(u);
+            }
+        }
+        return out;
+    }
+
+    /** 严格解析 HTTPS 图片地址（Kling 4.5 拒收 Base64 Data URI 与非 HTTPS 地址） */
+    private String toHttpsImageUrl(String fileRef) {
+        if (fileRef == null || fileRef.isBlank() || fileRef.startsWith("mock://")) {
+            return null;
+        }
+        String trimmed = fileRef.trim();
+        if (trimmed.startsWith("https://")) {
+            return trimmed;
+        }
+        if (trimmed.startsWith("http://")) {
+            throw new RuntimeException("可灵 Kling 4.5 首尾帧仅支持 HTTPS 图片地址，当前地址为 HTTP");
+        }
+        if (aliyunOssService != null && aliyunOssService.isConfigured()) {
+            try (InputStream is = assetStorage.get(trimmed)) {
+                byte[] bytes = is.readAllBytes();
+                String lower = trimmed.toLowerCase(Locale.ROOT);
+                String mime = "image/png";
+                String ext = ".png";
+                if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
+                    mime = "image/jpeg";
+                    ext = ".jpg";
+                } else if (lower.endsWith(".webp")) {
+                    mime = "image/webp";
+                    ext = ".webp";
+                } else if (lower.endsWith(".gif")) {
+                    mime = "image/gif";
+                    ext = ".gif";
+                }
+                String url = aliyunOssService.uploadBytesAndPresign(bytes, mime, ext);
+                if (url != null) {
+                    return url;
+                }
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new RuntimeException("读取图片并上传 OSS 失败（" + trimmed + "）：" + e.getMessage(), e);
+            }
+        }
+        if (signedMediaUrlService != null) {
+            String signed = signedMediaUrlService.buildPublicImageUrl(trimmed);
+            if (signed != null) {
+                return signed;
+            }
+        }
+        throw new RuntimeException("可灵 Kling 4.5 首尾帧需要公网 HTTPS 图片地址，请先在服务端配置 OSS 或 APP_PUBLIC_MEDIA_BASE_URL");
+    }
+
+    private static String mapKling45Resolution(String resolution) {
+        String r = resolution.trim().toLowerCase(Locale.ROOT);
+        return switch (r) {
+            case "1080p", "1080", "2k", "4k", "2160p" -> "1080p";
+            case "480p", "480", "720p", "720", "768p", "768" -> "480p";
+            default -> null;
+        };
+    }
+
+    /** 网关上的可灵 Kling 4.5 Preview 视频模型：参数须放顶层，支持首帧与首尾帧 */
+    private static boolean isKling45Preview(String model) {
+        if (model == null) return false;
+        String m = model.toLowerCase(Locale.ROOT);
+        return m.equals("kling/kling-video-4.5-preview")
+                || m.contains("kling-video-4.5")
+                || m.contains("kling-4.5");
+    }
+
+    /** 网关上的可灵 Kling 视频模型：模型 ID 如 kling/kling-video-4.5-preview */
+    private static boolean isKling(String model) {
+        if (model == null) return false;
+        String m = model.toLowerCase(Locale.ROOT);
+        return m.startsWith("kling/") || m.contains("kling-video");
     }
 
     /** MiniMax H3 只认 480P / 768P：720P 与 1080P 以上统一降到 768P，避免整单被拒 */

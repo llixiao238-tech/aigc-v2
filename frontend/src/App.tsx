@@ -18,7 +18,6 @@ import {
   loadHomePage,
   loadLibraryPage,
   loadMyCoursesPanel,
-  loadProjectWorkspacePage,
   loadWorkshopPage,
   preloadPrimaryNavRoutes,
   shouldHideNav,
@@ -27,7 +26,6 @@ import {
 const HomePage = lazy(loadHomePage)
 const WorkshopPage = lazy(loadWorkshopPage)
 const FlowCanvasPage = lazy(loadFlowCanvasPage)
-const ProjectWorkspacePage = lazy(loadProjectWorkspacePage)
 const DirectorConsole = lazy(loadDirectorConsole)
 const LibraryPage = lazy(loadLibraryPage)
 const AccountPage = lazy(loadAccountPage)
@@ -35,6 +33,7 @@ const MyCoursesPanel = lazy(loadMyCoursesPanel)
 const AdminPage = lazy(loadAdminPage)
 const CraftShowcasePage = lazy(loadCraftShowcasePage)
 const StyleAuditPage = lazy(() => import('./pages/home/StyleAuditPage'))
+const DirectorSpacePage = lazy(() => import('./pages/home/DirectorSpacePage'))
 const FlowDebugPage = lazy(() => import('./pages/flow-canvas/FlowDebugPage'))
 
 function PageLoading() {
@@ -235,7 +234,7 @@ function AnimatedRoutes({ isAuthed }: { isAuthed: boolean }) {
                 <Route path="/home" element={<HomePage />} />
                 <Route path="/workshop" element={<WorkshopPage />} />
                 <Route path="/workshop/:projectId" element={<FlowCanvasPage />} />
-                <Route path="/workshop/:projectId/legacy" element={<ProjectWorkspacePage />} />
+                <Route path="/workshop/:projectId/legacy" element={<LegacyWorkspaceRedirect />} />
                 <Route path="/workshop/:projectId/workspace" element={<LegacyWorkspaceRedirect />} />
                 <Route path="/workshop/:projectId/episodes/:eid/director" element={<DirectorConsole />} />
                 <Route path="/workshop/:projectId/episode/:eid/director" element={<LegacyDirectorRedirect />} />
@@ -316,6 +315,14 @@ export default function App() {
     return (
       <Suspense fallback={<PageLoading />}>
         <StyleAuditPage />
+      </Suspense>
+    )
+  }
+
+  if (location.pathname === '/director-space') {
+    return (
+      <Suspense fallback={<PageLoading />}>
+        <DirectorSpacePage />
       </Suspense>
     )
   }

@@ -26,6 +26,18 @@ public class ModelResponse {
     /** 供应商侧任务号，便于排障 */
     private String providerTaskId;
 
+    /** 实际调用的模型 ID（用于统一计费与对账） */
+    private String model;
+
+    /** 供应商通道标识（如 tokengine-video / compshare-minimax / openai-text） */
+    private String provider;
+
+    /** 上游真实输入 Token 数（仅文本类返回） */
+    private Integer promptTokens;
+
+    /** 上游真实输出 Token 数（仅文本类返回） */
+    private Integer completionTokens;
+
     /** LLM 输出是否因 max_tokens 限制被截断（finish_reason=length） */
     @Builder.Default
     private boolean truncated = false;

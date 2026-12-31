@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowRightLeft } from 'lucide-react'
+import { ArrowRightLeft, LayoutGrid } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { findToolById } from '../../workspace/atomicTools'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
@@ -42,6 +42,7 @@ export default function CanvasToolRail() {
     connectEdge,
     requestCamera,
     runNodesBatch,
+    autoLayout,
     archiveNodeToVault,
     deleteNodes,
   } = useCanvasGraphStore(
@@ -59,6 +60,7 @@ export default function CanvasToolRail() {
       connectEdge: s.connectEdge,
       requestCamera: s.requestCamera,
       runNodesBatch: s.runNodesBatch,
+      autoLayout: s.autoLayout,
       archiveNodeToVault: s.archiveNodeToVault,
       deleteNodes: s.deleteNodes,
     })),
@@ -184,6 +186,24 @@ export default function CanvasToolRail() {
         </button>
 
         <div className="fc-rail-sep" />
+
+        {/* 整理画布排版 */}
+        <button
+          type="button"
+          className="fc-rail-btn"
+          title="整理画布"
+          aria-label="整理画布"
+          disabled={nodes.length === 0}
+          onClick={() => {
+            const count = autoLayout()
+            if (count > 0) {
+              requestCamera({ kind: 'fit_all' })
+              showToast(`已整理 ${count} 个节点`)
+            }
+          }}
+        >
+          <LayoutGrid size={15} strokeWidth={1.7} />
+        </button>
 
         {/* 缩放倍率 + 弹出二级缩放菜单 */}
         <div ref={zoomWrapRef} className="fc-rail-zoom-wrap">

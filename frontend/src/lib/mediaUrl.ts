@@ -1,5 +1,5 @@
 const MEDIA_PREFIX_RE =
-  /^\/(homepage-assets|glossary-assets|home-showcase|home-reels|craft-assets|models|brand-logos|skill-covers|eyecandy-assets|vs-assets)\//
+  /^\/(homepage-assets|home-showcase|craft-assets|director-guide|relight-stage|models|brand-logos|skill-covers|eyecandy-assets|vs-assets)\//
 
 const SIGNED_QUERY_RE =
   /(?:^|[?&])(?:Signature|Expires|x-oss-signature|OSSAccessKeyId|X-Amz-Signature|q-signature)=/i
@@ -15,7 +15,7 @@ const MEDIA_VERSION = String(envMap?.VITE_MEDIA_VERSION || '').trim()
 const MEDIA_IMAGE_PROC = String(envMap?.VITE_MEDIA_IMAGE_PROC || '')
   .trim()
   .toLowerCase()
-const FILES_THUMB_SUPPORT = String(envMap?.VITE_FILES_THUMB_SUPPORT || '').trim() === '1'
+const FILES_THUMB_SUPPORT = String(envMap?.VITE_FILES_THUMB_SUPPORT ?? '1').trim() !== '0'
 
 export interface MediaUrlOptions {
   /** 目标显示宽度（px），用于 CDN/OSS 按需缩放或视频截帧 */

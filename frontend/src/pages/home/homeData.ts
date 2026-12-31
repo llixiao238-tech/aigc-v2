@@ -10,43 +10,86 @@ export type StyleTierKey = 'basic' | 'mixed'
 
 export const STYLE_TIERS: Array<{ key: StyleTierKey; label: string; shortLabel: string; hint: string }> = [
   { key: 'basic', label: '基础术语', shortLabel: '基础', hint: '单一维度的底层影视原子语言' },
-  { key: 'mixed', label: '混合风格', shortLabel: '混合', hint: '多维度叠加的复合影视美学与高阶技法' },
+  { key: 'mixed', label: '混合风格', shortLabel: '混合', hint: '多维度叠加的复合影视美学、转场、特效与大师风格' },
 ]
 
 export const STYLE_TIER_MAP = new Map(STYLE_TIERS.map((t) => [t.key, t]))
 
-export type CinemaDimensionKey =
+/** 导演空间 v1.4：5 大纯原子一级维度（构图 / 色彩 / 光影 / 运镜 / 画风） */
+export type DirectorDimensionKey =
   | 'composition'
-  | 'shotSize'
-  | 'angle'
-  | 'lens'
-  | 'movement'
-  | 'lighting'
   | 'color'
-  | 'vfx'
+  | 'lighting'
+  | 'movement'
   | 'artStyle'
-  | 'editing'
 
-export const CINEMA_DIMENSIONS: Array<{
-  key: CinemaDimensionKey
+/** 向后兼容旧类型名 */
+export type CinemaDimensionKey = DirectorDimensionKey
+
+export const DIRECTOR_DIMENSIONS: Array<{
+  key: DirectorDimensionKey
   code: string
   label: string
   en: string
   hint: string
 }> = [
-  { key: 'composition', code: '01', label: '构图', en: 'COMP', hint: '画面骨架、空间层次与视觉权重分配' },
-  { key: 'shotSize', code: '02', label: '景别', en: 'SHOT', hint: '取景范围与叙事亲疏距离' },
-  { key: 'angle', code: '03', label: '机位', en: 'ANGLE', hint: '拍摄高度、心理压迫感与视点立场' },
-  { key: 'lens', code: '04', label: '镜头', en: 'LENS', hint: '焦段透视、光学画幅与景深控制' },
-  { key: 'movement', code: '05', label: '运镜', en: 'MOVE', hint: '摄影机三维空间运动轨迹与节奏' },
-  { key: 'lighting', code: '06', label: '布光', en: 'LIGHT', hint: '光质明暗、光比反差与空气氛围介质' },
-  { key: 'color', code: '07', label: '色彩', en: 'COLOR', hint: '影视调色、银幕色板与胶片洗印影调' },
-  { key: 'vfx', code: '08', label: '特效', en: 'VFX', hint: '特殊机内技法、快门时间与视效奇观' },
-  { key: 'artStyle', code: '09', label: '画风', en: 'STYLE', hint: '动画、漫画、像素、定格与 3D 视觉媒介' },
-  { key: 'editing', code: '10', label: '剪辑', en: 'EDIT', hint: '镜头衔接语法、转场技巧与视听节奏' },
+  { key: 'composition', code: '01', label: '构图', en: 'COMP', hint: '景别、机位、构图框景与焦段景深' },
+  { key: 'color', code: '02', label: '色彩', en: 'COLOR', hint: '影视调色、银幕色板与胶片洗印影调' },
+  { key: 'lighting', code: '03', label: '光影', en: 'LIGHT', hint: '3D 实景控光、塑形方向、光质硬度与影调反差' },
+  { key: 'movement', code: '04', label: '运镜', en: 'MOVE', hint: '摄影机空间运动轨迹、变焦与体感节奏' },
+  { key: 'artStyle', code: '05', label: '画风', en: 'STYLE', hint: '实拍胶片、动漫插画、传统绘画、手作与三维媒介' },
 ]
 
-export const CINEMA_DIMENSION_MAP = new Map(CINEMA_DIMENSIONS.map((d) => [d.key, d]))
+export const DIRECTOR_DIMENSION_MAP = new Map(DIRECTOR_DIMENSIONS.map((d) => [d.key, d]))
+export const CINEMA_DIMENSIONS = DIRECTOR_DIMENSIONS
+export const CINEMA_DIMENSION_MAP = DIRECTOR_DIMENSION_MAP
+
+export type MixedCategoryKey =
+  | 'vfx_shutter'
+  | 'editing_trans'
+  | 'optics_atmo'
+  | 'rig_motion'
+  | 'auteur_style'
+
+export const MIXED_CATEGORIES: Array<{
+  key: MixedCategoryKey
+  label: string
+  hint: string
+}> = [
+  { key: 'vfx_shutter', label: '特效与快门', hint: '升降格、抽帧、故障、粒子与视效奇观' },
+  { key: 'editing_trans', label: '转场与剪辑', hint: '匹配剪辑、叠化擦镜、分屏与蒙太奇语法' },
+  { key: 'optics_atmo', label: '氛围光与滤镜', hint: '眩光柔镜、胶片规格、霓虹与彩色氛围光' },
+  { key: 'rig_motion', label: '载具与复合运镜', hint: 'FPV 穿梭、胸挂、航拍追车、一镜到底与特殊机位' },
+  { key: 'auteur_style', label: '导演与流派美学', hint: '电影流派影调、大师构图与跨媒介混剪' },
+]
+
+export const MIXED_CATEGORY_MAP = new Map(MIXED_CATEGORIES.map((c) => [c.key, c]))
+
+/** 03 光影连续参数模型（支持无级调节与卡片相似度匹配） */
+export interface LightingParams {
+  /** -180 ~ +180 (deg, 连续值; 卡片匹配取 abs) */
+  azimuth: number
+  /** -60 ~ +90 (deg, 连续值) */
+  elevation: number
+  /** 0 ~ 100 (%, 0=柔光, 50=中性自然光, 100=硬光) */
+  hardness: number
+  /** 0 ~ 100 (%, 0=极高调, 50=中性, 100=极强反差 Chiaroscuro) */
+  contrast: number
+}
+
+/** 3D 打光台实时编译输出接口 */
+export interface CustomLightingPrompt {
+  params: LightingParams
+  nearestPresetId: string
+  matchScore: number
+  promptZh: string
+  promptEn: string
+}
+
+export interface LightingAnchorSpec extends LightingParams {
+  /** direction=方向塑形4维匹配 | hardness=光质硬度主导 | contrast=影调光比主导 */
+  anchorMode: 'direction' | 'hardness' | 'contrast'
+}
 
 export interface ColorFilterTags {
   /** 1=极冷凛冽 | 2=清冷微青 | 3=冷暖对冲 | 4=暖金炽热 */
@@ -85,16 +128,22 @@ export interface AgentRefPreset {
   group: AgentRefGroupKey
   groupLabel: string
   label: string
-  /** 风格层级：基础术语（单维原子概念）/ 混合风格（多维复合美学与高阶技法） */
+  /** 风格层级：基础术语（5大纯原子）/ 混合风格（多维复合美学、特效与转场） */
   tier: StyleTierKey
-  /** 标准化的二级子分类 key（同时承担同槽相关性推荐锚点） */
+  /** 二级筛选器 key（如 comp_shot_size | comp_angle | comp_framing | comp_lens | light_dir | move_rot | style_anime） */
   vsSubcat?: string
-  /** 二级章节中文标题（基础词条 >= 24 的大维度前端显式渲染） */
+  /** 二级筛选器中文名称 */
   subcatLabel?: string
-  /** 同槽互斥组 key（如 'mutex-shot-size' | 'mutex-elevation' | 'mutex-focal' | 'mutex-light-key'） */
+  /** 三级小组 key（如构图与框景 A/B/C，焦段/景深） */
+  subGroup?: string
+  /** 三级小组中文名称 */
+  subGroupLabel?: string
+  /** 混合风格分区归属 */
+  mixedCategory?: MixedCategoryKey
+  /** 同槽互斥组 key（如 'mutex-shot-size' | 'mutex-angle' | 'mutex-focal' | 'mutex-light-dir'） */
   mutexGroup?: string
-  /** 涉及的 10 维影视专业标签（严格控制 1~3 个主导维度） */
-  dimensions: CinemaDimensionKey[]
+  /** 涉及的 5 维原子标签（基础项严格为 1 个主维度；混合项可关联 1~3 个维度） */
+  dimensions: DirectorDimensionKey[]
   /** 详情页标题正下方的极简副题 */
   tagline: string
   /** 一句话通俗解释专业名词效果 */
@@ -109,11 +158,13 @@ export interface AgentRefPreset {
   needsAsset?: boolean
   /** 实景演示图集（demos[0] 为二级代表图与三级封面背景；demos[1..] 为参考卡片） */
   demos: [AgentRefDemo, ...AgentRefDemo[]]
-  /** 07 色彩专属：5 等宽主次色标 [第1主色, 第2主色, 辅助过渡色, 暗部基底色, 点睛跳色] */
+  /** 02 色彩专属：5 等宽主次色标 [第1主色, 第2主色, 辅助过渡色, 暗部基底色, 点睛跳色] */
   swatch?: [string, string, string, string, string]
-  /** 07 色彩专属：左侧 4 轴 × 4 档离散推子坐标 */
+  /** 02 色彩专属：左侧 4 轴 × 4 档离散推子坐标 */
   colorProfile?: ColorFilterTags
-  /** 01 构图 / 02 景别专属：Hover 0.5px 纯白光学取景器辅助线类型 */
+  /** 03 光影专属：连续式 3D 打光台锚点坐标 */
+  lightingAnchor?: LightingAnchorSpec
+  /** 01 构图专属：Hover 0.5px 纯白光学取景器辅助线类型 */
   overlayType?: ViewfinderOverlayType
 }
 

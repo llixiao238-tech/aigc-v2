@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import {
   ArrowLeftRight,
   AudioLines,
-  BoxSelect,
   Check,
   ChevronDown,
   Contrast,
@@ -15,7 +14,6 @@ import {
   Image as ImageIcon,
   ImagePlus,
   Maximize2,
-  Paintbrush,
   Pause,
   Play,
   RotateCcw,
@@ -71,7 +69,6 @@ import {
   type OutpaintStageMetrics,
 } from '../../workspace/outpaintMath'
 import {
-  ANNOTATION_COLORS,
   annotationTokenOf,
   appendAnnotationToken,
   buildProcessPreviewStyle,
@@ -91,12 +88,32 @@ import type { FlowCanvasNode } from '../types'
 import { resolveFlowInputBindings } from '../utils/nodeDerivation'
 import { FlowModelPicker } from './FlowNodePopovers'
 import { FlowRelightInspectorControls } from './FlowRelightStudio'
-import { SculptPlayIcon } from './FlowSculptIcons'
+import {
+  SculptInvertMaskIcon,
+  SculptMarqueeBoxIcon,
+  SculptMaskBrushIcon,
+  SculptPlayIcon,
+  SculptTargetPinIcon,
+} from './FlowSculptIcons'
 import FlowToolComposer, { type FlowRefPickItem } from './FlowToolComposer'
 import FlowUnifiedInputStrip from './FlowUnifiedInputStrip'
 
+/** Flow 暗房影棚光学色盘（低眩光、高通透滤色片色值，适配黑曜石暗房与亮暗全素材，不影响旧版工作台） */
+export const FLOW_ANNOTATION_COLORS = [
+  '#F2B86B', // 光学琥珀金
+  '#7BC4F0', // 冰瓷天青
+  '#74CFA9', // 玉石松绿
+  '#ED8882', // 绯珊瑚霞
+  '#B59CF0', // 薰衣雾紫
+  '#E6E8EE', // 象牙银白
+]
+
+/** 同步覆盖 Flow 画布内部导出的 ANNOTATION_COLORS（与旧工作台隔离） */
+export const ANNOTATION_COLORS = FLOW_ANNOTATION_COLORS
+
+export const FLOW_BRUSH_SIZES = [3, 5.5, 9, 13.5] as const
+
 export {
-  ANNOTATION_COLORS,
   annotationTokenOf,
   appendAnnotationToken,
   buildProcessPreviewStyle,
@@ -111,7 +128,7 @@ export {
 function SubToolIcon({ icon, size = 16 }: { icon: ProcessSubToolDef['icon']; size?: number }) {
   switch (icon) {
     case 'edit':
-      return <Paintbrush size={size} strokeWidth={1.75} />
+      return <SculptMaskBrushIcon size={size} />
     case 'outpaint':
       return <Expand size={size} strokeWidth={1.75} />
     case 'upscale':
@@ -134,6 +151,37 @@ function SubToolIcon({ icon, size = 16 }: { icon: ProcessSubToolDef['icon']; siz
 }
 
 /* ==================== 1. 主视口原位空间标注叠加层（涂抹 / 框选 / 标点 + 反选） ==================== */
+
+/** 将 0~100% 归一化路径转为真实等比像素空间的平滑二次贝塞尔路径，告别折线锯齿与宽图椭圆拉扁 */
+function buildSmoothPixelBrushPath(
+  pts: Array<{ x: number; y: number }> | undefined,
+  stageW: number,
+  stageH: number,
+): string {
+  if (!pts?.length) return ''
+  const mapped = pts.map((p) => ({ x: (p.x / 100) * stageW, y: (p.y / 100) * stageH }))
+  if (mapped.length === 1) {
+    const p = mapped[0]
+    return `M ${p.x.toFixed(1)} ${p.y.toFixed(1)} L ${(p.x + 0.5).toFixed(1)} ${(p.y + 0.5).toFixed(1)}`
+  }
+  if (mapped.length === 2) {
+    return `M ${mapped[0].x.toFixed(1)} ${mapped[0].y.toFixed(1)} L ${mapped[1].x.toFixed(1)} ${mapped[1].y.toFixed(1)}`
+  }
+  let d = `M ${mapped[0].x.toFixed(1)} ${mapped[0].y.toFixed(1)}`
+  for (let i = 1; i < mapped.length - 1; i++) {
+    const midX = (mapped[i].x + mapped[i + 1].x) / 2
+    const midY = (mapped[i].y + mapped[i + 1].y) / 2
+    d += ` Q ${mapped[i].x.toFixed(1)} ${mapped[i].y.toFixed(1)} ${midX.toFixed(1)} ${midY.toFixed(1)}`
+  }
+  const last = mapped[mapped.length - 1]
+  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`
+  return d
+}
+
+/** 真实等比像素笔触直径（与离屏提交 renderEditAnnotationsBlob 1:1 严格对齐） */
+export function computeIsotropicBrushPx(stroke: number, stageW: number, stageH: number): number {
+  return Math.max(4, (stroke / 100) * Math.min(stageW, stageH) * 1.15)
+}
 
 export function FlowProcessViewportOverlay({
   node,
@@ -159,9 +207,34 @@ export function FlowProcessViewportOverlay({
   onToggleInvertMask: () => void
 }) {
   const overlayRef = useRef<HTMLDivElement>(null)
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 540, h: 304 })
+  const [cursorPct, setCursorPct] = useState<{ x: number; y: number } | null>(null)
   const [draftBrush, setDraftBrush] = useState<Array<{ x: number; y: number }> | null>(null)
   const [draftBox, setDraftBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
   const sub = resolveProcessSubTool(node.toolId, node.params?.extra?.subTool)
+
+  useEffect(() => {
+    const el = overlayRef.current
+    if (!el) return
+    const sync = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        setStageSize((prev) =>
+          Math.abs(prev.w - el.clientWidth) > 1 || Math.abs(prev.h - el.clientHeight) > 1
+            ? { w: el.clientWidth, h: el.clientHeight }
+            : prev,
+        )
+      }
+    }
+    sync()
+    const ro = new ResizeObserver(sync)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [isExpanded, sub?.id, drawTool])
+
+  useEffect(() => {
+    if (!drawTool) setCursorPct(null)
+  }, [drawTool])
+
   if (!isExpanded || !sub || sub.id !== 'edit') return null
 
   const extra = (node.params?.extra || {}) as Record<string, unknown>
@@ -170,18 +243,30 @@ export function FlowProcessViewportOverlay({
   const effectiveInvert = Boolean(invertMask && areaAnnotations.length > 0)
   const isDrawingMode = drawTool !== null
   const isDrafting = draftBrush !== null || draftBox !== null
-  const nextColor = ANNOTATION_COLORS[annotations.length % ANNOTATION_COLORS.length]
+  const nextN = annotations.reduce((mx, a) => Math.max(mx, a.n), 0) + 1
+  const nextColor = FLOW_ANNOTATION_COLORS[(nextN - 1) % FLOW_ANNOTATION_COLORS.length]
   const safeNodeId = node.id.replace(/[^a-zA-Z0-9_-]/g, '_')
   const invertMaskId = `fc_proc_inv_mask_${safeNodeId}`
   const invertHatchId = `fc_proc_inv_hatch_${safeNodeId}`
+  const brushGlowId = `fc_proc_brush_glow_${safeNodeId}`
 
   const toPct = (clientX: number, clientY: number) => {
     const box = overlayRef.current?.getBoundingClientRect()
     if (!box || !box.width || !box.height) return { x: 50, y: 50 }
     return {
-      x: Number(Math.max(1, Math.min(99, ((clientX - box.left) / box.width) * 100)).toFixed(2)),
-      y: Number(Math.max(1, Math.min(99, ((clientY - box.top) / box.height) * 100)).toFixed(2)),
+      x: Number(Math.max(0.5, Math.min(99.5, ((clientX - box.left) / box.width) * 100)).toFixed(2)),
+      y: Number(Math.max(0.5, Math.min(99.5, ((clientY - box.top) / box.height) * 100)).toFixed(2)),
     }
+  }
+
+  const handleCanvasMouseMove = (e: React.MouseEvent) => {
+    if (!isDrawingMode) return
+    const target = e.target as HTMLElement
+    if (target.closest('.fc-draw-bar, .fc-annot-del, .fc-invert-pill')) {
+      setCursorPct(null)
+      return
+    }
+    setCursorPct(toPct(e.clientX, e.clientY))
   }
 
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
@@ -192,6 +277,7 @@ export function FlowProcessViewportOverlay({
     e.preventDefault()
 
     const start = toPct(e.clientX, e.clientY)
+    setCursorPct(start)
     if (drawTool === 'point') {
       onAddAnnotation({ kind: 'point', x: start.x, y: start.y })
       return
@@ -202,8 +288,9 @@ export function FlowProcessViewportOverlay({
       setDraftBrush(pts)
       const onMove = (ev: MouseEvent) => {
         const pt = toPct(ev.clientX, ev.clientY)
+        setCursorPct(pt)
         const last = pts[pts.length - 1]
-        if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.7) {
+        if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.45) {
           pts.push(pt)
           setDraftBrush([...pts])
         }
@@ -212,7 +299,7 @@ export function FlowProcessViewportOverlay({
         window.removeEventListener('mousemove', onMove)
         window.removeEventListener('mouseup', onUp)
         setDraftBrush(null)
-        const finalPts = pts.length === 1 ? [start, { x: start.x + 0.4, y: start.y + 0.4 }] : pts
+        const finalPts = pts.length === 1 ? [start, { x: start.x + 0.35, y: start.y + 0.35 }] : pts
         onAddAnnotation({ kind: 'brush', points: finalPts, stroke: brushSize })
       }
       window.addEventListener('mousemove', onMove)
@@ -225,6 +312,7 @@ export function FlowProcessViewportOverlay({
       setDraftBox(curRect)
       const onMove = (ev: MouseEvent) => {
         const pt = toPct(ev.clientX, ev.clientY)
+        setCursorPct(pt)
         curRect = {
           x: Math.min(start.x, pt.x),
           y: Math.min(start.y, pt.y),
@@ -237,7 +325,7 @@ export function FlowProcessViewportOverlay({
         window.removeEventListener('mousemove', onMove)
         window.removeEventListener('mouseup', onUp)
         setDraftBox(null)
-        if (curRect.w >= 1.8 && curRect.h >= 1.8) {
+        if (curRect.w >= 1.6 && curRect.h >= 1.6) {
           onAddAnnotation({ kind: 'box', ...curRect })
         }
       }
@@ -246,43 +334,24 @@ export function FlowProcessViewportOverlay({
     }
   }
 
-  const pathOf = (pts?: Array<{ x: number; y: number }>) => {
-    if (!pts?.length) return ''
-    return pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ')
-  }
-
   const centerOfBrush = (pts?: Array<{ x: number; y: number }>) => {
     if (!pts?.length) return { x: 50, y: 50 }
     const mid = pts[Math.floor(pts.length / 2)]
     return { x: mid.x, y: mid.y }
   }
 
-  const boundsOfBrush = (pts?: Array<{ x: number; y: number }>, stroke = 5.5) => {
-    if (!pts?.length) return { x: 46, y: 46, w: 8, h: 8 }
-    let minX = 100
-    let minY = 100
-    let maxX = 0
-    let maxY = 0
-    for (const p of pts) {
-      if (p.x < minX) minX = p.x
-      if (p.y < minY) minY = p.y
-      if (p.x > maxX) maxX = p.x
-      if (p.y > maxY) maxY = p.y
-    }
-    const pad = Math.max(2, stroke * 0.45)
-    const x = Math.max(1, minX - pad)
-    const y = Math.max(1, minY - pad)
-    const x2 = Math.min(99, maxX + pad)
-    const y2 = Math.min(99, maxY + pad)
-    return { x, y, w: Math.max(6, x2 - x), h: Math.max(6, y2 - y) }
-  }
-
   if (!isDrawingMode && annotations.length === 0) return null
+
+  const { w: sw, h: sh } = stageSize
+  const liveBrushPx = computeIsotropicBrushPx(brushSize, sw, sh)
+  const useCustomCursor = isDrawingMode && (drawTool === 'brush' || drawTool === 'point')
 
   return (
     <div
       ref={overlayRef}
-      className={`fc-proc-overlay is-annot ${isDrawingMode ? 'is-drawing' : ''} ${isDrafting ? 'is-drafting' : ''}`}
+      className={`fc-proc-overlay is-annot ${isDrawingMode ? 'is-drawing' : ''} ${useCustomCursor ? 'has-custom-cursor' : ''} ${isDrafting ? 'is-drafting' : ''}`}
+      onMouseMove={handleCanvasMouseMove}
+      onMouseLeave={() => setCursorPct(null)}
       onMouseDown={handleCanvasMouseDown}
       onClick={(e) => {
         if (isDrawingMode) e.stopPropagation()
@@ -291,139 +360,186 @@ export function FlowProcessViewportOverlay({
         if (isDrawingMode) e.stopPropagation()
       }}
     >
-      <svg className="fc-annot-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        {effectiveInvert && (
-          <defs>
-            <pattern
-              id={invertHatchId}
-              width="3.6"
-              height="3.6"
-              patternUnits="userSpaceOnUse"
-              patternTransform="rotate(45)"
-            >
-              <line x1="0" y1="0" x2="0" y2="3.6" stroke="#ffffff" strokeWidth="0.45" strokeOpacity="0.28" />
-            </pattern>
-            <mask id={invertMaskId}>
-              <rect x="0" y="0" width="100" height="100" fill="white" />
-              {areaAnnotations.map((a) =>
-                a.kind === 'brush' ? (
-                  <path
-                    key={`mask_${a.id}`}
-                    d={pathOf(a.points)}
-                    fill="none"
-                    stroke="black"
-                    strokeWidth={a.stroke || 5.5}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                ) : (
-                  <rect
-                    key={`mask_${a.id}`}
-                    x={a.x || 0}
-                    y={a.y || 0}
-                    width={a.w || 0}
-                    height={a.h || 0}
-                    rx={1}
-                    fill="black"
-                  />
-                ),
-              )}
-            </mask>
-          </defs>
-        )}
+      {/* 1. 真实物理像素等比 SVG 层：承载平滑贝塞尔涂抹彩釉与反选暗房磨砂遮罩 */}
+      <svg className="fc-annot-svg" viewBox={`0 0 ${sw} ${sh}`} preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <filter id={brushGlowId} x="-15%" y="-15%" width="130%" height="130%">
+            <feGaussianBlur stdDeviation="2.4" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+          {effectiveInvert && (
+            <>
+              <pattern
+                id={invertHatchId}
+                width="10"
+                height="10"
+                patternUnits="userSpaceOnUse"
+                patternTransform="rotate(45)"
+              >
+                <line x1="0" y1="0" x2="0" y2="10" stroke="#ffffff" strokeWidth="1" strokeOpacity="0.16" />
+              </pattern>
+              <mask id={invertMaskId}>
+                <rect x="0" y="0" width={sw} height={sh} fill="white" />
+                {areaAnnotations.map((a) =>
+                  a.kind === 'brush' ? (
+                    <path
+                      key={`mask_${a.id}`}
+                      d={buildSmoothPixelBrushPath(a.points, sw, sh)}
+                      fill="none"
+                      stroke="black"
+                      strokeWidth={computeIsotropicBrushPx(a.stroke || 5.5, sw, sh)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  ) : (
+                    <rect
+                      key={`mask_${a.id}`}
+                      x={((a.x || 0) / 100) * sw}
+                      y={((a.y || 0) / 100) * sh}
+                      width={((a.w || 0) / 100) * sw}
+                      height={((a.h || 0) / 100) * sh}
+                      rx={8}
+                      fill="black"
+                    />
+                  ),
+                )}
+              </mask>
+            </>
+          )}
+        </defs>
 
         {effectiveInvert && (
           <>
-            <rect x="0" y="0" width="100" height="100" fill="rgba(255, 255, 255, 0.16)" mask={`url(#${invertMaskId})`} />
-            <rect x="0" y="0" width="100" height="100" fill={`url(#${invertHatchId})`} mask={`url(#${invertMaskId})`} />
+            <rect x="0" y="0" width={sw} height={sh} fill="rgba(6, 6, 10, 0.44)" mask={`url(#${invertMaskId})`} />
+            <rect x="0" y="0" width={sw} height={sh} fill={`url(#${invertHatchId})`} mask={`url(#${invertMaskId})`} />
           </>
         )}
 
         {annotations.map((a) => {
+          if (a.kind !== 'brush') return null
           const hl = hoveredAnnotN === a.n
-          if (a.kind === 'brush') {
-            if (effectiveInvert) {
-              return (
-                <path
-                  key={a.id}
-                  d={pathOf(a.points)}
-                  fill="none"
-                  stroke={a.color}
-                  strokeWidth={hl ? 1.15 : 0.7}
-                  strokeOpacity={hl ? 0.94 : 0.7}
-                  strokeDasharray={hl ? undefined : '2.1 1.4'}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              )
-            }
+          const d = buildSmoothPixelBrushPath(a.points, sw, sh)
+          const strokePx = computeIsotropicBrushPx(a.stroke || 5.5, sw, sh)
+          if (effectiveInvert) {
             return (
               <path
                 key={a.id}
-                d={pathOf(a.points)}
+                d={d}
                 fill="none"
                 stroke={a.color}
-                strokeWidth={(a.stroke || 5.5) * (hl ? 1.16 : 1)}
-                strokeOpacity={hl ? 0.68 : 0.46}
+                strokeWidth={hl ? 2.4 : 1.5}
+                strokeOpacity={hl ? 0.96 : 0.72}
+                strokeDasharray={hl ? undefined : '5 4'}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             )
           }
-          if (a.kind === 'box') {
-            return (
-              <rect
-                key={a.id}
-                x={a.x || 0}
-                y={a.y || 0}
-                width={a.w || 0}
-                height={a.h || 0}
-                rx={1}
-                fill={effectiveInvert ? 'none' : a.color}
-                fillOpacity={effectiveInvert ? 0 : hl ? 0.28 : 0.14}
+          return (
+            <g
+              key={a.id}
+              className={`fc-annot-brush-stroke ${hl ? 'is-highlighted' : ''}`}
+              filter={hl ? `url(#${brushGlowId})` : undefined}
+              onMouseEnter={() => onHoverAnnotation(a.n)}
+              onMouseLeave={() => onHoverAnnotation(null)}
+            >
+              {/* 柔和外层光学扩散晕 */}
+              <path
+                d={d}
+                fill="none"
                 stroke={a.color}
-                strokeWidth={hl ? 0.95 : 0.65}
-                strokeDasharray={hl ? undefined : '2.2 1.4'}
+                strokeWidth={strokePx * (hl ? 1.18 : 1.08)}
+                strokeOpacity={hl ? 0.24 : 0.14}
+                strokeLinecap="round"
+                strokeLinejoin="round"
               />
-            )
-          }
-          return null
+              {/* 清晰通透的主体彩釉层 */}
+              <path
+                d={d}
+                fill="none"
+                stroke={a.color}
+                strokeWidth={strokePx}
+                strokeOpacity={hl ? 0.52 : 0.34}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ pointerEvents: isDrawingMode ? 'none' : 'stroke', cursor: 'pointer' }}
+              />
+              {/* 高亮时浮现的极细核心光脉 */}
+              {hl && (
+                <path
+                  d={d}
+                  fill="none"
+                  stroke="#ffffff"
+                  strokeWidth={Math.max(1.5, strokePx * 0.12)}
+                  strokeOpacity={0.55}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+            </g>
+          )
         })}
 
         {draftBrush && (
-          <path
-            d={pathOf(draftBrush)}
-            fill="none"
-            stroke={nextColor}
-            strokeWidth={brushSize}
-            strokeOpacity={0.56}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-        {draftBox && (
-          <rect
-            x={draftBox.x}
-            y={draftBox.y}
-            width={draftBox.w}
-            height={draftBox.h}
-            rx={1}
-            fill={nextColor}
-            fillOpacity={0.16}
-            stroke={nextColor}
-            strokeWidth={0.7}
-            strokeDasharray="2 1.4"
-          />
+          <g>
+            <path
+              d={buildSmoothPixelBrushPath(draftBrush, sw, sh)}
+              fill="none"
+              stroke={nextColor}
+              strokeWidth={liveBrushPx * 1.12}
+              strokeOpacity={0.18}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d={buildSmoothPixelBrushPath(draftBrush, sw, sh)}
+              fill="none"
+              stroke={nextColor}
+              strokeWidth={liveBrushPx}
+              strokeOpacity={0.44}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </g>
         )}
       </svg>
 
+      {/* 2. 拖拽新建中的光学电影取景框（带柔和三分线，物理等比零拉伸） */}
+      {draftBox && (
+        <div
+          className="fc-annot-box-frame is-draft"
+          style={{
+            left: `${draftBox.x}%`,
+            top: `${draftBox.y}%`,
+            width: `${draftBox.w}%`,
+            height: `${draftBox.h}%`,
+            ['--annot-color' as string]: nextColor,
+          }}
+          aria-hidden="true"
+        >
+          <span className="fc-annot-corner is-tl" />
+          <span className="fc-annot-corner is-tr" />
+          <span className="fc-annot-corner is-bl" />
+          <span className="fc-annot-corner is-br" />
+          <span className="fc-annot-thirds-v l1" />
+          <span className="fc-annot-thirds-v l2" />
+          <span className="fc-annot-thirds-h l1" />
+          <span className="fc-annot-thirds-h l2" />
+        </div>
+      )}
+
+      {/* 3. 反选暗房极简玻璃状态胶囊 */}
       {effectiveInvert && (
         <div
           className="fc-invert-pill"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
-          <span>已反选 · 外部区域</span>
+          <SculptInvertMaskIcon size={11} />
+          <span>反选</span>
           <button
             type="button"
             className="fc-invert-pill-x"
@@ -434,11 +550,12 @@ export function FlowProcessViewportOverlay({
               onToggleInvertMask()
             }}
           >
-            <X size={10} strokeWidth={2.5} />
+            <X size={9} strokeWidth={2.5} />
           </button>
         </div>
       )}
 
+      {/* 4. 画面内实体标注交互层（标点靶心 / 电影取景框 / 涂抹锚点微珠） */}
       {annotations.map((a) => {
         const hl = hoveredAnnotN === a.n
         const handleDelete = (e: React.MouseEvent) => {
@@ -452,13 +569,15 @@ export function FlowProcessViewportOverlay({
             <div
               key={a.id}
               className={`fc-annot-item is-point ${hl ? 'is-highlighted' : ''}`}
-              style={{ left: `${a.x ?? 50}%`, top: `${a.y ?? 50}%` }}
+              style={{
+                left: `${a.x ?? 50}%`,
+                top: `${a.y ?? 50}%`,
+                ['--annot-color' as string]: a.color,
+              }}
               onMouseEnter={() => onHoverAnnotation(a.n)}
               onMouseLeave={() => onHoverAnnotation(null)}
             >
-              <span className="fc-annot-pin" style={{ background: a.color }}>
-                {a.n}
-              </span>
+              <span className="fc-annot-pin">{a.n}</span>
               <button
                 type="button"
                 className="fc-annot-del"
@@ -467,7 +586,7 @@ export function FlowProcessViewportOverlay({
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={handleDelete}
               >
-                <X size={10} strokeWidth={2.6} />
+                <X size={9} strokeWidth={2.6} />
               </button>
             </div>
           )
@@ -477,70 +596,91 @@ export function FlowProcessViewportOverlay({
           return (
             <div
               key={a.id}
-              className={`fc-annot-item is-box ${hl ? 'is-highlighted' : ''}`}
+              className={`fc-annot-item is-box fc-annot-box-frame ${effectiveInvert ? 'is-inverted' : ''} ${hl ? 'is-highlighted' : ''}`}
               style={{
                 left: `${a.x ?? 0}%`,
                 top: `${a.y ?? 0}%`,
                 width: `${a.w ?? 0}%`,
                 height: `${a.h ?? 0}%`,
+                ['--annot-color' as string]: a.color,
               }}
               onMouseEnter={() => onHoverAnnotation(a.n)}
               onMouseLeave={() => onHoverAnnotation(null)}
             >
+              <span className="fc-annot-corner is-tl" aria-hidden="true" />
+              <span className="fc-annot-corner is-tr" aria-hidden="true" />
+              <span className="fc-annot-corner is-bl" aria-hidden="true" />
+              <span className="fc-annot-corner is-br" aria-hidden="true" />
+              <span className="fc-annot-badge is-box-corner">{a.n}</span>
               <button
                 type="button"
-                className="fc-annot-del"
+                className="fc-annot-del is-box-del"
                 title={`删除框选 ${a.n}`}
                 aria-label={`删除框选 ${a.n}`}
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={handleDelete}
               >
-                <X size={10} strokeWidth={2.6} />
+                <X size={9} strokeWidth={2.6} />
               </button>
-              <span className="fc-annot-badge is-box-corner" style={{ background: a.color }}>
-                {a.n}
-              </span>
             </div>
           )
         }
 
-        const bounds = boundsOfBrush(a.points, a.stroke)
         const mid = centerOfBrush(a.points)
-        const relMidX = bounds.w > 0 ? ((mid.x - bounds.x) / bounds.w) * 100 : 50
-        const relMidY = bounds.h > 0 ? ((mid.y - bounds.y) / bounds.h) * 100 : 50
         return (
           <div
             key={a.id}
-            className={`fc-annot-item is-brush ${hl ? 'is-highlighted' : ''}`}
+            className={`fc-annot-item is-brush-anchor ${hl ? 'is-highlighted' : ''}`}
             style={{
-              left: `${bounds.x}%`,
-              top: `${bounds.y}%`,
-              width: `${bounds.w}%`,
-              height: `${bounds.h}%`,
+              left: `${mid.x}%`,
+              top: `${mid.y}%`,
               ['--annot-color' as string]: a.color,
             }}
             onMouseEnter={() => onHoverAnnotation(a.n)}
             onMouseLeave={() => onHoverAnnotation(null)}
           >
+            <span className="fc-annot-badge is-brush-pearl">{a.n}</span>
             <button
               type="button"
-              className="fc-annot-del"
+              className="fc-annot-del is-anchor-del"
               title={`删除涂抹区域 ${a.n}`}
               aria-label={`删除涂抹区域 ${a.n}`}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={handleDelete}
             >
-              <X size={10} strokeWidth={2.6} />
+              <X size={9} strokeWidth={2.6} />
             </button>
-            <span
-              className="fc-annot-badge"
-              style={{ left: `${relMidX}%`, top: `${relMidY}%`, background: a.color }}
-            >
-              {a.n}
-            </span>
           </div>
         )
       })}
+
+      {/* 5. 跟随鼠标的实时光学光标（涂抹 1:1 真实直径圆环 / 标点精密准星） */}
+      {useCustomCursor && cursorPct && (
+        <div
+          className={`fc-annot-cursor is-${drawTool} ${isDrafting ? 'is-pressed' : ''}`}
+          style={{
+            left: `${cursorPct.x}%`,
+            top: `${cursorPct.y}%`,
+            ...(drawTool === 'brush'
+              ? { width: `${liveBrushPx}px`, height: `${liveBrushPx}px` }
+              : undefined),
+            ['--annot-color' as string]: nextColor,
+          }}
+          aria-hidden="true"
+        >
+          {drawTool === 'brush' ? (
+            <span className="fc-annot-cursor-dot" />
+          ) : (
+            <>
+              <span className="fc-reticle-arm is-n" />
+              <span className="fc-reticle-arm is-s" />
+              <span className="fc-reticle-arm is-w" />
+              <span className="fc-reticle-arm is-e" />
+              <span className="fc-reticle-ring" />
+            </>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -1085,11 +1225,11 @@ function FlowOutpaintTopBar({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setRatioOpen(false)
     }
-    window.addEventListener('mousedown', onDocDown)
+    window.addEventListener('mousedown', onDocDown, true)
     window.addEventListener('keydown', onKey)
     window.addEventListener('resize', update)
     return () => {
-      window.removeEventListener('mousedown', onDocDown)
+      window.removeEventListener('mousedown', onDocDown, true)
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', update)
     }
@@ -1420,11 +1560,11 @@ function FlowInlineSelect({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false)
     }
-    window.addEventListener('mousedown', onDocDown)
+    window.addEventListener('mousedown', onDocDown, true)
     window.addEventListener('keydown', onKey)
     window.addEventListener('resize', update)
     return () => {
-      window.removeEventListener('mousedown', onDocDown)
+      window.removeEventListener('mousedown', onDocDown, true)
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', update)
     }
@@ -1595,7 +1735,7 @@ export function FlowProcessToolRail({
             onMouseLeave={() => setHoveredTip((cur) => (cur?.sub.id === sub.id ? null : cur))}
             aria-label={sub.label}
           >
-            <SubToolIcon icon={sub.icon} size={16} />
+            <SubToolIcon icon={sub.icon} size={20} />
           </button>
         )
       })}
@@ -1647,8 +1787,6 @@ export function FlowProcessBottomDock({
   onClearAnnotations: () => void
 }) {
   if (!drawTool) return null
-  const modeLabel =
-    drawTool === 'brush' ? '涂抹' : drawTool === 'box' ? '框选' : drawTool === 'point' ? '标点' : ''
   const supportsInvert = drawTool === 'brush' || drawTool === 'box'
   const invertActive = Boolean(invertMask && areaAnnotationCount > 0)
 
@@ -1660,82 +1798,81 @@ export function FlowProcessBottomDock({
       onDoubleClick={(e) => e.stopPropagation()}
     >
       <div className="fc-draw-bar">
-        <span className="fc-draw-mode-tag">{modeLabel}</span>
         {drawTool === 'brush' && (
           <>
-            <span className="fc-draw-sep" />
-            <div className="fc-draw-sizes" title="笔刷粗细">
+            <div className="fc-draw-sizes" role="group" aria-label="笔刷粗细（快捷键 [ / ]）">
               {[
-                { sz: 3, dot: 6, label: '细笔刷' },
-                { sz: 5.5, dot: 9, label: '中笔刷' },
-                { sz: 9, dot: 12, label: '粗笔刷' },
+                { sz: 3, dot: 5, label: '细笔刷（[ / ] 调节）' },
+                { sz: 5.5, dot: 8, label: '中笔刷（[ / ] 调节）' },
+                { sz: 9, dot: 11, label: '粗笔刷（[ / ] 调节）' },
+                { sz: 13.5, dot: 14, label: '大笔刷（[ / ] 调节）' },
               ].map((opt) => (
                 <button
                   key={opt.sz}
                   type="button"
                   title={opt.label}
-                  className={`fc-draw-sz-btn ${Math.abs(brushSize - opt.sz) < 0.6 ? 'is-active' : ''}`}
+                  aria-label={opt.label}
+                  className={`fc-draw-sz-btn ${Math.abs(brushSize - opt.sz) < 0.8 ? 'is-active' : ''}`}
                   onClick={() => onSetBrushSize(opt.sz)}
                 >
                   <span style={{ width: opt.dot, height: opt.dot }} />
                 </button>
               ))}
             </div>
+            <span className="fc-draw-sep" />
           </>
         )}
         {supportsInvert && (
           <>
-            <span className="fc-draw-sep" />
             <button
               type="button"
-              className={`fc-draw-act ${invertActive ? 'is-active' : ''}`}
+              className={`fc-draw-act is-invert ${invertActive ? 'is-active' : ''}`}
               disabled={areaAnnotationCount === 0}
               onClick={onToggleInvertMask}
+              aria-label="反选区域"
               title={
                 areaAnnotationCount === 0
-                  ? '先涂抹或框选区域后即可反选'
+                  ? '涂抹或框选后可反选外部'
                   : invertActive
-                    ? '已反选：点击恢复选中涂鸦区域'
-                    : '反选：选中涂鸦以外的所有区域'
+                    ? '已反选 · 点击切回选区'
+                    : '反选外部区域'
               }
             >
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  fillRule="evenodd"
-                  clipRule="evenodd"
-                  d="M3 2h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm2.2 3.2v5.6h5.6V5.2H5.2Z"
-                  fill="currentColor"
-                />
-              </svg>
+              <SculptInvertMaskIcon size={13} />
               <span>反选</span>
             </button>
+            <span className="fc-draw-sep" />
           </>
         )}
-        <span className="fc-draw-sep" />
         <button
           type="button"
-          className="fc-draw-act"
+          className="fc-draw-icon-btn"
           disabled={annotationCount === 0}
           onClick={onUndoAnnotation}
           title="撤销上一条标注"
+          aria-label="撤销上一条标注"
         >
-          <Undo2 size={12} />
-          <span>撤销</span>
+          <Undo2 size={13} strokeWidth={2} />
         </button>
         <button
           type="button"
-          className="fc-draw-act"
+          className="fc-draw-icon-btn is-danger"
           disabled={annotationCount === 0}
           onClick={onClearAnnotations}
           title="清空全部标注"
+          aria-label="清空全部标注"
         >
-          <Trash2 size={12} />
-          <span>清空</span>
+          <Trash2 size={13} strokeWidth={2} />
         </button>
         <span className="fc-draw-sep" />
-        <button type="button" className="fc-draw-done" onClick={() => onSetDrawTool(null)}>
-          <Check size={12} />
-          <span>完成</span>
+        <button
+          type="button"
+          className="fc-draw-done"
+          title="完成标注（Esc）"
+          aria-label="完成标注"
+          onClick={() => onSetDrawTool(null)}
+        >
+          <Check size={13} strokeWidth={2.5} />
         </button>
       </div>
     </div>
@@ -2395,6 +2532,9 @@ export function FlowProcessInspectorPanel({
   }
 
   const drawTabIdx = drawTool === 'brush' ? 0 : drawTool === 'box' ? 1 : drawTool === 'point' ? 2 : -1
+  const hasBrushMarks = annotations.some((a) => a.kind === 'brush')
+  const hasBoxMarks = annotations.some((a) => a.kind === 'box')
+  const hasPointMarks = annotations.some((a) => a.kind === 'point')
 
   return (
     <div
@@ -2405,7 +2545,7 @@ export function FlowProcessInspectorPanel({
     >
       {isEditWithDrawBar ? (
         <div className="fc-proc-sw-head">
-          <div className={`fc-proc-switcher ${drawTool ? 'has-active' : ''}`} role="tablist" aria-label="画面标注工具">
+          <div className={`fc-proc-switcher is-annot-sw ${drawTool ? 'has-active' : ''}`} role="tablist" aria-label="画面标注工具">
             <div
               className="fc-proc-sw-thumb"
               style={drawTabIdx >= 0 ? { transform: `translateX(${drawTabIdx * 100}%)` } : undefined}
@@ -2418,8 +2558,9 @@ export function FlowProcessInspectorPanel({
               title="涂抹标注区域（再点退出绘制）"
               onClick={() => onToggleDrawTool('brush')}
             >
-              <Paintbrush size={13} strokeWidth={2} />
+              <SculptMaskBrushIcon size={14} />
               <span>涂抹</span>
+              {hasBrushMarks && drawTool !== 'brush' && <i className="fc-proc-sw-dot" aria-hidden="true" />}
             </button>
             <button
               type="button"
@@ -2429,8 +2570,9 @@ export function FlowProcessInspectorPanel({
               title="框选目标范围（再点退出绘制）"
               onClick={() => onToggleDrawTool('box')}
             >
-              <BoxSelect size={13} strokeWidth={2} />
+              <SculptMarqueeBoxIcon size={14} />
               <span>框选</span>
+              {hasBoxMarks && drawTool !== 'box' && <i className="fc-proc-sw-dot" aria-hidden="true" />}
             </button>
             <button
               type="button"
@@ -2440,8 +2582,9 @@ export function FlowProcessInspectorPanel({
               title="标点定位目标（再点退出绘制）"
               onClick={() => onToggleDrawTool('point')}
             >
-              <Crosshair size={13} strokeWidth={2} />
+              <SculptTargetPinIcon size={14} />
               <span>标点</span>
+              {hasPointMarks && drawTool !== 'point' && <i className="fc-proc-sw-dot" aria-hidden="true" />}
             </button>
           </div>
         </div>
@@ -2495,19 +2638,21 @@ export function FlowProcessInspectorPanel({
       ) : null}
 
       <div className="fc-proc-panel-body">
-        <FlowUnifiedInputStrip
-          nodeId={node.id}
-          upstreams={upstream}
-          allNodes={allNodes}
-          vaultMaterials={vaultMaterials}
-          accepts={allowedAccepts?.length ? allowedAccepts : ['IMAGE', 'VIDEO', 'AUDIO']}
-          onAddCanvasNode={onAddCanvasNode}
-          onAddMaterial={onAddMaterial}
-          onRemoveUpstream={onRemoveUpstream}
-          onClickInsertRef={(srcNode) =>
-            setInsertRefTrigger((prev) => ({ seq: (prev?.seq || 0) + 1, nodeId: srcNode.id }))
-          }
-        />
+        {isImageColor && String(extra.cgTab || 'reference') === 'reference' && (
+          <FlowUnifiedInputStrip
+            nodeId={node.id}
+            upstreams={upstream}
+            allNodes={allNodes}
+            vaultMaterials={vaultMaterials}
+            accepts={allowedAccepts?.length ? allowedAccepts : ['IMAGE', 'VIDEO', 'AUDIO']}
+            onAddCanvasNode={onAddCanvasNode}
+            onAddMaterial={onAddMaterial}
+            onRemoveUpstream={onRemoveUpstream}
+            onClickInsertRef={(srcNode) =>
+              setInsertRefTrigger((prev) => ({ seq: (prev?.seq || 0) + 1, nodeId: srcNode.id }))
+            }
+          />
+        )}
         {renderControls()}
       </div>
 

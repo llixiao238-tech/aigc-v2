@@ -1226,3 +1226,369 @@ html[data-theme='dark'] .spm-root.wp-spm-darkroom {
     animation: none !important;
   }
 }
+
+/* ============================================================================
+   7. 项目文件夹卡片、面包屑与极简移入浮层（纯黑白暗房 · 零噪美学）
+   ============================================================================ */
+
+.wp-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wp-back-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: var(--wp-ink-2);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--wp-bd-hair);
+  flex-shrink: 0;
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+
+.wp-back-btn:hover {
+  color: var(--wp-ink-1);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--wp-bd-mid);
+}
+
+.wp-crumb-root {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--wp-ink-3);
+  white-space: nowrap;
+  transition: color 150ms ease;
+}
+
+.wp-crumb-root:hover {
+  color: var(--wp-ink-1);
+}
+
+.wp-crumb-slash {
+  color: rgba(255, 255, 255, 0.22);
+  user-select: none;
+  font-size: 14px;
+}
+
+.wp-crumb-folder {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 4px;
+  border-radius: 6px;
+  transition: background-color 150ms ease;
+}
+
+.wp-crumb-folder:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.wp-crumb-input {
+  width: 210px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--wp-surface);
+  border: 1px solid var(--wp-bd-strong);
+  color: var(--wp-ink-1);
+  font-family: var(--wp-font-brand);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+/* 建筑暗房胶片叠层背板：用空间厚度隐喻多画布容器，画幅零徽章 */
+.wp-folder-frame-wrap {
+  position: relative;
+}
+
+.wp-folder-plate {
+  position: absolute;
+  border-radius: 13px;
+  pointer-events: none;
+  transition: transform 280ms var(--wp-ease-expo), border-color 220ms ease, opacity 220ms ease;
+}
+
+.wp-folder-plate.mid {
+  inset: -4px 12px 10px 12px;
+  z-index: 0;
+  background: linear-gradient(180deg, #1b1b20 0%, #111114 40%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+}
+
+.wp-folder-plate.back {
+  inset: -8px 26px 18px 26px;
+  z-index: 0;
+  background: linear-gradient(180deg, #131317 0%, #0b0b0d 45%);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.wp-folder-card:hover .wp-folder-plate.mid {
+  transform: translateY(-2.5px);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.wp-folder-card:hover .wp-folder-plate.back {
+  transform: translateY(-5px);
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+.wp-folder-frame {
+  position: relative;
+  z-index: 1;
+}
+
+/* 拖拽画布悬停项目卡：叠层空间自然张开 + 光学白边 */
+.wp-folder-card.is-drop-target .wp-folder-plate.mid {
+  transform: translateY(-5px);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+.wp-folder-card.is-drop-target .wp-folder-plate.back {
+  transform: translateY(-9px);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+.wp-folder-card.is-drop-target .wp-folder-frame {
+  border-color: rgba(255, 255, 255, 0.82);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.2), 0 20px 52px rgba(0, 0, 0, 0.72);
+}
+
+.wp-folder-hero-media {
+  transition: transform 420ms var(--wp-ease-expo), opacity 180ms ease;
+}
+
+.wp-folder-card:hover .wp-folder-hero-media {
+  transform: scale(1.028);
+}
+
+/* 极细胶片刮擦微光轨：静置全透明，悬停划看多资产时淡入 */
+.wp-folder-scrub-rail {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 9px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+.wp-folder-scrub-rail.is-visible {
+  opacity: 1;
+}
+
+.wp-folder-scrub-seg {
+  flex: 1;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  transition: background-color 140ms ease, transform 140ms ease;
+}
+
+.wp-folder-scrub-seg.is-active {
+  background: rgba(255, 255, 255, 0.96);
+}
+
+/* 空项目纯黑暗房极简四格底纹（零图标、零文字） */
+.wp-folder-slate {
+  width: 100%;
+  height: 100%;
+  padding: 18%;
+  background: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.04), #0b0b0d 76%);
+  display: grid;
+  place-items: center;
+}
+
+.wp-folder-slate-grid {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 6px;
+  opacity: 0.45;
+  transition: opacity 260ms ease;
+}
+
+.wp-folder-card:hover .wp-folder-slate-grid {
+  opacity: 0.72;
+}
+
+.wp-folder-slate-grid span {
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.wp-card-inline-input {
+  width: 168px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--wp-surface);
+  border: 1px solid var(--wp-bd-strong);
+  color: var(--wp-ink-1);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+/* 极简项目选择指令板（无描述段落 · 紧凑 336px） */
+.wp-move-palette {
+  width: 336px;
+  padding: 14px;
+  border-radius: 16px;
+}
+
+.wp-move-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.wp-move-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--wp-ink-1);
+}
+
+.wp-folder-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 212px;
+  overflow-y: auto;
+  margin-bottom: 10px;
+}
+
+.wp-folder-picker-item {
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 9px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.86);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.wp-folder-picker-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.085);
+  color: #ffffff;
+}
+
+.wp-folder-picker-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wp-folder-picker-meta {
+  font-size: 11.5px;
+  color: var(--wp-ink-3);
+  flex-shrink: 0;
+}
+
+.wp-inline-create-folder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wp-bd-hair);
+}
+
+.wp-move-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--wp-bd-hair);
+  color: var(--wp-ink-1);
+  font-family: inherit;
+  font-size: 12.5px;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.wp-move-input:focus {
+  background: var(--wp-surface);
+  border-color: var(--wp-bd-strong);
+  outline: none;
+}
+
+.wp-move-input::placeholder {
+  color: var(--wp-ink-3);
+}
+
+.wp-move-submit {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--wp-inv-bg);
+  color: var(--wp-inv-ink);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.wp-move-submit:disabled {
+  opacity: 0.24;
+  cursor: not-allowed;
+}
+
+.wp-move-detach {
+  width: 100%;
+  height: 34px;
+  margin-top: 8px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border-top: 1px solid var(--wp-bd-hair);
+  color: var(--wp-ink-2);
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.wp-move-detach:hover:not(:disabled) {
+  color: var(--wp-ink-1);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.wp-trash-kind-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  margin-right: 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.86);
+  vertical-align: 1px;
+}

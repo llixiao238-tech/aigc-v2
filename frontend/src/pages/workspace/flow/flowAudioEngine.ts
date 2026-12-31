@@ -137,6 +137,8 @@ export class FlowAudioEngine {
   private workletNode: AudioWorkletNode | null = null
   private workletUrl: string | null = null
   private micPromise: Promise<void> | null = null
+  private micEpoch = 0
+  private lastSentCorpus = ''
 
   private softMuted = false
   private routerBusy = false
@@ -235,7 +237,7 @@ export class FlowAudioEngine {
         // Stale half-open connection detected: drop and let silent reconnect heal it
         traceFlow('engine', 'pong_timeout', { epoch, timeoutMs: PONG_TIMEOUT_MS }, true)
         this.closeWs(false)
-        if (!this.manualClose && (this.handsfreeRunning || this.hasActiveConsumer)) {
+        if (!this.manualClose && (this.handsfreeRunning || (this.hasActiveConsumer && !this.softMuted))) {
           this.scheduleReconnect()
         }
       }, PONG_TIMEOUT_MS)
@@ -243,8 +245,12 @@ export class FlowAudioEngine {
   }
 
   private closeWs(intentional = true) {
-    if (intentional) this.manualClose = true
+    if (intentional) {
+      this.manualClose = true
+      this.reconnectAttempts = 0
+    }
     this.wsEpoch += 1
+    this.lastSentCorpus = ''
     this.clearReconnectTimer()
     this.stopHeartbeat()
     this.wsReady = false
@@ -264,14 +270,24 @@ export class FlowAudioEngine {
   }
 
   private scheduleReconnect() {
-    if (this.manualClose || (!this.handsfreeRunning && !this.hasActiveConsumer)) return
-    if (this.reconnectAttempts >= RECONNECT_DELAYS_MS.length) return
+    if (this.manualClose || (!this.handsfreeRunning && (!this.hasActiveConsumer || this.softMuted))) return
+    if (this.reconnectAttempts >= RECONNECT_DELAYS_MS.length) {
+      const wasHandsFree = this.handsfreeRunning
+      traceFlow('engine', 'reconnect_exhausted', { attempts: this.reconnectAttempts, wasHandsFree }, true)
+      if (wasHandsFree) {
+        this.stopHandsFree()
+        this.releaseMic()
+        this.callbacks.onStatus?.('closed')
+        this.callbacks.onError('语音连接多次重试失败，已自动关闭自由麦，请重新开启')
+      }
+      return
+    }
     this.clearReconnectTimer()
     const delay = RECONNECT_DELAYS_MS[Math.min(this.reconnectAttempts, RECONNECT_DELAYS_MS.length - 1)]
     this.reconnectAttempts += 1
     this.reconnectTimer = globalThis.setTimeout(() => {
       this.reconnectTimer = null
-      if (this.manualClose || (!this.handsfreeRunning && !this.hasActiveConsumer)) return
+      if (this.manualClose || (!this.handsfreeRunning && (!this.hasActiveConsumer || this.softMuted))) return
       const silent = !this.handsfreeRunning || this.softMuted
       void this.ensureWs({ silent }).catch(() => {
         this.scheduleReconnect()
@@ -341,8 +357,10 @@ export class FlowAudioEngine {
         }
       }
     } else {
-      if (!this.isReady() && !this.manualClose) {
-        void this.ensureWs({ silent: true }).catch(() => {})
+      if (this.handsfreeRunning && !this.isReady() && !this.manualClose) {
+        void this.ensureWs({ silent: true }).catch(() => {
+          this.scheduleReconnect()
+        })
       }
       if (this.handsfreeRunning && this.speechRec) {
         try {
@@ -374,6 +392,7 @@ export class FlowAudioEngine {
     if (this.workletNode || this.stream || this.audioCtx) {
       this.releaseMic()
     }
+    const epoch = ++this.micEpoch
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -382,25 +401,70 @@ export class FlowAudioEngine {
         channelCount: 1,
       },
     })
-    const audioCtx = new AudioContext()
-    const workletUrl = URL.createObjectURL(new Blob([PCM_WORKLET_CODE], { type: 'application/javascript' }))
-    await audioCtx.audioWorklet.addModule(workletUrl)
-    const source = audioCtx.createMediaStreamSource(stream)
-    const workletNode = new AudioWorkletNode(audioCtx, 'pcm16-resampler')
-    workletNode.port.onmessage = (e) => {
-      const { pcm, rms } = e.data as { pcm?: ArrayBuffer; rms: number }
-      this.handleWorkletFrame(pcm, rms)
+    if (epoch !== this.micEpoch) {
+      stream.getTracks().forEach((t) => {
+        try {
+          t.stop()
+        } catch {
+          // ignore
+        }
+      })
+      return
     }
-    source.connect(workletNode)
 
-    this.stream = stream
-    this.audioCtx = audioCtx
-    this.workletNode = workletNode
-    this.workletUrl = workletUrl
-    traceFlow('engine', 'mic_ready', {
-      micMs: Math.round(performance.now() - tMicStart),
-      sampleRate: audioCtx.sampleRate,
-    }, true)
+    let audioCtx: AudioContext | null = null
+    let workletUrl: string | null = null
+    try {
+      audioCtx = new AudioContext()
+      workletUrl = URL.createObjectURL(new Blob([PCM_WORKLET_CODE], { type: 'application/javascript' }))
+      await audioCtx.audioWorklet.addModule(workletUrl)
+      if (epoch !== this.micEpoch) {
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop()
+          } catch {
+            // ignore
+          }
+        })
+        void audioCtx.close().catch(() => {})
+        return
+      }
+      const source = audioCtx.createMediaStreamSource(stream)
+      const workletNode = new AudioWorkletNode(audioCtx, 'pcm16-resampler')
+      workletNode.port.onmessage = (e) => {
+        const { pcm, rms } = e.data as { pcm?: ArrayBuffer; rms: number }
+        this.handleWorkletFrame(pcm, rms)
+      }
+      source.connect(workletNode)
+
+      this.stream = stream
+      this.audioCtx = audioCtx
+      this.workletNode = workletNode
+      traceFlow('engine', 'mic_ready', {
+        micMs: Math.round(performance.now() - tMicStart),
+        sampleRate: audioCtx.sampleRate,
+      }, true)
+    } catch (err) {
+      stream.getTracks().forEach((t) => {
+        try {
+          t.stop()
+        } catch {
+          // ignore
+        }
+      })
+      if (audioCtx) {
+        void audioCtx.close().catch(() => {})
+      }
+      throw err
+    } finally {
+      if (workletUrl) {
+        try {
+          URL.revokeObjectURL(workletUrl)
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 
   private emitLevelThrottled(val: number) {
@@ -613,6 +677,7 @@ export class FlowAudioEngine {
    * 仅释放麦克风硬件（消除浏览器红点），不销毁 WebSocket 状态管理。
    */
   releaseMic(): void {
+    this.micEpoch += 1
     this.preRollRing = []
     this.speakingNow = false
     this.silenceStartMs = 0
@@ -786,16 +851,19 @@ export class FlowAudioEngine {
         }
 
         if (type === 'session.updated') {
+          const wasReady = this.wsReady
           this.wsReady = true
           this.wsReadyMs = performance.now()
           this.reconnectAttempts = 0
-          this.startHeartbeat(epoch)
-          traceFlow('engine', 'ws_ready', {
-            createdMs: this.wsCreatedMs ? Math.round(this.wsCreatedMs - this.connectStartMs) : -1,
-            readyMs: Math.round(this.wsReadyMs - this.connectStartMs),
-            silent,
-            pendingFlushed: this.pendingAudioQueue.length,
-          }, true)
+          if (!wasReady) {
+            this.startHeartbeat(epoch)
+            traceFlow('engine', 'ws_ready', {
+              createdMs: this.wsCreatedMs ? Math.round(this.wsCreatedMs - this.connectStartMs) : -1,
+              readyMs: Math.round(this.wsReadyMs - this.connectStartMs),
+              silent,
+              pendingFlushed: this.pendingAudioQueue.length,
+            }, true)
+          }
           // 冲刷握手期间暂存的音频块（PTT 与自由麦共用）
           if (this.pendingAudioQueue.length > 0 && ws.readyState === WebSocket.OPEN) {
             while (this.pendingAudioQueue.length > 0) {
@@ -812,7 +880,9 @@ export class FlowAudioEngine {
               this.sendWs({ type: 'input_audio_buffer.commit' })
             }
           }
-          this.callbacks.onStatus?.('ready')
+          if (!wasReady) {
+            this.callbacks.onStatus?.('ready')
+          }
           finishResolve()
           return
         }
@@ -837,7 +907,7 @@ export class FlowAudioEngine {
           finishReject(new Error('ASR 连接已关闭'))
           return
         }
-        if (!this.manualClose && (this.handsfreeRunning || this.hasActiveConsumer)) {
+        if (!this.manualClose && (this.handsfreeRunning || (this.hasActiveConsumer && !this.softMuted))) {
           this.scheduleReconnect()
         }
       }
@@ -956,11 +1026,23 @@ export class FlowAudioEngine {
   }
 
   /**
+   * 当项目切换或画布节点/素材标题变化时，热同步已就绪 ASR 会话的热词词表（零重连）。
+   */
+  syncHotwordCorpus(): void {
+    if (!this.ws || !this.wsReady || this.ws.readyState !== WebSocket.OPEN) return
+    if (this.speakingNow || this.activePtt || this.pttWanted) return
+    const corpus = this.callbacks.getCorpusText?.()?.trim() || ''
+    if (corpus === this.lastSentCorpus) return
+    this.sendUnifiedSessionUpdate(this.ws)
+  }
+
+  /**
    * 策略 A：双模式统一使用 turn_detection: null，切模式 0ms 零重连，零静音计费。
    */
   private sendUnifiedSessionUpdate(ws: WebSocket) {
     if (ws.readyState !== WebSocket.OPEN) return
-    const corpus = this.callbacks.getCorpusText?.()?.trim()
+    const corpus = this.callbacks.getCorpusText?.()?.trim() || ''
+    this.lastSentCorpus = corpus
     const transcription: Record<string, any> = { language: 'zh' }
     if (corpus) {
       transcription.corpus = { text: corpus }
@@ -988,6 +1070,8 @@ export class FlowAudioEngine {
   async startPtt(useBrowserFallback = false): Promise<void> {
     this.mode = 'ptt'
     this.softMuted = false
+    this.manualClose = false
+    this.reconnectAttempts = 0
     this.pttWanted = true
     this.pttChunksSent = 0
     this.pttCommitOnReady = false
@@ -1063,6 +1147,7 @@ export class FlowAudioEngine {
     this.mode = 'handsfree'
     this.softMuted = false
     this.manualClose = false
+    this.reconnectAttempts = 0
     this.handsfreeRunning = true
     this.speakingNow = false
     this.silenceStartMs = 0
@@ -1083,7 +1168,13 @@ export class FlowAudioEngine {
       this.callbacks.onStatus?.('connecting')
     }
     // 并行拉起麦克风与 WebSocket（已热备时 0ms 直接返回，不闪“正在连接”）
-    await Promise.all([this.ensureMic(), this.ensureWs({ silent: alreadyWarm })])
+    try {
+      await Promise.all([this.ensureMic(), this.ensureWs({ silent: alreadyWarm })])
+    } catch (err) {
+      this.stopHandsFree()
+      this.releaseMic()
+      throw err
+    }
     if (!this.handsfreeRunning) return
     if (this.isReady()) {
       this.callbacks.onStatus?.('ready')
@@ -1154,6 +1245,18 @@ export class FlowAudioEngine {
     rec.start()
   }
 
+  /** 消费者卸载/切离路由时的彻底回收：停自由麦与 PTT、关闭 WS 与 20s 心跳、立即释放麦克风 */
+  detachSession(): void {
+    this.activePtt = false
+    this.pttWanted = false
+    this.pttChunksSent = 0
+    this.pttCommitOnReady = false
+    this.pendingAudioQueue = []
+    this.stopHandsFree()
+    this.closeWs(true)
+    this.releaseMic()
+  }
+
   dispose() {
     this.activePtt = false
     this.pttWanted = false
@@ -1174,7 +1277,7 @@ export class FlowAudioEngine {
 
 // ============================================================
 // 全局常驻单例消费者管理（脱离 React 路由与 StrictMode 生命周期）
-// 离开画布 → Soft-Mute 软静音（保留 WS + 麦克风热备 5 分钟，切回 0ms 瞬开）
+// 离开画布 → 显式停麦、释放麦克风硬件并关闭 WS 与 20s 心跳，杜绝幽灵热麦与后台无限重连
 // ============================================================
 
 let sharedEngine: FlowAudioEngine | null = null
@@ -1207,7 +1310,7 @@ export function attachFlowAudioConsumer(callbacks: FlowAudioCallbacks): {
     sharedEngine.setCallbacks(callbacks)
   }
   sharedEngine.setActiveConsumer(true)
-  sharedEngine.setSoftMuted(false)
+  // 不盲目 setSoftMuted(false)：仅由新挂载 UI 显式调用 startHandsFree / startPtt 时解除静音
 
   if (!beforeUnloadBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     beforeUnloadBound = true
@@ -1226,18 +1329,13 @@ export function attachFlowAudioConsumer(callbacks: FlowAudioCallbacks): {
     detach: () => {
       if (detached) return
       detached = true
-      // 仅当前活跃消费者卸载时才执行软静音与热备计时（防止 StrictMode 双挂载误伤新消费者）
+      // 仅当前活跃消费者卸载时才执行彻底停麦、断 WS 与清心跳（防止 StrictMode 双挂载误伤新消费者）
       if (activeConsumerId !== myId) return
+      clearIdleMicTimer()
       engine.setActiveConsumer(false)
       engine.setSoftMuted(true)
       engine.setCallbacks(NOOP_CALLBACKS)
-      clearIdleMicTimer()
-      idleMicReleaseTimer = globalThis.setTimeout(() => {
-        idleMicReleaseTimer = null
-        if (activeConsumerId === myId && sharedEngine === engine) {
-          engine.releaseMic()
-        }
-      }, idleMicReleaseMs)
+      engine.detachSession()
     },
   }
 }

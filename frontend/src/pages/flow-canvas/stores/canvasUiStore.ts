@@ -40,6 +40,10 @@ interface CanvasUiState {
   webcamDestination: 'canvas' | 'vault'
   webcamModalOpen: boolean
 
+  /** 动画角色 200 款发型三视图图鉴 */
+  hairstyleLibOpen: boolean
+  hairstyleLibPos: { x: number; y: number } | null
+
   /** 无框沉浸式空间精修画板 */
   spatialEditorNodeId: string | null
 
@@ -82,6 +86,8 @@ interface CanvasUiState {
 
   openWebcamCapture: (targetNodeId?: string | null, destination?: 'canvas' | 'vault') => void
   closeWebcamCapture: () => void
+  openHairstyleLib: (pos?: { x: number; y: number } | null) => void
+  closeHairstyleLib: () => void
   openSpatialEditor: (nodeId: string | null) => void
   requestSpatialMask: (nodeId: string) => void
   clearSpatialMaskRequest: () => void
@@ -122,6 +128,9 @@ export const useCanvasUiStore = create<CanvasUiState>((set, get) => ({
   webcamTargetNodeId: null,
   webcamDestination: 'canvas',
   webcamModalOpen: false,
+
+  hairstyleLibOpen: false,
+  hairstyleLibPos: null,
   spatialEditorNodeId: null,
   spatialMaskRequest: null,
 
@@ -229,6 +238,9 @@ export const useCanvasUiStore = create<CanvasUiState>((set, get) => ({
     set({ webcamModalOpen: false, webcamTargetNodeId: null, webcamDestination: 'canvas' }),
   openSpatialEditor: (nodeId) =>
     set({ spatialEditorNodeId: nodeId, contextMenu: null, addNodeMenu: null }),
+  openHairstyleLib: (pos = null) =>
+    set({ hairstyleLibOpen: true, hairstyleLibPos: pos, contextMenu: null, addNodeMenu: null }),
+  closeHairstyleLib: () => set({ hairstyleLibOpen: false, hairstyleLibPos: null }),
   requestSpatialMask: (nodeId) =>
     set((s) => ({
       spatialMaskRequest: { nodeId, seq: (s.spatialMaskRequest?.seq || 0) + 1 },
@@ -253,18 +265,40 @@ export const useCanvasUiStore = create<CanvasUiState>((set, get) => ({
 
   setBrightVideoUnderDock: (on) => set({ brightVideoUnderDock: on }),
 
-  resetTransientUi: () =>
+  resetTransientUi: () => {
+    if (toastTimer != null) {
+      window.clearTimeout(toastTimer)
+      toastTimer = null
+    }
+    if (vaultLocateTimer != null) {
+      window.clearTimeout(vaultLocateTimer)
+      vaultLocateTimer = null
+    }
     set({
+      vaultDrawerOpen: false,
+      vaultSearch: '',
+      vaultFolderId: null,
+      vaultHighlightId: null,
+      timelineOpen: false,
+      activeEditId: null,
+      pendingTimelineQueue: [],
+      pendingTimelineNodeIds: [],
+      pendingTimelineAction: null,
       contextMenu: null,
       addNodeMenu: null,
       confirmDialog: null,
+      toastMsg: null,
       heroPreviewNodeId: null,
       heroPreviewQueueIds: [],
       heroCompareNodeIds: [],
       webcamModalOpen: false,
       webcamTargetNodeId: null,
+      webcamDestination: 'canvas',
+      hairstyleLibOpen: false,
+      hairstyleLibPos: null,
       spatialEditorNodeId: null,
       spatialMaskRequest: null,
       hoveredNodeId: null,
-    }),
+    })
+  },
 }))

@@ -1,6 +1,7 @@
+import type { ReactNode } from 'react'
 import { resolveMediaUrl } from '../../../lib/mediaUrl'
 import type { ModalityKind } from '../../workspace/atomicTools'
-import type { WorkspaceNode } from '../../workspace/types'
+import type { VideoGenMode, WorkspaceNode } from '../../workspace/types'
 import type { FlowCanvasNode } from '../types'
 import { FlowSlotVaultPicker } from './FlowNodePopovers'
 import { SculptCloseIcon } from './FlowSculptIcons'
@@ -13,10 +14,14 @@ interface Props {
   allNodes: FlowCanvasNode[]
   vaultMaterials: WorkspaceNode[]
   accepts: ModalityKind[]
+  /** 视频生成模式（首帧 / 首尾帧时自动标注槽位角色并约束上限） */
+  videoMode?: VideoGenMode
   onAddCanvasNode: (picked: FlowCanvasNode) => void
   onAddMaterial: (mat: WorkspaceNode) => void
   onRemoveUpstream: (srcId: string) => void
   onClickInsertRef: (srcNode: FlowCanvasNode) => void
+  /** 同行右侧操作位（如导演空间光圈按钮） */
+  trailingAction?: ReactNode
 }
 
 /**
@@ -32,64 +37,91 @@ export default function FlowUnifiedInputStrip({
   allNodes,
   vaultMaterials,
   accepts,
+  videoMode,
   onAddCanvasNode,
   onAddMaterial,
   onRemoveUpstream,
   onClickInsertRef,
+  trailingAction,
 }: Props) {
   const excludeIds = new Set([nodeId, ...upstreams.map((u) => u.id)])
+  const imageUpstreams = upstreams.filter((u) => u.kind === 'IMAGE')
+  const hideAddBtn =
+    accepts.length === 0 ||
+    (videoMode === 'first-frame' && imageUpstreams.length >= 1) ||
+    (videoMode === 'first-last-frame' && imageUpstreams.length >= 2)
+
+  let imgRoleSeq = 0
 
   return (
     <div className="fc-unified-inputs" onMouseDown={(e) => e.stopPropagation()}>
-      {upstreams.map((u) => {
-        const thumbUrl = u.outputUrl ? resolveMediaUrl(u.outputUrl) : ''
-        return (
-          <div
-            key={u.id}
-            className="fc-uinput-chip"
-            draggable
-            title={`${u.title}（拖入或点击引用）`}
-            onDragStart={(e) => {
-              e.stopPropagation()
-              e.dataTransfer.setData(FLOW_REF_DRAG_MIME, u.id)
-              e.dataTransfer.effectAllowed = 'copy'
-            }}
-            onClick={(e) => {
-              e.stopPropagation()
-              onClickInsertRef(u)
-            }}
-          >
-            {thumbUrl && u.kind === 'VIDEO' ? (
-              <video src={thumbUrl} muted playsInline preload="metadata" draggable={false} />
-            ) : thumbUrl ? (
-              <img src={thumbUrl} alt={u.title} draggable={false} />
-            ) : (
-              <span className="fc-uinput-txt">{u.title.slice(0, 2)}</span>
-            )}
-            <button
-              type="button"
-              className="fc-uinput-rm"
-              aria-label="断开接入"
-              title="断开"
+      <div className="fc-uinput-list">
+        {upstreams.map((u) => {
+          const thumbUrl = u.outputUrl ? resolveMediaUrl(u.outputUrl) : ''
+          let roleBadge: string | null = null
+          let isIgnored = false
+          if (u.kind === 'IMAGE' && (videoMode === 'first-frame' || videoMode === 'first-last-frame')) {
+            if (imgRoleSeq === 0) roleBadge = '首帧'
+            else if (imgRoleSeq === 1 && videoMode === 'first-last-frame') roleBadge = '尾帧'
+            else isIgnored = true
+            imgRoleSeq += 1
+          }
+          const chipTitle = isIgnored
+            ? `${u.title}（${videoMode === 'first-frame' ? '当前为首帧模式，此图不参与生成' : '首尾帧模式仅取前 2 张，此图不参与生成'}）`
+            : `${roleBadge ? `[${roleBadge}] ` : ''}${u.title}（拖入或点击引用）`
+          return (
+            <div
+              key={u.id}
+              className={`fc-uinput-chip ${isIgnored ? 'is-ignored' : ''}`}
+              draggable
+              title={chipTitle}
+              onDragStart={(e) => {
+                e.stopPropagation()
+                e.dataTransfer.setData(FLOW_REF_DRAG_MIME, u.id)
+                e.dataTransfer.effectAllowed = 'copy'
+              }}
               onClick={(e) => {
                 e.stopPropagation()
-                onRemoveUpstream(u.id)
+                onClickInsertRef(u)
               }}
             >
-              <SculptCloseIcon size={9} />
-            </button>
-          </div>
-        )
-      })}
+              {thumbUrl && u.kind === 'VIDEO' ? (
+                <video src={thumbUrl} muted playsInline preload="metadata" draggable={false} />
+              ) : thumbUrl ? (
+                <img src={thumbUrl} alt={u.title} draggable={false} />
+              ) : (
+                <span className="fc-uinput-txt">{u.title.slice(0, 2)}</span>
+              )}
+              {roleBadge && <span className="fc-uinput-role">{roleBadge}</span>}
+              <button
+                type="button"
+                className="fc-uinput-rm"
+                aria-label="断开接入"
+                title="断开"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onRemoveUpstream(u.id)
+                }}
+              >
+                <SculptCloseIcon size={9} />
+              </button>
+            </div>
+          )
+        })}
 
-      <FlowSlotVaultPicker
-        accepts={accepts}
-        vaultMaterials={vaultMaterials}
-        canvasNodes={allNodes}
-        excludeNodeIds={excludeIds}
-        onPickCanvasNode={onAddCanvasNode}
-        onPickMaterial={onAddMaterial}
-      />
+        {!hideAddBtn && (
+          <FlowSlotVaultPicker
+            accepts={accepts}
+            vaultMaterials={vaultMaterials}
+            canvasNodes={allNodes}
+            excludeNodeIds={excludeIds}
+            onPickCanvasNode={onAddCanvasNode}
+            onPickMaterial={onAddMaterial}
+          />
+        )}
+      </div>
+
+      {trailingAction && <div className="fc-uinput-trailing">{trailingAction}</div>}
     </div>
   )
 }

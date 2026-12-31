@@ -19,6 +19,7 @@ import { resolveMediaUrl } from '../../lib/mediaUrl'
 import {
   type AgentRefGroupKey,
   type AgentRefPreset,
+  type CustomLightingPrompt,
   type HomeUserRef,
 } from './homeData'
 import {
@@ -47,6 +48,9 @@ interface HomeComposerProps {
   agentRefIds: string[]
   onToggleAgentRef: (id: string) => void
   onRemoveAgentRef: (id: string) => void
+  onClearAgentRefs?: () => void
+  customLightingPrompt?: CustomLightingPrompt | null
+  onApplyCustomLighting?: (compiled: CustomLightingPrompt | null) => void
   onToggleDemoAsUserRef: (ref: HomeUserRef) => void
   onFuseAgentRefs?: () => void
   canRevertFuse?: boolean
@@ -86,6 +90,9 @@ export default function HomeComposer({
   agentRefIds,
   onToggleAgentRef,
   onRemoveAgentRef,
+  onClearAgentRefs,
+  customLightingPrompt = null,
+  onApplyCustomLighting,
   onToggleDemoAsUserRef,
   onFuseAgentRefs,
   canRevertFuse = false,
@@ -136,7 +143,11 @@ export default function HomeComposer({
 
   const userRefUrls = useMemo(() => new Set(userRefs.map((r) => r.url)), [userRefs])
 
-  const hasAnyContent = prompt.trim().length > 0 || userRefs.length > 0 || agentRefIds.length > 0
+  const hasAnyContent =
+    prompt.trim().length > 0 ||
+    userRefs.length > 0 ||
+    agentRefIds.length > 0 ||
+    Boolean(customLightingPrompt)
 
   // 卡片点击载入时触发一次极克制的纯白光学脉冲反馈
   useEffect(() => {
@@ -483,11 +494,43 @@ export default function HomeComposer({
                       </div>
                     )
                   })}
+                  {customLightingPrompt && (
+                    <div
+                      className="fh-agent-sq-tile"
+                      title={`自定义 3D 光影（方位 ${customLightingPrompt.params.azimuth}° · 俯仰 ${customLightingPrompt.params.elevation}°）`}
+                      onClick={() => {
+                        setAgentGroup('light')
+                        setAgentDetailPresetId(null)
+                        setOpenPop('agentRef')
+                      }}
+                    >
+                      <img
+                        src="/relight-stage/portrait/albedo.webp"
+                        alt="自定义 3D 光影"
+                        loading="lazy"
+                        decoding="async"
+                        draggable={false}
+                      />
+                      {onApplyCustomLighting && (
+                        <button
+                          type="button"
+                          className="fh-agent-sq-rm"
+                          aria-label="移除自定义 3D 光影"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onApplyCustomLighting(null)
+                          }}
+                        >
+                          <X size={9} strokeWidth={2.6} />
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <button
                     type="button"
                     className={`fh-agent-menu-btn ${openPop === 'agentRef' ? 'is-open' : ''}`}
-                    title="打开 10 维影视风格词库"
-                    aria-label="打开专业影像词库"
+                    title="打开导演空间（5+1 影视原子词库与 3D 实景打光台）"
+                    aria-label="打开导演空间"
                     aria-expanded={openPop === 'agentRef'}
                     aria-haspopup="dialog"
                     onMouseEnter={() => {
@@ -536,7 +579,7 @@ export default function HomeComposer({
                     <span>还原原句</span>
                   </button>
                 )}
-                {agentRefIds.length > 0 && onFuseAgentRefs && (
+                {(agentRefIds.length > 0 || Boolean(customLightingPrompt)) && onFuseAgentRefs && (
                   <button
                     type="button"
                     className="fh-fuse-btn"
@@ -627,7 +670,7 @@ export default function HomeComposer({
         </div>
       </div>
 
-      {/* 大画幅居中二级 / 三级影像词库界面（按需懒加载，未打开时不下载 436 条词库与组件代码） */}
+      {/* 全屏「导演空间」入口（按需懒加载，首页/画布共用统一 5+1 体系与 3D 实景打光台） */}
       {openPop === 'agentRef' && (
         <Suspense fallback={null}>
           <HomeAgentRefMenu
@@ -637,9 +680,13 @@ export default function HomeComposer({
             initialDetailPresetId={agentDetailPresetId}
             selectedIds={agentRefIds}
             onTogglePreset={onToggleAgentRef}
+            onClearSelected={onClearAgentRefs}
             userRefUrls={userRefUrls}
             onToggleDemoAsUserRef={onToggleDemoAsUserRef}
             currentModality={mediaKind}
+            customLightingPrompt={customLightingPrompt}
+            onApplyCustomLighting={onApplyCustomLighting}
+            onToast={onToast}
             onClose={() => {
               setOpenPop(null)
               setAgentDetailPresetId(null)

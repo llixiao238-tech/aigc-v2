@@ -41,6 +41,7 @@ public class WorkspaceNodeController {
 
     private final WorkspaceNodeService workspaceNodeService;
     private final WorkspaceWorkflowService workspaceWorkflowService;
+    private final WorkspaceWorkflowCliService workspaceWorkflowCliService;
     private final WorkflowSseHub workflowSseHub;
     private final ProjectAccessGuard guard;
 
@@ -106,6 +107,22 @@ public class WorkspaceNodeController {
         return workspaceWorkflowService.uploadEphemeral(projectId, file);
     }
 
+    /** 上传纯净画布截图封面（离屏 16:9 适配渲染，无四周按钮） */
+    @PostMapping("/cover")
+    public Map<String, Object> uploadCanvasCover(@PathVariable Long projectId,
+                                                 @RequestParam("file") MultipartFile file) {
+        guard.checkProject(projectId);
+        return workspaceNodeService.updateCanvasCover(projectId, file);
+    }
+
+    /** 清空画布封面 */
+    @DeleteMapping("/cover")
+    public Map<String, Object> clearCanvasCover(@PathVariable Long projectId) {
+        guard.checkProject(projectId);
+        workspaceNodeService.clearCanvasCover(projectId);
+        return Map.of("ok", true);
+    }
+
     @PostMapping("/edits/{editId}/export-video")
     public ResponseEntity<StreamingResponseBody> exportEditVideo(@PathVariable Long projectId, @PathVariable Long editId) {
         guard.checkProject(projectId);
@@ -126,6 +143,12 @@ public class WorkspaceNodeController {
             }
         };
         return ResponseEntity.ok().headers(headers).body(body);
+    }
+
+    @PostMapping("/edits/{editId}/render-to-canvas")
+    public Map<String, Object> renderEditToCanvas(@PathVariable Long projectId, @PathVariable Long editId) {
+        guard.checkProject(projectId);
+        return workspaceNodeService.renderEditVideoToCanvas(projectId, editId);
     }
 
     @PostMapping("/edits/{editId}/export-jianying")
@@ -202,6 +225,45 @@ public class WorkspaceNodeController {
                                                  HttpServletRequest httpReq) {
         guard.checkProject(projectId);
         return workspaceWorkflowService.runCanvasToolNode(projectId, currentUserId(httpReq), req);
+    }
+
+    @GetMapping("/workflow/digest")
+    public Map<String, Object> getWorkflowDigest(@PathVariable Long projectId,
+                                                 HttpServletRequest httpReq) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowCliService.getDigest(projectId, currentUserId(httpReq));
+    }
+
+    @GetMapping("/workflow/inspect")
+    public Map<String, Object> inspectWorkflowTargets(@PathVariable Long projectId,
+                                                      @RequestParam("ids") List<String> ids,
+                                                      HttpServletRequest httpReq) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowCliService.inspect(projectId, currentUserId(httpReq), ids);
+    }
+
+    @PostMapping("/workflow/ops")
+    public Map<String, Object> applyWorkflowOps(@PathVariable Long projectId,
+                                                @RequestBody WorkspaceWorkflowCliDtos.WorkflowOpsRequest req,
+                                                HttpServletRequest httpReq) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowCliService.applyOps(projectId, currentUserId(httpReq), req);
+    }
+
+    @PostMapping("/workflow/run-nodes")
+    public Map<String, Object> runWorkflowNodes(@PathVariable Long projectId,
+                                                @RequestBody WorkspaceWorkflowCliDtos.RunNodesRequest req,
+                                                HttpServletRequest httpReq) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowCliService.runNodes(projectId, currentUserId(httpReq), req);
+    }
+
+    @PostMapping("/workflow/build-timeline")
+    public Map<String, Object> buildWorkflowTimeline(@PathVariable Long projectId,
+                                                     @RequestBody WorkspaceWorkflowCliDtos.BuildTimelineRequest req,
+                                                     HttpServletRequest httpReq) {
+        guard.checkProject(projectId);
+        return workspaceWorkflowCliService.buildTimeline(projectId, currentUserId(httpReq), req);
     }
 
     @PostMapping("/nodes/{nodeId}/save-to-library")

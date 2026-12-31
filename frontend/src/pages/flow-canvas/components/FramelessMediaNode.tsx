@@ -6,14 +6,20 @@ import { getMaxAutoTextCardHeight, useCanvasGraphStore } from '../stores/canvasG
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { useCanvasVaultStore } from '../stores/canvasVaultStore'
 import type { FlowCanvasNode } from '../types'
+import { computeAspectBalancedBounds } from '../utils/worldGeometry'
+import { getCachedVideoPoster, requestVideoPoster, type VideoPosterEntry } from '../utils/videoPosterCache'
 import { findGalleryItemRecipeAsync } from '../utils/gallerySearch'
+import { mediaAspect } from '../../workspace/mediaRatios'
 import { getVaultPointerId } from '../utils/nodeDerivation'
 import AudioInlinePlayer from './AudioInlinePlayer'
 import DarkroomMarkdownView from './DarkroomMarkdownView'
+import DarkroomTableEditor from './DarkroomTableEditor'
 import NodeResizeCorners from './NodeResizeCorners'
+import { isTableLikeNode } from '../utils/tableDataUtils'
 import VideoInlineScrubber, { pauseNodeMedia } from './VideoInlineScrubber'
 import {
   FlatAudioModIcon,
+  FlatDocumentModIcon,
   FlatImageModIcon,
   FlatVideoModIcon,
   SculptAudioIcon,
@@ -49,6 +55,7 @@ function FramelessMediaNode({
     swapSourceMaterial,
     addTextNode,
     updateNode,
+    updateTableData,
     pushUndo,
   } = useCanvasGraphStore(
     useShallow((s) => ({
@@ -59,6 +66,7 @@ function FramelessMediaNode({
       swapSourceMaterial: s.swapSourceMaterial,
       addTextNode: s.addTextNode,
       updateNode: s.updateNode,
+      updateTableData: s.updateTableData,
       pushUndo: s.pushUndo,
     })),
   )
@@ -68,6 +76,8 @@ function FramelessMediaNode({
     candidateNum,
     isDanger,
     isSearchHit,
+    recentEdit,
+    clearNodeEdit,
     recordPointerHover,
     setFocusNodeId,
   } = useCanvasFlowStore(
@@ -77,6 +87,8 @@ function FramelessMediaNode({
       candidateNum: s.candidateBadges[node.id],
       isDanger: s.dangerPreviewIds.includes(node.id),
       isSearchHit: s.searchHighlightIds.includes(node.id),
+      recentEdit: s.recentNodeEdits[node.id],
+      clearNodeEdit: s.clearNodeEdit,
       recordPointerHover: s.recordPointerHover,
       setFocusNodeId: s.setFocusNodeId,
     })),
@@ -89,13 +101,42 @@ function FramelessMediaNode({
     })),
   )
 
-  const textCardRef = useRef<HTMLDivElement | null>(null)
+  const nodeRef = useRef<HTMLDivElement | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const vpDownRef = useRef<{ x: number; y: number } | null>(null)
+  const titleInputRef = useRef<HTMLInputElement | null>(null)
+  const nameDownRef = useRef<{ x: number; y: number } | null>(null)
   const editUndoPushedRef = useRef(false)
   const [scanAnim, setScanAnim] = useState(false)
-  const [editingText, setEditingText] = useState(false)
+  const [editTarget, setEditTarget] = useState<'title' | 'body' | null>(null)
+  const editingText = editTarget !== null
   const [naturalAspect, setNaturalAspect] = useState<number | null>(null)
   const prevUrlRef = useRef(node.outputUrl)
+  const [videoActive, setVideoActive] = useState(false)
+  const autoPlayOnMountRef = useRef(false)
+  const videoIdleTimerRef = useRef<number | null>(null)
+  const [videoPoster, setVideoPoster] = useState<VideoPosterEntry | null>(() =>
+    node.kind === 'VIDEO' && node.outputUrl ? getCachedVideoPoster(resolveMediaUrl(node.outputUrl)) : null,
+  )
+
+  useEffect(() => {
+    if (!editTarget) return
+    const onOutsideMouseDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null
+      if (!target) return
+      if (editTarget === 'title') {
+        if (titleInputRef.current?.contains(target)) return
+        setEditTarget(null)
+        editUndoPushedRef.current = false
+        return
+      }
+      if (nodeRef.current?.contains(target)) return
+      setEditTarget(null)
+      editUndoPushedRef.current = false
+    }
+    window.addEventListener('mousedown', onOutsideMouseDown, true)
+    return () => window.removeEventListener('mousedown', onOutsideMouseDown, true)
+  }, [editTarget])
 
   useEffect(() => {
     setNaturalAspect(null)
@@ -121,18 +162,71 @@ function FramelessMediaNode({
   useEffect(() => {
     if (isOffscreen && node.kind === 'VIDEO') {
       pauseNodeMedia(node.id)
+      setVideoActive(false)
     }
   }, [isOffscreen, node.id, node.kind])
 
+  useEffect(() => {
+    return () => {
+      if (videoIdleTimerRef.current != null) {
+        window.clearTimeout(videoIdleTimerRef.current)
+        videoIdleTimerRef.current = null
+      }
+    }
+  }, [])
+
   const vaultId = getVaultPointerId(node)
-  const width = node.w || (node.kind === 'DOCUMENT' ? 360 : node.draft ? 340 : 380)
+  const isTextDoc = node.kind === 'DOCUMENT'
+  const mediaAspectRatio =
+    naturalAspect || (node.params?.ratio ? mediaAspect(node.params.ratio) : 16 / 9)
+  const balancedBounds = computeAspectBalancedBounds(mediaAspectRatio)
+  const width =
+    node.w ||
+    (isTextDoc ? 360 : node.kind === 'AUDIO' ? (node.draft ? 340 : 380) : balancedBounds.defaultW)
   const mediaUrl = node.outputUrl
-    ? resolveMediaUrl(node.outputUrl, node.kind === 'IMAGE' ? { w: 1280, kind: 'image' } : undefined)
+    ? resolveMediaUrl(node.outputUrl, node.kind === 'IMAGE' ? { w: 960, kind: 'image' } : undefined)
     : ''
   const cullMedia = isOffscreen && !selected && !isDragging
-  const isTextDoc = node.kind === 'DOCUMENT'
+
+  useEffect(() => {
+    if (node.kind !== 'VIDEO' || !mediaUrl || cullMedia) return
+    let cancelled = false
+    const cached = getCachedVideoPoster(mediaUrl)
+    if (cached) {
+      setVideoPoster(cached)
+      if (cached.aspect > 0) setNaturalAspect(cached.aspect)
+      if (cached.duration > 0 && node.mediaDurationSec !== cached.duration) {
+        updateNode(node.id, { mediaDurationSec: cached.duration }, { skipUndo: true })
+      }
+      return
+    }
+    void requestVideoPoster(mediaUrl).then((entry) => {
+      if (cancelled) return
+      setVideoPoster(entry)
+      if (entry.aspect > 0) setNaturalAspect(entry.aspect)
+      if (entry.duration > 0 && node.mediaDurationSec !== entry.duration) {
+        updateNode(node.id, { mediaDurationSec: entry.duration }, { skipUndo: true })
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [node.kind, node.id, node.mediaDurationSec, mediaUrl, cullMedia, updateNode])
+
+  const shouldMountLiveVideo =
+    node.kind === 'VIDEO' && Boolean(mediaUrl) && !cullMedia && (videoActive || Boolean(videoPoster?.failed))
+
+  useEffect(() => {
+    if (!shouldMountLiveVideo || !autoPlayOnMountRef.current) return
+    autoPlayOnMountRef.current = false
+    const v = videoRef.current
+    if (v && v.paused) {
+      void v.play().catch(() => {})
+    }
+  }, [shouldMountLiveVideo])
+  const isStructuredTable = isTextDoc && isTableLikeNode(node)
   const framelessCaption = !isTextDoc && node.kind !== 'AUDIO' ? (node.caption || '').trim() : ''
-  const showTopHead = !isTextDoc && !framelessCaption
+  const showTopHead = isTextDoc || !framelessCaption
   const textBody = node.content ?? node.excerpt ?? ''
   const hasExplicitTextH = isTextDoc && typeof node.h === 'number' && node.h > 0
   const textCardStyle = isTextDoc
@@ -154,12 +248,22 @@ function FramelessMediaNode({
     if (mat) swapSourceMaterial(node.id, mat)
   }
 
+  const hasGranularEdit = Boolean(
+    recentEdit &&
+      ((isStructuredTable && (recentEdit.changedCells?.length || recentEdit.addedRows?.length || recentEdit.changedRows?.length)) ||
+        (isTextDoc && !isStructuredTable && recentEdit.prevText != null)),
+  )
+
   return (
     <div
+      ref={nodeRef}
       id={`fcnode_${node.id}`}
+      data-nw={width}
       className={`fc-node ${selected ? 'is-selected' : ''} ${
         isDragging ? 'is-dragging' : ''
       } ${isDanger ? 'is-danger' : ''} ${isSearchHit ? 'is-search-hit' : ''} ${
+        recentEdit && !hasGranularEdit ? 'is-recent-edit' : ''
+      } ${
         isFramedPulse ? 'is-framed-pulse' : ''
       } ${
         wireHighlight === 'compat' ? 'is-wire-compat' : wireHighlight === 'dim' ? 'is-wire-dim' : ''
@@ -168,6 +272,14 @@ function FramelessMediaNode({
         width,
         transform: `translate3d(${node.x}px, ${node.y}px, 0)`,
       }}
+      onBlur={(e) => {
+        if (!editingText) return
+        const next = e.relatedTarget as Node | null
+        if (!next || !nodeRef.current?.contains(next)) {
+          setEditTarget(null)
+          editUndoPushedRef.current = false
+        }
+      }}
       onMouseEnter={() => {
         recordPointerHover(node.id)
         setHoveredNodeId(node.id)
@@ -175,13 +287,47 @@ function FramelessMediaNode({
       onMouseLeave={() => setHoveredNodeId(null)}
       onMouseDown={(e) => {
         if (e.button !== 0) return
-        if ((e.target as HTMLElement).closest('button, input, textarea, .fc-port-out, .fc-video-tl, .fc-audio-player')) return
+        if ((e.target as HTMLElement).closest('button, input, textarea, .fc-port-out, .fc-video-tl, .fc-video-mini-bar, .fc-audio-player')) return
+        vpDownRef.current = { x: e.clientX, y: e.clientY }
         e.stopPropagation()
         e.preventDefault()
         setFocusNodeId(node.id)
         if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelectId(node.id)
-        else if (!selected) setSelectedIds([node.id])
+        else {
+          if (!selected) setSelectedIds([node.id])
+          const st = useCanvasGraphStore.getState()
+          if (st.expandedIds.length > 0) st.setExpandedIds([])
+          for (const [nid, isOpen] of Object.entries(st.inputPanelOpen)) {
+            if (isOpen) st.setInputPanelOpen(nid, false)
+          }
+        }
         onStartDragNode(node.id, e)
+      }}
+      onClick={(e) => {
+        if (
+          node.kind !== 'VIDEO' ||
+          !mediaUrl ||
+          (e.target as HTMLElement).closest('button, input, textarea, .fc-node-head, .fc-port-out, .fc-video-mini-bar')
+        ) {
+          vpDownRef.current = null
+          return
+        }
+        const d = vpDownRef.current
+        vpDownRef.current = null
+        if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) return
+        if (!shouldMountLiveVideo) {
+          if (videoIdleTimerRef.current != null) {
+            window.clearTimeout(videoIdleTimerRef.current)
+            videoIdleTimerRef.current = null
+          }
+          autoPlayOnMountRef.current = true
+          setVideoActive(true)
+          return
+        }
+        const v = videoRef.current
+        if (!v) return
+        if (v.paused) void v.play().catch(() => {})
+        else v.pause()
       }}
       onMouseUp={() => {
         onFinishWireToSource(node.id)
@@ -193,7 +339,7 @@ function FramelessMediaNode({
           setSelectedIds([node.id])
           setFocusNodeId(node.id)
           editUndoPushedRef.current = false
-          setEditingText(true)
+          setEditTarget('body')
           return
         }
         setSelectedIds([node.id])
@@ -218,20 +364,28 @@ function FramelessMediaNode({
     >
       {candidateNum != null && <span className="fc-candidate-badge">{candidateNum}</span>}
 
-      {/* 非文本素材节点极简顶栏（带底注的纯视觉参考/底图/成图卡隐藏顶栏，杜绝上下双排字夹击） */}
+      {/* 卡片上方外侧极简顶栏（彩色实心扁平模态图标 + 名称；文档节点同样外置，卡片内零标题栏） */}
       {showTopHead && (
         <div
           className="fc-node-head"
           onMouseDown={(e) => {
-            if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return
+            if (e.button !== 0 || (e.target as HTMLElement).closest('button, input')) return
             e.stopPropagation()
             e.preventDefault()
             setFocusNodeId(node.id)
             if (e.shiftKey || e.metaKey || e.ctrlKey) toggleSelectId(node.id)
-            else if (!selected) setSelectedIds([node.id])
+            else {
+              if (!selected) setSelectedIds([node.id])
+              const st = useCanvasGraphStore.getState()
+              if (st.expandedIds.length > 0) st.setExpandedIds([])
+              for (const [nid, isOpen] of Object.entries(st.inputPanelOpen)) {
+                if (isOpen) st.setInputPanelOpen(nid, false)
+              }
+            }
             onStartDragNode(node.id, e)
           }}
           onDoubleClick={(e) => {
+            if ((e.target as HTMLElement).closest('button, input')) return
             e.stopPropagation()
             setSelectedIds([node.id])
             setFocusNodeId(node.id)
@@ -243,16 +397,75 @@ function FramelessMediaNode({
           }}
         >
           <div className="fc-node-title-wrap">
-            <span className="fc-node-mod-ico" aria-hidden="true">
-              {node.kind === 'VIDEO' ? (
-                <FlatVideoModIcon size={13} />
+            <span
+              className={`fc-node-mod-ico ${
+                isTextDoc
+                  ? 'is-doc'
+                  : node.kind === 'VIDEO'
+                    ? 'is-video'
+                    : node.kind === 'AUDIO'
+                      ? 'is-audio'
+                      : 'is-image'
+              }`}
+              aria-hidden="true"
+            >
+              {isTextDoc ? (
+                <FlatDocumentModIcon size={15} />
+              ) : node.kind === 'VIDEO' ? (
+                <FlatVideoModIcon size={15} />
               ) : node.kind === 'AUDIO' ? (
-                <FlatAudioModIcon size={13} />
+                <FlatAudioModIcon size={15} />
               ) : (
-                <FlatImageModIcon size={13} />
+                <FlatImageModIcon size={15} />
               )}
             </span>
-            <span className="fc-node-name">{node.title}</span>
+            {editTarget === 'title' ? (
+              <input
+                ref={titleInputRef}
+                className="fc-node-title-input"
+                autoFocus
+                value={node.title}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onBlur={() => {
+                  setEditTarget(null)
+                  editUndoPushedRef.current = false
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' || e.key === 'Enter') {
+                    e.stopPropagation()
+                    setEditTarget(null)
+                    editUndoPushedRef.current = false
+                  }
+                }}
+                onChange={(e) => {
+                  ensureTextEditUndo()
+                  updateNode(node.id, { title: e.target.value }, { skipUndo: true })
+                }}
+                placeholder="无标题"
+              />
+            ) : (
+              <span
+                className="fc-node-name is-clickable"
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return
+                  nameDownRef.current = { x: e.clientX, y: e.clientY }
+                }}
+                onClick={(e) => {
+                  const d = nameDownRef.current
+                  nameDownRef.current = null
+                  if (d && (Math.abs(e.clientX - d.x) > 4 || Math.abs(e.clientY - d.y) > 4)) return
+                  e.stopPropagation()
+                  setSelectedIds([node.id])
+                  setFocusNodeId(node.id)
+                  editUndoPushedRef.current = false
+                  setEditTarget('title')
+                }}
+              >
+                {node.title || (isTextDoc ? '无标题' : '未命名')}
+              </span>
+            )}
           </div>
           {vaultId != null && (
             <button
@@ -280,8 +493,8 @@ function FramelessMediaNode({
           mode={isTextDoc ? 'free' : node.kind === 'AUDIO' ? 'width' : 'aspect'}
           aspectRatio={naturalAspect || 16 / 9}
           cornerRadius={isTextDoc ? 22 : 20}
-          minW={isTextDoc ? 240 : node.kind === 'AUDIO' ? 240 : 180}
-          maxW={isTextDoc ? 1100 : 1400}
+          minW={isTextDoc ? 240 : node.kind === 'AUDIO' ? 240 : balancedBounds.minW}
+          maxW={isTextDoc ? 1100 : node.kind === 'AUDIO' ? 1100 : balancedBounds.maxW}
           minH={isTextDoc ? 120 : 100}
           tone={isTextDoc ? 'dark' : 'light'}
         />
@@ -304,44 +517,24 @@ function FramelessMediaNode({
 
         {isTextDoc ? (
           <div
-            ref={textCardRef}
             className={`fc-text-card ${editingText ? 'is-editing' : ''} ${hasExplicitTextH ? 'is-sized' : ''}`}
             style={textCardStyle}
-            onBlur={(e) => {
-              const next = e.relatedTarget as Node | null
-              if (!next || !textCardRef.current?.contains(next)) {
-                setEditingText(false)
-                editUndoPushedRef.current = false
-              }
-            }}
           >
-            <div className="fc-text-card-head">
-              {showIndexBadges && handleNum != null && (
-                <span className="fc-handle-badge is-inline">#{handleNum}</span>
-              )}
-              {editingText ? (
-                <input
-                  className="fc-text-title-input"
-                  value={node.title}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      setEditingText(false)
-                      editUndoPushedRef.current = false
-                    }
-                  }}
-                  onChange={(e) => {
-                    ensureTextEditUndo()
-                    updateNode(node.id, { title: e.target.value }, { skipUndo: true })
-                  }}
-                  placeholder="无标题"
-                />
-              ) : (
-                <div className="fc-text-title-read">{node.title || '无标题'}</div>
-              )}
-            </div>
-            {editingText ? (
+            {showIndexBadges && handleNum != null && <span className="fc-handle-badge">#{handleNum}</span>}
+            {isStructuredTable && node.tableData ? (
+              <DarkroomTableEditor
+                data={node.tableData}
+                highlightedRows={recentEdit?.changedRows}
+                addedRows={recentEdit?.addedRows}
+                changedCells={recentEdit?.changedCells}
+                highlightStamp={recentEdit?.at}
+                onBeginEdit={() => {
+                  clearNodeEdit(node.id)
+                  pushUndo()
+                }}
+                onCommit={(nextData) => updateTableData(node.id, nextData, { skipUndo: true })}
+              />
+            ) : editTarget === 'body' ? (
               <textarea
                 className="fc-text-editor"
                 autoFocus
@@ -351,12 +544,13 @@ function FramelessMediaNode({
                 onWheel={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') {
-                    setEditingText(false)
+                    setEditTarget(null)
                     editUndoPushedRef.current = false
                   }
                 }}
                 placeholder="写下想法…"
                 onChange={(e) => {
+                  clearNodeEdit(node.id)
                   ensureTextEditUndo()
                   updateNode(
                     node.id,
@@ -372,7 +566,7 @@ function FramelessMediaNode({
                 onWheel={(e) => e.stopPropagation()}
               >
                 {textBody ? (
-                  <DarkroomMarkdownView content={textBody} />
+                  <DarkroomMarkdownView content={textBody} prevContent={recentEdit?.prevText} />
                 ) : (
                   <span className="fc-text-placeholder">双击编辑…</span>
                 )}
@@ -385,29 +579,56 @@ function FramelessMediaNode({
             {cullMedia ? (
               <div className="fc-placeholder" />
             ) : mediaUrl && node.kind === 'VIDEO' ? (
-              <video
-                ref={videoRef}
-                className="fc-media"
-                src={mediaUrl}
-                muted
-                loop
-                playsInline
-                preload="metadata"
-                draggable={false}
-                onLoadedMetadata={(e) => {
-                  const vid = e.currentTarget
-                  if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-                    setNaturalAspect(Number((vid.videoWidth / vid.videoHeight).toFixed(4)))
-                  }
-                  const dur = vid.duration
-                  if (Number.isFinite(dur) && dur > 0) {
-                    const rounded = Number(dur.toFixed(2))
-                    if (node.mediaDurationSec !== rounded) {
-                      updateNode(node.id, { mediaDurationSec: rounded }, { skipUndo: true })
+              shouldMountLiveVideo ? (
+                <video
+                  ref={videoRef}
+                  className="fc-media"
+                  src={mediaUrl}
+                  poster={videoPoster?.posterUrl || undefined}
+                  muted
+                  loop
+                  playsInline
+                  preload="metadata"
+                  draggable={false}
+                  onPlay={() => {
+                    if (videoIdleTimerRef.current != null) {
+                      window.clearTimeout(videoIdleTimerRef.current)
+                      videoIdleTimerRef.current = null
                     }
-                  }
-                }}
-              />
+                  }}
+                  onPause={() => {
+                    if (!videoPoster?.posterUrl) return
+                    if (videoIdleTimerRef.current != null) window.clearTimeout(videoIdleTimerRef.current)
+                    videoIdleTimerRef.current = window.setTimeout(() => {
+                      videoIdleTimerRef.current = null
+                      if (videoRef.current?.paused) setVideoActive(false)
+                    }, 2400)
+                  }}
+                  onLoadedMetadata={(e) => {
+                    const vid = e.currentTarget
+                    if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+                      setNaturalAspect(Number((vid.videoWidth / vid.videoHeight).toFixed(4)))
+                    }
+                    const dur = vid.duration
+                    if (Number.isFinite(dur) && dur > 0) {
+                      const rounded = Number(dur.toFixed(2))
+                      if (node.mediaDurationSec !== rounded) {
+                        updateNode(node.id, { mediaDurationSec: rounded }, { skipUndo: true })
+                      }
+                    }
+                  }}
+                />
+              ) : videoPoster?.posterUrl ? (
+                <img
+                  className="fc-media"
+                  src={videoPoster.posterUrl}
+                  alt={node.title}
+                  decoding="async"
+                  draggable={false}
+                />
+              ) : (
+                <div className="fc-placeholder" />
+              )
             ) : mediaUrl && node.kind === 'IMAGE' ? (
               <img
                 className="fc-media"
@@ -440,6 +661,48 @@ function FramelessMediaNode({
 
             {scanAnim && <div className="fc-scan-blade" />}
 
+            {/* 卡片内部底部极简发光进度条（仅挂载真视频后渲染，零外部高度） */}
+            {shouldMountLiveVideo && (
+              <VideoInlineScrubber
+                nodeId={node.id}
+                videoRef={videoRef}
+                markInSec={node.markInSec}
+                markOutSec={node.markOutSec}
+                minimal
+              />
+            )}
+
+            {mediaUrl && (node.kind === 'IMAGE' || node.kind === 'VIDEO') && (
+              <button
+                type="button"
+                className="fc-node-preview-fab"
+                title="大图预览"
+                aria-label="大图预览"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  openHeroPreview(node.id)
+                }}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M13.8 4.2h3.4A2.6 2.6 0 0 1 19.8 6.8v3.4"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M10.2 19.8H6.8a2.6 2.6 0 0 1-2.6-2.6v-3.4"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            )}
+
             {node.galleryItemId && (
               <div className="fc-node-quick-bar">
                 <button
@@ -466,17 +729,6 @@ function FramelessMediaNode({
           </div>
         )}
       </div>
-
-      {/* 原地内嵌视频时间轴：仅悬停/选中/播放/已打点时浮现，兼顾零噪美学与实时语音打标 */}
-      {!cullMedia && mediaUrl && node.kind === 'VIDEO' && !isTextDoc && (
-        <VideoInlineScrubber
-          nodeId={node.id}
-          videoRef={videoRef}
-          markInSec={node.markInSec}
-          markOutSec={node.markOutSec}
-          compact
-        />
-      )}
 
       {/* 图下无框极简注脚（仅无顶栏的纯视觉参考/底图/成图卡展示，绝对定位外挂不撑大盒模型） */}
       {framelessCaption && <div className="fc-node-caption">{framelessCaption}</div>}

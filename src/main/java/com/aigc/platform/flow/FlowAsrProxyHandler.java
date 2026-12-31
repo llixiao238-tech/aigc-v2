@@ -100,8 +100,23 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
             UpstreamRelay relay = relays.remove(sid);
             if (relay != null && relay.closed.compareAndSet(false, true)) {
                 relay.sendQueue.clear();
-                closeUpstreamQuietly(relay.upstream);
+                WebSocket upstream = relay.upstream;
+                relay.upstream = null;
+                detachAndKillStandbySlot(relay, upstream);
+                closeUpstreamQuietly(upstream);
             }
+        }
+    }
+
+    private static final class QueuedPayload {
+        final String payload;
+        final boolean wasPreAudio;
+        final boolean isAudio;
+
+        QueuedPayload(String payload, boolean wasPreAudio, boolean isAudio) {
+            this.payload = payload;
+            this.wasPreAudio = wasPreAudio;
+            this.isAudio = isAudio;
         }
     }
 
@@ -113,6 +128,8 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
         volatile long connectAttemptStartMs = System.currentTimeMillis();
         volatile boolean standbyHit;
         volatile boolean hasSentAudio;
+        volatile boolean hasDeliveredAudio;
+        volatile StandbySlot attachedStandbySlot;
         volatile String lastSessionUpdatePayload;
         volatile long handshakeReadyAtMs;
         volatile boolean hasCorpus;
@@ -125,7 +142,7 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
         volatile long turnCommitAtMs;
         volatile String turnLastInterim = "";
         volatile WebSocket upstream;
-        final Deque<String> sendQueue = new ConcurrentLinkedDeque<>();
+        final Deque<QueuedPayload> sendQueue = new ConcurrentLinkedDeque<>();
         final AtomicBoolean sending = new AtomicBoolean(false);
         final AtomicBoolean closed = new AtomicBoolean(false);
         final AtomicBoolean standbyRebuilt = new AtomicBoolean(false);
@@ -148,8 +165,12 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
         }
 
         void enqueue(String payload) {
+            enqueue(payload, !hasSentAudio, isAudioPayload(payload));
+        }
+
+        void enqueue(String payload, boolean wasPreAudio, boolean isAudio) {
             if (closed.get()) return;
-            sendQueue.offer(payload);
+            sendQueue.offer(new QueuedPayload(payload, wasPreAudio, isAudio));
             drainSendQueue();
         }
 
@@ -159,7 +180,7 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
             if (ws == null) return;
             if (!sending.compareAndSet(false, true)) return;
 
-            String next = sendQueue.poll();
+            QueuedPayload next = sendQueue.poll();
             if (next == null) {
                 sending.set(false);
                 // Re-check in case another thread offered right before clearing sending
@@ -170,10 +191,10 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
             }
 
             try {
-                ws.sendText(next, true).whenComplete((ignored, err) -> {
+                ws.sendText(next.payload, true).whenComplete((ignored, err) -> {
                     sending.set(false);
                     if (err != null) {
-                        if (!closed.get()) {
+                        if (!closed.get() && this.upstream == ws) {
                             if (trySilentStandbyRebuildOnSendFailure(this, ws, next, err.getMessage())) {
                                 return;
                             }
@@ -183,12 +204,15 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
                             cleanup(sid, browserSession, CloseStatus.SERVER_ERROR);
                         }
                     } else {
+                        if (next.isAudio) {
+                            hasDeliveredAudio = true;
+                        }
                         drainSendQueue();
                     }
                 });
             } catch (Exception ex) {
                 sending.set(false);
-                if (!closed.get()) {
+                if (!closed.get() && this.upstream == ws) {
                     if (trySilentStandbyRebuildOnSendFailure(this, ws, next, ex.getMessage())) {
                         return;
                     }
@@ -245,17 +269,23 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
                         boolean closeImmediately = false;
                         long connectMs = System.currentTimeMillis() - slot.createdAtMs;
                         synchronized (slot.lock) {
-                            if (slot.dead) {
+                            if (slot.dead || (slot.attachedRelay != null && slot.attachedRelay.closed.get())) {
+                                slot.dead = true;
+                                slot.attachedRelay = null;
+                                slot.attachedBrowser = null;
+                                slot.attachedSid = null;
+                                slot.earlyMessages.clear();
                                 closeImmediately = true;
                             } else {
                                 slot.upstream = ws;
-                                if (slot.attachedRelay != null && !slot.attachedRelay.closed.get()) {
+                                if (slot.attachedRelay != null) {
                                     slot.attachedRelay.upstream = ws;
                                     relayToDrain = slot.attachedRelay;
                                 }
                             }
                         }
                         if (closeImmediately) {
+                            standbyRef.compareAndSet(slot, null);
                             closeUpstreamQuietly(ws);
                             return;
                         }
@@ -303,16 +333,29 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
                         UpstreamRelay attachedRelay;
                         synchronized (slot.lock) {
                             slot.dead = true;
+                            slot.upstream = null;
                             attachedSid = slot.attachedSid;
                             attachedBrowser = slot.attachedBrowser;
                             attachedRelay = slot.attachedRelay;
+                            slot.attachedSid = null;
+                            slot.attachedBrowser = null;
+                            slot.attachedRelay = null;
+                            slot.earlyMessages.clear();
                         }
                         standbyRef.compareAndSet(slot, null);
-                        if (attachedSid != null && attachedBrowser != null) {
+                        if (attachedSid != null && attachedBrowser != null && attachedRelay != null) {
+                            if (attachedRelay.closed.get() || attachedRelay.upstream != ws) {
+                                log.debug("Flow ASR ignoring stale standby upstream close session={} code={}", attachedSid, statusCode);
+                                return null;
+                            }
                             if (shouldRebuildStandbyOnClose(attachedRelay, statusCode)) {
                                 log.warn("Flow ASR standby upstream closed pre-audio with code={} session={}, silently rebuilding fresh upstream",
                                         statusCode, attachedSid);
                                 rebuildFreshUpstreamForRelay(attachedSid, attachedBrowser, attachedRelay, ws, statusCode, reason);
+                                return null;
+                            }
+                            if (attachedRelay.standbyRebuilt.get()) {
+                                log.debug("Flow ASR ignoring old standby close while rebuild in progress session={} code={}", attachedSid, statusCode);
                                 return null;
                             }
                             log.info("Flow ASR standby-attached upstream closed session={} code={} reason={}", attachedSid, statusCode, reason);
@@ -327,13 +370,26 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
                     public void onError(WebSocket ws, Throwable error) {
                         String attachedSid;
                         WebSocketSession attachedBrowser;
+                        UpstreamRelay attachedRelay;
                         synchronized (slot.lock) {
                             slot.dead = true;
+                            slot.upstream = null;
                             attachedSid = slot.attachedSid;
                             attachedBrowser = slot.attachedBrowser;
+                            attachedRelay = slot.attachedRelay;
+                            slot.attachedSid = null;
+                            slot.attachedBrowser = null;
+                            slot.attachedRelay = null;
+                            slot.earlyMessages.clear();
                         }
                         standbyRef.compareAndSet(slot, null);
-                        if (attachedSid != null && attachedBrowser != null) {
+                        if (attachedSid != null && attachedBrowser != null && attachedRelay != null) {
+                            if (attachedRelay.closed.get() || attachedRelay.standbyRebuilt.get()
+                                    || (attachedRelay.upstream != ws
+                                        && !(attachedRelay.upstream == null && attachedRelay.attachedStandbySlot == slot))) {
+                                log.debug("Flow ASR ignoring stale standby upstream error session={}: {}", attachedSid, error.getMessage());
+                                return;
+                            }
                             log.warn("Flow ASR standby-attached upstream error session={}: {}", attachedSid, error.getMessage());
                             traceLogger.logBackend("asr", "asr.upstream.error", attachedSid,
                                     attachedBrowser.getAttributes().get("userId"),
@@ -350,17 +406,41 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
                     if (err != null) {
                         String attachedSid;
                         WebSocketSession attachedBrowser;
+                        UpstreamRelay attachedRelay;
                         synchronized (slot.lock) {
                             slot.dead = true;
+                            slot.upstream = null;
                             attachedSid = slot.attachedSid;
                             attachedBrowser = slot.attachedBrowser;
+                            attachedRelay = slot.attachedRelay;
+                            slot.attachedSid = null;
+                            slot.attachedBrowser = null;
+                            slot.attachedRelay = null;
+                            slot.earlyMessages.clear();
                         }
                         standbyRef.compareAndSet(slot, null);
-                        if (attachedSid != null && attachedBrowser != null) {
-                            log.warn("Flow ASR standby-attached handshake failed session={}: {}", attachedSid, err.getMessage());
+                        if (attachedSid != null && attachedBrowser != null && attachedRelay != null) {
+                            if (attachedRelay.attachedStandbySlot == slot) {
+                                attachedRelay.attachedStandbySlot = null;
+                            }
+                            if (attachedRelay.closed.get() || !attachedBrowser.isOpen()) {
+                                return;
+                            }
+                            log.warn("Flow ASR standby-attached handshake failed session={}: {}, retrying once with fresh upstream",
+                                    attachedSid, err.getMessage());
                             traceLogger.logBackend("asr", "asr.upstream.error", attachedSid,
                                     attachedBrowser.getAttributes().get("userId"),
                                     mapOf("attempt", 0, "standbyHit", true, "elapsedMs", System.currentTimeMillis() - slot.createdAtMs, "error", err.getMessage()));
+                            try {
+                                heartbeatExec.schedule(
+                                        () -> connectUpstreamWithRetry(attachedSid, attachedBrowser, attachedRelay, MAX_CONNECT_RETRIES),
+                                        RETRY_BACKOFF_MS,
+                                        TimeUnit.MILLISECONDS
+                                );
+                                return;
+                            } catch (Exception schedEx) {
+                                // fall through to error cleanup
+                            }
                             sendSafe(attachedBrowser, "{\"type\":\"proxy.error\",\"code\":\"CONNECT_FAILED\",\"message\":\""
                                     + escapeJson(err.getMessage()) + "\"}");
                             cleanupWithTrace(attachedSid, attachedBrowser, CloseStatus.SERVER_ERROR, "handshake_failed", 1011, err.getMessage());
@@ -398,13 +478,13 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
             if (ws == null) continue;
             try {
                 ws.sendPing(ByteBuffer.wrap(PING_PAYLOAD)).whenComplete((ignored, err) -> {
-                    if (err != null && !relay.closed.get()) {
+                    if (err != null && !relay.closed.get() && relay.upstream == ws) {
                         log.warn("Flow ASR upstream keepalive ping failed session={}: {}", relay.sid, err.getMessage());
                         cleanupWithTrace(relay.sid, relay.browserSession, CloseStatus.SERVER_ERROR, "keepalive_error", 1011, err.getMessage());
                     }
                 });
             } catch (Exception ex) {
-                if (!relay.closed.get()) {
+                if (!relay.closed.get() && relay.upstream == ws) {
                     log.warn("Flow ASR upstream keepalive ping threw session={}: {}", relay.sid, ex.getMessage());
                     cleanupWithTrace(relay.sid, relay.browserSession, CloseStatus.SERVER_ERROR, "keepalive_error", 1011, ex.getMessage());
                 }
@@ -436,6 +516,7 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
                     slot.attachedSid = sid;
                     slot.attachedBrowser = browserSession;
                     slot.attachedRelay = relay;
+                    relay.attachedStandbySlot = slot;
                     String msg;
                     while ((msg = slot.earlyMessages.poll()) != null) {
                         buffered.offer(msg);
@@ -524,6 +605,10 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
 
                     @Override
                     public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
+                        if (relay.closed.get() || relay.upstream != ws) {
+                            log.debug("Flow ASR ignoring stale upstream close session={} code={}", sid, statusCode);
+                            return null;
+                        }
                         log.info("Flow ASR upstream closed session={} code={} reason={}", sid, statusCode, reason);
                         cleanupWithTrace(sid, browserSession, CloseStatus.NORMAL, "upstream", statusCode, reason);
                         return null;
@@ -531,6 +616,10 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
 
                     @Override
                     public void onError(WebSocket ws, Throwable error) {
+                        if (relay.closed.get() || relay.upstream != ws) {
+                            log.debug("Flow ASR ignoring stale upstream error session={}: {}", sid, error.getMessage());
+                            return;
+                        }
                         log.warn("Flow ASR upstream error session={}: {}", sid, error.getMessage());
                         traceLogger.logBackend("asr", "asr.upstream.error", sid, relay.userId,
                                 mapOf("attempt", attempt, "elapsedMs", System.currentTimeMillis() - relay.connectAttemptStartMs, "error", error.getMessage()));
@@ -579,8 +668,10 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
         }
         UpstreamRelay relay = relays.get(browserSession.getId());
         if (relay == null || relay.closed.get()) return;
+        boolean wasPreAudio = !relay.hasSentAudio;
+        boolean isAudio = isAudioPayload(payload);
         inspectOutgoingMessage(relay, payload);
-        relay.enqueue(payload);
+        relay.enqueue(payload, wasPreAudio, isAudio);
     }
 
     @Override
@@ -626,12 +717,20 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
         return relay.standbyRebuilt.compareAndSet(false, true);
     }
 
-    private boolean trySilentStandbyRebuildOnSendFailure(UpstreamRelay relay, WebSocket failedWs, String unsentPayload, String errMsg) {
-        if (relay == null || !relay.standbyHit || relay.hasSentAudio || relay.closed.get()) return false;
+    private static boolean isAudioPayload(String payload) {
+        return payload != null && (payload.contains("\"input_audio_buffer.append\"")
+                || payload.contains("\"input_audio_buffer.commit\""));
+    }
+
+    private boolean trySilentStandbyRebuildOnSendFailure(UpstreamRelay relay, WebSocket failedWs, QueuedPayload unsentItem, String errMsg) {
+        if (relay == null || !relay.standbyHit || relay.closed.get()) return false;
+        boolean preAudio = (unsentItem != null && unsentItem.wasPreAudio) || !relay.hasSentAudio;
+        if (!preAudio || relay.hasDeliveredAudio) return false;
         if (relay.browserSession == null || !relay.browserSession.isOpen()) return false;
         if (!relay.standbyRebuilt.compareAndSet(false, true)) return false;
-        if (unsentPayload != null && !unsentPayload.equals(relay.lastSessionUpdatePayload)) {
-            relay.sendQueue.offerFirst(unsentPayload);
+        if (unsentItem != null && unsentItem.payload != null
+                && !unsentItem.payload.equals(relay.lastSessionUpdatePayload)) {
+            relay.sendQueue.offerFirst(unsentItem);
         }
         log.warn("Flow ASR standby sendText failed pre-audio session={}, silently rebuilding fresh upstream: {}",
                 relay.sid, errMsg);
@@ -647,20 +746,43 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
             int statusCode,
             String reason
     ) {
+        detachAndKillStandbySlot(relay, deadWs);
         if (relay.upstream == deadWs) {
             relay.upstream = null;
         }
         closeUpstreamQuietly(deadWs);
         String sessionUpdate = relay.lastSessionUpdatePayload;
         boolean replayingSessionUpdate = false;
-        if (sessionUpdate != null && !sessionUpdate.equals(relay.sendQueue.peekFirst())) {
-            relay.sendQueue.offerFirst(sessionUpdate);
+        QueuedPayload head = relay.sendQueue.peekFirst();
+        if (sessionUpdate != null && (head == null || !sessionUpdate.equals(head.payload))) {
+            relay.sendQueue.offerFirst(new QueuedPayload(sessionUpdate, true, false));
             replayingSessionUpdate = true;
         }
         traceLogger.logBackend("asr", "asr.standby.rebuild", sid, relay.userId,
                 mapOf("code", statusCode, "reason", reason == null ? "" : reason,
                         "replayingSessionUpdate", replayingSessionUpdate));
         connectUpstreamWithRetry(sid, browserSession, relay, 0);
+    }
+
+    private void detachAndKillStandbySlot(UpstreamRelay relay, WebSocket alreadyClosingWs) {
+        if (relay == null) return;
+        StandbySlot slot = relay.attachedStandbySlot;
+        relay.attachedStandbySlot = null;
+        if (slot == null) return;
+        WebSocket slotWs;
+        synchronized (slot.lock) {
+            slot.dead = true;
+            slotWs = slot.upstream;
+            slot.upstream = null;
+            slot.attachedRelay = null;
+            slot.attachedBrowser = null;
+            slot.attachedSid = null;
+            slot.earlyMessages.clear();
+        }
+        standbyRef.compareAndSet(slot, null);
+        if (slotWs != null && slotWs != alreadyClosingWs) {
+            closeUpstreamQuietly(slotWs);
+        }
     }
 
     void inspectOutgoingMessage(UpstreamRelay relay, String payload) {
@@ -762,8 +884,10 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
         UpstreamRelay relay = relays.remove(sid);
         if (relay != null && relay.closed.compareAndSet(false, true)) {
             relay.sendQueue.clear();
-            closeUpstreamQuietly(relay.upstream);
+            WebSocket upstream = relay.upstream;
             relay.upstream = null;
+            detachAndKillStandbySlot(relay, upstream);
+            closeUpstreamQuietly(upstream);
         }
         closeSafe(browserSession, closeStatus);
     }
@@ -771,8 +895,21 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
     private static void closeUpstreamQuietly(WebSocket upstream) {
         if (upstream == null) return;
         try {
-            upstream.sendClose(WebSocket.NORMAL_CLOSURE, "bye");
+            upstream.sendClose(WebSocket.NORMAL_CLOSURE, "bye")
+                    .orTimeout(2, TimeUnit.SECONDS)
+                    .whenComplete((ignored, err) -> {
+                        if (err != null) {
+                            try {
+                                upstream.abort();
+                            } catch (Exception ignoredAbort) {
+                            }
+                        }
+                    });
         } catch (Exception ignored) {
+            try {
+                upstream.abort();
+            } catch (Exception ignoredAbort) {
+            }
         }
     }
 
@@ -783,7 +920,7 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
                 if (session.isOpen()) {
                     session.sendMessage(new TextMessage(text));
                 }
-            } catch (IOException e) {
+            } catch (IOException | IllegalStateException e) {
                 log.debug("Flow ASR failed to send to browser: {}", e.getMessage());
             }
         }
@@ -796,7 +933,7 @@ public class FlowAsrProxyHandler extends TextWebSocketHandler {
                 if (session.isOpen()) {
                     session.close(status != null ? status : CloseStatus.NORMAL);
                 }
-            } catch (IOException ignored) {
+            } catch (IOException | IllegalStateException ignored) {
             }
         }
     }

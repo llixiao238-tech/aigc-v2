@@ -14,17 +14,19 @@ import {
 import { resolveMediaUrl } from '../../lib/mediaUrl'
 import {
   AGENT_REF_PRESETS,
-  CINEMA_DIMENSION_MAP,
-  CINEMA_DIMENSIONS,
+  DIRECTOR_DIMENSION_MAP,
+  DIRECTOR_DIMENSIONS,
+  MIXED_CATEGORY_MAP,
   type AgentRefPreset,
-  type CinemaDimensionKey,
+  type DirectorDimensionKey,
   type StyleTierKey,
 } from './agentRefData'
 import './style-audit.css'
 
 type AuditStatus = 'unreviewed' | 'ok' | 'replace' | 'supplement'
-type MediaFilter = 'all' | 'needsAsset' | 'video' | 'imageOnly' | 'singleDemo'
+type MediaFilter = 'all' | 'needsAsset' | 'underSix' | 'video' | 'imageOnly' | 'singleDemo'
 type StatusFilter = 'all' | AuditStatus
+type AuditTabKey = 'all' | DirectorDimensionKey | 'mixed'
 
 interface AuditRecord {
   status: Exclude<AuditStatus, 'unreviewed'>
@@ -58,7 +60,7 @@ function loadRecords(): Record<string, AuditRecord> {
 
 export default function StyleAuditPage() {
   const [records, setRecords] = useState<Record<string, AuditRecord>>(() => loadRecords())
-  const [dimFilter, setDimFilter] = useState<'all' | CinemaDimensionKey>('all')
+  const [dimFilter, setDimFilter] = useState<AuditTabKey>('all')
   const [tierFilter, setTierFilter] = useState<'all' | StyleTierKey>('all')
   const [mediaFilter, setMediaFilter] = useState<MediaFilter>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
@@ -142,16 +144,21 @@ export default function StyleAuditPage() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return AGENT_REF_PRESETS.filter((p) => {
-      if (dimFilter !== 'all' && !p.dimensions.includes(dimFilter)) return false
+      if (dimFilter === 'mixed') {
+        if (p.tier !== 'mixed') return false
+      } else if (dimFilter !== 'all') {
+        if (p.tier !== 'basic' || p.dimensions[0] !== dimFilter) return false
+      }
       if (tierFilter !== 'all' && p.tier !== tierFilter) return false
       if (mediaFilter === 'needsAsset' && !p.needsAsset) return false
+      if (mediaFilter === 'underSix' && p.demos.length >= 6) return false
       if (mediaFilter === 'video' && !p.demos.some((d) => isVideoUrl(d.url))) return false
       if (mediaFilter === 'imageOnly' && p.demos.some((d) => isVideoUrl(d.url))) return false
       if (mediaFilter === 'singleDemo' && p.demos.length > 1) return false
       const st = getStatus(p.id)
       if (statusFilter !== 'all' && st !== statusFilter) return false
       if (q) {
-        const hay = `${p.id} ${p.label} ${p.vsSubcat ?? ''} ${p.subcatLabel ?? ''} ${p.promptText} ${records[p.id]?.note ?? ''}`.toLowerCase()
+        const hay = `${p.id} ${p.label} ${p.vsSubcat ?? ''} ${p.subcatLabel ?? ''} ${p.subGroupLabel ?? ''} ${p.promptText} ${records[p.id]?.note ?? ''}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
@@ -159,21 +166,23 @@ export default function StyleAuditPage() {
   }, [dimFilter, tierFilter, mediaFilter, statusFilter, query, getStatus, records])
 
   const groupedSections = useMemo(() => {
-    if (dimFilter === 'all' || tierFilter === 'mixed' || query.trim()) return null
-    const hasSubcats = filtered.some((p) => p.tier === 'basic' && Boolean(p.subcatLabel))
-    if (!hasSubcats) return null
+    if (dimFilter === 'all' || query.trim()) return null
 
     const sections: Array<{ key: string; title: string; items: AgentRefPreset[] }> = []
     const byKey = new Map<string, { key: string; title: string; items: AgentRefPreset[] }>()
-    const mixedItems: AgentRefPreset[] = []
 
     for (const p of filtered) {
-      if (p.tier === 'mixed') {
-        mixedItems.push(p)
-        continue
+      let key: string
+      let title: string
+      if (dimFilter === 'mixed') {
+        key = p.mixedCategory || 'mixed'
+        title = (p.mixedCategory && MIXED_CATEGORY_MAP.get(p.mixedCategory)?.label) || '混合风格'
+      } else {
+        key = p.subGroup || p.vsSubcat || 'basic'
+        title = p.subGroupLabel
+          ? `${p.subcatLabel ?? ''} · ${p.subGroupLabel}`
+          : p.subcatLabel || '基础原子'
       }
-      const key = p.vsSubcat || 'basic'
-      const title = p.subcatLabel || '基础术语'
       let sec = byKey.get(key)
       if (!sec) {
         sec = { key, title, items: [] }
@@ -183,11 +192,8 @@ export default function StyleAuditPage() {
       sec.items.push(p)
     }
 
-    if (mixedItems.length > 0) {
-      sections.push({ key: 'mixed', title: '跨维复合与混合风格', items: mixedItems })
-    }
-    return sections
-  }, [dimFilter, tierFilter, query, filtered])
+    return sections.length > 0 ? sections : null
+  }, [dimFilter, query, filtered])
 
   const buildTodoList = useCallback(() => {
     return AGENT_REF_PRESETS.filter((p) => {
@@ -205,7 +211,7 @@ export default function StyleAuditPage() {
         id: p.id,
         label: p.label,
         tier: p.tier,
-        dimensions: p.dimensions.map((d) => CINEMA_DIMENSION_MAP.get(d)?.label ?? d),
+        dimensions: p.dimensions.map((d) => DIRECTOR_DIMENSION_MAP.get(d)?.label ?? d),
         vsSubcat: p.vsSubcat ?? '',
         action,
         currentCover: p.demos[0]?.url ?? '',
@@ -253,14 +259,18 @@ export default function StyleAuditPage() {
       <header className="sa-header">
         <div className="sa-head-top">
           <div className="sa-title-group">
-            <h1 className="sa-title">影视风格库 · 素材预览与质检台</h1>
+            <h1 className="sa-title">导演空间 v1.4 · 素材预览与质检台</h1>
             <span className="sa-subtitle">
-              共 {summary.total} 项 · 含动图 {summary.withVideo} · 仅静图 {summary.imageOnly} · 新增待补 {summary.needsAsset}
+              共 {summary.total} 项（5 原子 151 + 混合 {summary.total - 151}）· 含动图 {summary.withVideo} · 新增待补 {summary.needsAsset}
             </span>
           </div>
 
           <div className="sa-actions">
             {copyFeedback && <span className="sa-copy-toast">{copyFeedback}</span>}
+            <a href="/director-space" className="sa-btn" style={{ textDecoration: 'none' }}>
+              <Sparkles size={13} />
+              <span>打开导演空间</span>
+            </a>
             <button type="button" className="sa-btn" onClick={handleCopyMarkdown}>
               <Copy size={13} />
               <span>复制待办 Markdown（{summary.replace + summary.supplement + summary.needsAsset}）</span>
@@ -272,7 +282,7 @@ export default function StyleAuditPage() {
           </div>
         </div>
 
-        {/* 10 维导航条 */}
+        {/* 5+1 导航条 */}
         <div className="sa-dim-row">
           <button
             type="button"
@@ -281,8 +291,10 @@ export default function StyleAuditPage() {
           >
             全部 ({summary.total})
           </button>
-          {CINEMA_DIMENSIONS.map((d) => {
-            const count = AGENT_REF_PRESETS.filter((p) => p.dimensions.includes(d.key)).length
+          {DIRECTOR_DIMENSIONS.map((d) => {
+            const count = AGENT_REF_PRESETS.filter(
+              (p) => p.tier === 'basic' && p.dimensions[0] === d.key,
+            ).length
             return (
               <button
                 key={d.key}
@@ -294,6 +306,13 @@ export default function StyleAuditPage() {
               </button>
             )
           })}
+          <button
+            type="button"
+            className={`sa-dim-tab ${dimFilter === 'mixed' ? 'is-active' : ''}`}
+            onClick={() => setDimFilter('mixed')}
+          >
+            混合风格 ({AGENT_REF_PRESETS.filter((p) => p.tier === 'mixed').length})
+          </button>
         </div>
 
         {/* 筛选控制条 */}
@@ -306,7 +325,7 @@ export default function StyleAuditPage() {
                 className={`sa-seg ${tierFilter === t ? 'is-active' : ''}`}
                 onClick={() => setTierFilter(t)}
               >
-                {t === 'all' ? '全部层级' : t === 'basic' ? '基础术语' : '混合风格'}
+                {t === 'all' ? '全部层级' : t === 'basic' ? '5 原子基础' : '混合风格'}
               </button>
             ))}
           </div>
@@ -316,6 +335,7 @@ export default function StyleAuditPage() {
               [
                 ['all', '全部素材'],
                 ['needsAsset', `新增待补 (${summary.needsAsset})`],
+                ['underSix', '不足 6 材'],
                 ['video', '含动态视频'],
                 ['imageOnly', '仅静图'],
                 ['singleDemo', '仅单张参考'],
@@ -461,7 +481,7 @@ export default function StyleAuditPage() {
                     <code>{preset.id}</code>
                     <span>·</span>
                     <span>
-                      {preset.dimensions.map((d) => CINEMA_DIMENSION_MAP.get(d)?.label ?? d).join(' / ')}
+                      {preset.dimensions.map((d) => DIRECTOR_DIMENSION_MAP.get(d)?.label ?? d).join(' / ')}
                     </span>
                     {preset.subcatLabel && (
                       <>

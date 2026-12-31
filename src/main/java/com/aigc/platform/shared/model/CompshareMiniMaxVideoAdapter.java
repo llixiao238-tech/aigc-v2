@@ -225,16 +225,19 @@ public class CompshareMiniMaxVideoAdapter implements ModelAdapter {
             Integer billedDuration = outcome.duration() > 0
                     ? Integer.valueOf(outcome.duration())
                     : toInt(getParam(request, "duration"));
-            TokenPricing.Quote quote = tokenPricing.quoteVideo(billedResolution, billedDuration, 1);
+            String billedModel = getStringParam(request, "model", "MiniMax-H3");
+            TokenPricing.Quote quote = tokenPricing.quoteVideo(billedModel, billedResolution, billedDuration, 1);
             int billedTokens = quote.fallback() ? TOKEN_FALLBACK : quote.tokens();
-            log.info("MiniMax H3 billing: providerResolution={} providerDuration={} -> tier={} seconds={} tokens={} fallback={}",
-                    outcome.resolution(), outcome.duration(), quote.tier(), quote.seconds(), billedTokens, quote.fallback());
+            log.info("MiniMax H3 billing: model={} providerResolution={} providerDuration={} -> tier={} seconds={} tokens={} fallback={}",
+                    billedModel, outcome.resolution(), outcome.duration(), quote.tier(), quote.seconds(), billedTokens, quote.fallback());
 
             return ModelResponse.builder()
                     .content(fileRef)
                     .tokenCount(billedTokens)
                     .estimated(false)
                     .providerTaskId(taskId)
+                    .model(billedModel)
+                    .provider("compshare-minimax")
                     .build();
 
         } catch (Exception e) {

@@ -1,4 +1,5 @@
 import { api } from '../../../api/client'
+import { SKILL_BLUEPRINTS } from '../flowDebugSkillContent'
 import { findToolById, isProcessTool, resolveProcessSubTool } from '../../workspace/atomicTools'
 import {
   buildModelParamPatch,
@@ -6,6 +7,7 @@ import {
   resolveFlowModel,
 } from '../../workspace/flow/flowModelResolver'
 import { normalizeSlotKey, syncPromptRefOnRewire } from '../../workspace/flow/flowSlotUtils'
+import type { FlowToolCallDelta } from '../../workspace/flow/flowSseClient'
 import type { FlowToolCall } from '../../workspace/flow/flowTypes'
 import { nodeMatchesModality } from '../../workspace/toolInputs'
 import { getNodeMediaEl } from '../components/VideoInlineScrubber'
@@ -16,8 +18,9 @@ import { useCanvasVaultStore } from '../stores/canvasVaultStore'
 import type {
   AnnotationTextSize,
   AnnotationTone,
+  FlowCanvasAnnotation,
+  FlowCanvasGroup,
   FlowCanvasNode,
-  GroupHeaderStyle,
   GroupSurfaceTone,
 } from '../types'
 import {
@@ -32,30 +35,45 @@ import {
   preservePromptAnchors,
   resolveFlowInputBindings,
 } from '../utils/nodeDerivation'
+import { getLastUserCameraInteractionAt } from '../utils/cameraFraming'
 import {
   computeGroupFrameRect,
+  estimateTextCardSize,
+  getGroupMemberIds,
+  measureAnnotationWorldBox,
+  measureCollapsedGroupPillBox,
   measureGroupWorldBox,
   measureNodeWorldBox,
   type WorldBox,
 } from '../utils/worldGeometry'
 import {
+  EDITORIAL_BOARD_W,
   SHELF_COL_GAP,
   SHELF_ROW_GAP,
   allocateParallelBatchPosition,
+  allocateStreamingBoardAnnotation,
   collectCanvasObstacleBoxes,
+  compactGroupAfterNodeDeletion,
   computeEditorialBoardLayout,
   estimatePendingCreateBox,
   nudgeAnnotationClearOfObstacles,
+  reconcileStreamingBoardVertical,
   recordParallelBatchNode,
+  recordStreamingBoardAnnotation,
   relayoutEditorialBoardBatch,
+  type BoardColumn,
   type EditorialBoardLayoutResult,
   type EditorialPlacedNode,
   type ParallelGroupBatchState,
+  type StreamingBoardItem,
 } from './editorialLayout'
+import { computeTableColumnMetrics, extractMarkdownTableData, tryParseMarkdownTableData } from '../utils/tableDataUtils'
+import { parseMarkdownBoardBlocks, type ParsedMarkdownBoardBlock } from './markdownBoardParser'
 
 export {
   computeEditorialBoardLayout,
   relayoutEditorialBoardBatch,
+  type BoardColumn,
   type EditorialBoardLayoutResult,
   type EditorialPlacedNode,
   type ParallelGroupBatchState,
@@ -64,12 +82,6 @@ export {
 function normalizeGroupSurface(raw: unknown): GroupSurfaceTone | undefined {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
   if (s === 'elevated' || s === 'warm' || s === 'cool' || s === 'done' || s === 'outline') return s
-  return undefined
-}
-
-function normalizeGroupHeaderStyle(raw: unknown): GroupHeaderStyle | undefined {
-  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
-  if (s === 'inline_divider' || s === 'bold_rule' || s === 'minimal') return s
   return undefined
 }
 
@@ -82,13 +94,19 @@ function normalizeAnnTone(raw: unknown): AnnotationTone {
 function normalizeAnnTextSize(raw: unknown): AnnotationTextSize {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
   if (s === 'display' || s === 'title' || s === 'body' || s === 'caption') return s
-  return 'display'
+  return 'body'
+}
+
+function normalizeBoardColumn(raw: unknown): BoardColumn {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  if (s === 'left' || s === 'right') return s
+  return 'full'
 }
 
 function clampVideoDurationSec(raw: unknown): number {
   const n = Number(raw)
   if (!Number.isFinite(n)) return 5
-  return Math.max(4, Math.min(10, Math.round(n)))
+  return Math.max(2, Math.min(45, Math.round(n)))
 }
 
 export interface FlowExecContext {
@@ -107,11 +125,44 @@ export interface FlowExecContext {
   initialPlacedCoords: Record<string, { x: number; y: number }>
   /** 同轮并行多单卡自动成展板（按 group_label 或 target_group 归组） */
   parallelGroupBatches: Record<string, ParallelGroupBatchState>
+  /** 同轮未带 group_label 顺序落位的自由文本/分割线/文本卡（>=2 项且含自由文本/分割线时自动升格为统一活体展板） */
+  looseTurnItems: StreamingBoardItem[]
+  /** 流式 tool_call_delta 已提前挂上画布的占位实体（终态 tool_call 到达时原地核销，零重复落卡） */
+  streamingEntries: Record<
+    string,
+    { kind: 'node' | 'annotation'; id: string; batchKey?: string; role: StreamingBoardItem['role'] }
+  >
+  /** doc_kind="board" 单调用流式 Markdown 展板状态（按块原地递增更新为真实 5 类独立原语，永不中途截断） */
+  markdownBoardStates: Record<
+    string,
+    {
+      batchKey: string
+      groupLabel: string
+      column: BoardColumn
+      entries: Array<{
+        blockKind: ParsedMarkdownBoardBlock['kind']
+        entityKind: 'annotation' | 'node'
+        id: string
+      }>
+    }
+  >
   /** 同轮存在 parallelGroupBatches 时延迟至 finalizeFlowExec 建组重排后落位的 canvas_layout_element(add) 调用 */
   deferredLayoutCalls: FlowToolCall[]
+  /** 轮次起始灵感草稿顺序快照（即使同轮先前工具已将 图1 promote 为 draft=false，仍保 图1/图2 稳定不漂移） */
+  inspirationOrderIds: string[]
+  /** 本轮已见/已清灵感图 URL 集合，确保换一批 100% 排重不零换图 */
+  seenInspirationUrls: Set<string>
   inspectPayload: string | null
   cameraFocusIds: string[]
+  /** 本轮发生实际内容修改（正文/表格/提示词）的节点 ID 列表，供收尾温和推近聚焦 */
+  contentEditedNodeIds: string[]
+  /** 本轮被修改的自由文本标注 ID 列表（tN），供收尾跟镜聚焦 */
+  editedAnnIds: string[]
   requestFitAll: boolean
+  /** 本轮开始时间戳（performance.now），用于识别流式途中用户是否手动拖/缩放画布以立即礼让镜头 */
+  turnStartPerfMs: number
+  /** 流式底边顺滑跟焦节流时间戳（>=240ms） */
+  lastFollowPanMs: number
   /** 显式镜头移动请求时关闭克制跟焦 */
   forceCameraMove?: boolean
 }
@@ -184,10 +235,19 @@ export function createFlowExecContext(
     abortedByUserUndo: false,
     initialPlacedCoords: {},
     parallelGroupBatches: {},
+    looseTurnItems: [],
+    streamingEntries: {},
+    markdownBoardStates: {},
     deferredLayoutCalls: [],
+    inspirationOrderIds: getSortedInspirationDrafts().map((n) => n.id),
+    seenInspirationUrls: new Set<string>(),
     inspectPayload: null,
     cameraFocusIds: [],
+    contentEditedNodeIds: [],
+    editedAnnIds: [],
     requestFitAll: false,
+    turnStartPerfMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    lastFollowPanMs: 0,
   }
 }
 
@@ -218,12 +278,172 @@ function handleOf(nodeId: string): string {
   return n != null ? `#${n}` : nodeId
 }
 
+function annHandleOf(annId: string): string {
+  const map = useCanvasFlowStore.getState().stickyAnnHandleById
+  const n = map[annId]
+  return n != null ? `t${n}` : annId
+}
+
+/** 将自由文本短句柄 (t1 / T1 / 原始 annId) 解析为画布自由文本原语 */
+function resolveAnnotationRef(raw: unknown): FlowCanvasAnnotation | null {
+  const s = String(raw || '').trim()
+  if (!s) return null
+  const g = useCanvasGraphStore.getState()
+  const f = useCanvasFlowStore.getState()
+  const textAnnIds = g.annotations
+    .filter((a) => a.kind === 'text' && Boolean(a.text?.trim()))
+    .map((a) => a.id)
+  f.ensureStickyAnnHandles(textAnnIds)
+  const annMap = useCanvasFlowStore.getState().stickyAnnHandleById
+  const m = s.match(/^t(\d+)$/i)
+  if (m) {
+    const num = Number(m[1])
+    const foundId = Object.keys(annMap).find((id) => annMap[id] === num)
+    if (foundId) return g.annotations.find((a) => a.id === foundId) || null
+    return null
+  }
+  if (s.startsWith('ann_')) {
+    return g.annotations.find((a) => a.id === s) || null
+  }
+  return null
+}
+
+/** 清洗自由文本误带的 Markdown 标题井号（如 "# 20s 战斗分镜" → "20s 战斗分镜"） */
+function sanitizeAnnotationText(raw: string): string {
+  return String(raw ?? '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/^\s*#{1,6}\s+/, ''))
+    .join('\n')
+    .trim()
+}
+
+/** 对比新旧表格，精确返回整行新增行索引、原有行变动单元格("ri:ci")及所有变动行索引 */
+function diffTableChanges(
+  prev: { headers: string[]; rows: string[][] } | undefined,
+  next: { headers: string[]; rows: string[][] } | undefined,
+): { changedRows: number[]; addedRows: number[]; changedCells: string[] } {
+  if (!next || !next.rows.length) return { changedRows: [], addedRows: [], changedCells: [] }
+  if (!prev || !prev.rows.length) {
+    const all = next.rows.map((_, i) => i)
+    return { changedRows: all, addedRows: all, changedCells: [] }
+  }
+  const changedRows: number[] = []
+  const addedRows: number[] = []
+  const changedCells: string[] = []
+  for (let i = 0; i < next.rows.length; i++) {
+    const a = prev.rows[i]
+    const b = next.rows[i]
+    if (!a) {
+      addedRows.push(i)
+      changedRows.push(i)
+      continue
+    }
+    let rowModified = false
+    const maxCols = Math.max(a.length, b.length)
+    for (let ci = 0; ci < maxCols; ci++) {
+      if ((a[ci] || '').trim() !== (b[ci] || '').trim()) {
+        changedCells.push(`${i}:${ci}`)
+        rowModified = true
+      }
+    }
+    if (rowModified) changedRows.push(i)
+  }
+  return { changedRows, addedRows, changedCells }
+}
+
+/** 修改或删除展板内自由文本（tN）后，按原纵深阅读序无损收紧同列垂直间距，避免留出空白洞 */
+function reconcileGroupVerticalAfterEdit(groupId: string): void {
+  const st = useCanvasGraphStore.getState()
+  const grp = st.groups.find((gr) => gr.id === groupId)
+  if (!grp || st.collapsedGroups[grp.id]) return
+  const memberIds = getGroupMemberIds(grp)
+  if (memberIds.length < 2) return
+
+  type ColItem = { kind: 'node' | 'annotation'; id: string; x: number; y: number; h: number; gapAfter: number }
+  const items: ColItem[] = []
+  for (const mid of memberIds) {
+    const nd = st.nodes.find((n) => n.id === mid)
+    if (nd) {
+      const box = measureNodeWorldBox(nd, st.expandedIds.includes(nd.id))
+      items.push({ kind: 'node', id: nd.id, x: nd.x, y: nd.y, h: Math.max(40, box.maxY - box.minY), gapAfter: 24 })
+      continue
+    }
+    const ann = st.annotations.find((a) => a.id === mid)
+    if (ann) {
+      const box = measureAnnotationWorldBox(ann, false)
+      const gapAfter = ann.kind === 'divider' ? 22 : ann.size === 'display' ? 14 : ann.size === 'title' ? 12 : 16
+      items.push({ kind: 'annotation', id: ann.id, x: ann.x, y: ann.y, h: Math.max(20, box.maxY - box.minY), gapAfter })
+    }
+  }
+  if (items.length < 2) return
+
+  // 按列簇（|x1-x2| <= 80）分别自顶向下收紧，保留多栏展板的左右栏结构
+  const cols: { anchorX: number; list: ColItem[] }[] = []
+  for (const it of [...items].sort((a, b) => a.x - b.x || a.y - b.y)) {
+    const c = cols.find((b) => Math.abs(b.anchorX - it.x) <= 80)
+    if (c) c.list.push(it)
+    else cols.push({ anchorX: it.x, list: [it] })
+  }
+
+  st.runTransaction(
+    () => {
+      const gTx = useCanvasGraphStore.getState()
+      for (const col of cols) {
+        if (col.list.length < 2) continue
+        col.list.sort((a, b) => a.y - b.y)
+        let cursorY = col.list[0].y
+        for (let idx = 0; idx < col.list.length; idx++) {
+          const it = col.list[idx]
+          const extraCardHead = idx > 0 && it.kind === 'node' ? 44 : 0
+          const targetY = Math.round(cursorY + extraCardHead)
+          if (Math.abs(targetY - it.y) > 2) {
+            if (it.kind === 'node') {
+              gTx.updateNode(it.id, { y: targetY }, { skipUndo: true })
+            } else {
+              gTx.updateAnnotation(it.id, { y: targetY }, { skipUndo: true, skipPersist: true })
+            }
+          }
+          cursorY = targetY + it.h + it.gapAfter
+        }
+      }
+    },
+    { skipUndo: true },
+  )
+  void useCanvasGraphStore.getState().persistGraph()
+}
+
 function getSortedInspirationDrafts(): FlowCanvasNode[] {
   const g = useCanvasGraphStore.getState()
   const f = useCanvasFlowStore.getState()
   return g.nodes
     .filter((n) => Boolean(n.draft && (n.agentMeta?.hint?.startsWith('inspiration') || n.isInspiration)))
     .sort((a, b) => (f.stickyHandleByNodeId[a.id] ?? 999) - (f.stickyHandleByNodeId[b.id] ?? 999))
+}
+
+/** 按轮次稳定的灵感序号解析 图1/图2...（兼容同轮已 promote 为 draft=false 的保留节点，绝不漂移到旧 图2） */
+function resolveInspirationNodeAt(idx: number, ctx: FlowExecContext): FlowCanvasNode | null {
+  if (idx < 0) return null
+  const g = useCanvasGraphStore.getState()
+  if (ctx.inspirationOrderIds.length > idx) {
+    const pinnedId = ctx.inspirationOrderIds[idx]
+    const pinnedNode = g.nodes.find((n) => n.id === pinnedId)
+    if (pinnedNode) return pinnedNode
+  }
+  const liveDrafts = getSortedInspirationDrafts()
+  return liveDrafts[idx] || null
+}
+
+/** 判断用户话术是否为纯检索/定位/聚焦意图（无需额外触发 ReAct 二次思考跳数） */
+function isPureLocateIntent(transcript?: string): boolean {
+  const t = (transcript || '').trim()
+  if (!t) return false
+  const actionOrQuestionRe =
+    /(?:改|修改|换成|替换|重写|编辑|删|移除|清空|连|接|生图|生成|生视频|出图|出片|运行|跑|复制|克隆|放大|扩图|修图|去背景|抠图|对比|剪辑|导入|导出|合并|分组|排版|重排|总结|分析|提取|翻译|扩写|润色|续写|配音|配乐|做成|改成|转成|变成|加个|建个|做个|生个|写|什么|怎么|为什么|多少|哪些|几个|有啥|讲了|内容是|\bedit\b|\bupdate\b|\bchange\b|\breplace\b|\bdelete\b|\bremove\b|\bcreate\b|\bgenerate\b|\brun\b|\bconnect\b|\bwire\b|\banalyze\b|\bsummarize\b|\bexplain\b|\bwhat\b|\bhow\b|\bwhy\b)/i
+  if (actionOrQuestionRe.test(t)) return false
+  const locateRe =
+    /(?:找|搜|检索|定位|在哪|去哪|跳到|切到|聚焦|选中|高亮|拉近|拉到|带我去看|给我看|看下|看一下|看看|find|locate|search|jump|focus|select|show me|where)/i
+  return locateRe.test(t)
 }
 
 /** 将短句柄 (#1 / $FOCUS / $HOVERED / $CREATED_1 / $LAST_CREATED / 图1 / m12 / 名称) 解析为画布节点 */
@@ -273,8 +493,8 @@ function resolveNodeRef(
   const inspMatch = s.match(/^图(\d+)$/)
   if (inspMatch) {
     const idx = Number(inspMatch[1]) - 1
-    const inspList = getSortedInspirationDrafts()
-    if (inspList[idx]) return inspList[idx]
+    const hitInsp = resolveInspirationNodeAt(idx, ctx)
+    if (hitInsp) return hitInsp
   }
 
   const matMatch = s.match(/^m(\d+)$/i)
@@ -317,7 +537,6 @@ function resolveNodeRef(
  */
 function resolveInspirationKeepNodes(rawRefs: unknown, ctx: FlowExecContext): FlowCanvasNode[] {
   if (!Array.isArray(rawRefs) || !rawRefs.length) return []
-  const inspList = getSortedInspirationDrafts()
   const out: FlowCanvasNode[] = []
   const seen = new Set<string>()
   for (const item of rawRefs) {
@@ -326,7 +545,7 @@ function resolveInspirationKeepNodes(rawRefs: unknown, ctx: FlowExecContext): Fl
     const bareOrFig = s.match(/^(?:图|第)?(\d+)(?:张|个|号)?$/)
     if (bareOrFig) {
       const idx = Number(bareOrFig[1]) - 1
-      const hitInsp = inspList[idx]
+      const hitInsp = resolveInspirationNodeAt(idx, ctx)
       if (hitInsp) {
         if (!seen.has(hitInsp.id)) {
           seen.add(hitInsp.id)
@@ -388,9 +607,46 @@ function resolveNodeList(
   return out
 }
 
-function formatNodeDetailsForReAct(nodes: FlowCanvasNode[], extraVaultRefs?: string[]): string {
+function formatGroupAnnotationsForReAct(grp: FlowCanvasGroup, groupHandle: string): string {
+  const g = useCanvasGraphStore.getState()
+  const f = useCanvasFlowStore.getState()
+  const allTextAnnIds = g.annotations
+    .filter((a) => a.kind === 'text' && Boolean(a.text?.trim()))
+    .map((a) => a.id)
+  f.ensureStickyAnnHandles(allTextAnnIds)
+  const memberSet = new Set(getGroupMemberIds(grp))
+  const textAnns = g.annotations
+    .filter((a) => memberSet.has(a.id) && a.kind === 'text' && Boolean(a.text?.trim()))
+    .sort((a, b) => (Math.abs(a.y - b.y) <= 40 ? a.x - b.x : a.y - b.y))
+  if (!textAnns.length) return ''
+  const bodyLines = textAnns.map((a) => {
+    const t = (a.text || '').trim()
+    const th = annHandleOf(a.id)
+    if (a.size === 'display') return `[${th}] # ${t}`
+    if (a.size === 'title') return `[${th}] ## ${t}`
+    return `[${th}] ${t}`
+  })
+  const full = bodyLines.join('\n')
+  return `${groupHandle}「${grp.label}」[展板自由文本 len=${full.length}字，可用 canvas_update_node/canvas_delete_nodes 传 tN 直接改删] content="""\n${full}\n"""`
+}
+
+function formatNodeDetailsForReAct(
+  nodes: FlowCanvasNode[],
+  extraVaultRefs?: string[],
+  extraGroups?: Array<{ grp: FlowCanvasGroup; handle: string }>,
+): string {
   const g = useCanvasGraphStore.getState()
   const v = useCanvasVaultStore.getState()
+  const groupLines: string[] = []
+  if (extraGroups?.length) {
+    const seenGrp = new Set<string>()
+    for (const item of extraGroups) {
+      if (seenGrp.has(item.grp.id)) continue
+      seenGrp.add(item.grp.id)
+      const block = formatGroupAnnotationsForReAct(item.grp, item.handle)
+      if (block) groupLines.push(block)
+    }
+  }
   const lines = nodes.map((n) => {
     const incoming = g.edges.filter((e) => e.to === n.id)
     const up = incoming
@@ -454,7 +710,7 @@ function formatNodeDetailsForReAct(nodes: FlowCanvasNode[], extraVaultRefs?: str
       }
     }
   }
-  return lines.join('\n')
+  return [...groupLines, ...lines].join('\n')
 }
 
 function applyDocumentTextEdit(
@@ -511,6 +767,887 @@ function applyDocumentTextEdit(
   return { changed: true, missedEdits }
 }
 
+/**
+ * 流式输出底边顺滑跟焦：新内容长出当前视口底边时，锁定当前缩放与水平位置，节流平滑向下滚屏；
+ * 若用户中途手动拖/缩放过画布，立即礼让不抢镜头。
+ */
+function maybeFollowStreamingBoardBottom(
+  ctx: FlowExecContext,
+  batch: ParallelGroupBatchState | undefined,
+): void {
+  const targetGid = batch?.targetGroupId || batch?.liveGroupId
+  if (!targetGid || !batch?.hasFramedFirst) return
+  if (getLastUserCameraInteractionAt() > ctx.turnStartPerfMs) return
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  if (now - ctx.lastFollowPanMs < 180) return
+  ctx.lastFollowPanMs = now
+  useCanvasGraphStore.getState().requestCamera({
+    kind: 'follow_group_bottom',
+    groupId: targetGid,
+  })
+}
+
+/**
+ * 调度展板完成后的智能收镜（260ms 阅读停顿后柔和收镜）：
+ * - 中短板（全览倍率 >= 0.72）平滑拉远一屏看全；
+ * - 超长纵深海报（全览会压成 <0.72 小竖条）严禁压成蚂蚁字，改回顶部 90% 宽幅直读视角供用户顺手下翻；
+ * - 若用户中途手动接管过镜头或按过撤销，则礼让不动镜头。
+ */
+function scheduleBoardCompletePullback(
+  groupId: string,
+  savedTurnStartMs: number,
+  savedUndoEpoch: number,
+  delayMs = 260,
+): void {
+  const fire = () => {
+    const curSt = useCanvasGraphStore.getState()
+    if (readUndoEpoch() !== savedUndoEpoch) return
+    if (getLastUserCameraInteractionAt() > savedTurnStartMs) return
+    if (!curSt.groups.some((gr) => gr.id === groupId)) return
+    curSt.requestCamera({
+      kind: 'focus_group',
+      groupId,
+      fitMode: 'smart',
+      gentle: true,
+      restrained: false,
+    })
+  }
+  if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+    window.setTimeout(fire, delayMs)
+  } else {
+    fire()
+  }
+}
+
+function streamKeyOf(item: { id?: string; index?: number }): string {
+  if (typeof item.id === 'string' && item.id.trim()) return item.id.trim()
+  return `idx_${typeof item.index === 'number' ? item.index : 0}`
+}
+
+function resolveImplicitLiveBoardLabel(
+  ctx: FlowExecContext,
+  explicitGroupLabel?: unknown,
+  explicitAnchor?: unknown,
+  explicitGroup?: unknown,
+): string | undefined {
+  if (typeof explicitGroupLabel === 'string' && explicitGroupLabel.trim()) {
+    return explicitGroupLabel.trim()
+  }
+  const hasAnchor = typeof explicitAnchor === 'string' && explicitAnchor.trim().length > 0
+  const hasGroup = typeof explicitGroup === 'string' && explicitGroup.trim().length > 0
+  if (!hasAnchor && !hasGroup) {
+    const activeNew = Object.values(ctx.parallelGroupBatches).filter((b) => b.groupLabel && !b.targetGroupId)
+    if (activeNew.length === 1) return activeNew[0].groupLabel
+  }
+  return undefined
+}
+
+function measureTurnItemBox(item: StreamingBoardItem): WorldBox | null {
+  const st = useCanvasGraphStore.getState()
+  if (item.kind === 'node') {
+    const n = st.nodes.find((x) => x.id === item.id)
+    return n ? measureNodeWorldBox(n, false, { preferDom: true, includeExternalHeader: false }) : null
+  }
+  const a = st.annotations.find((x) => x.id === item.id)
+  return a ? measureAnnotationWorldBox(a, true) : null
+}
+
+function computeNextLooseVerticalPos(
+  ctx: FlowExecContext,
+  estW: number,
+  estH: number,
+): { x: number; y: number } {
+  for (let i = ctx.looseTurnItems.length - 1; i >= 0; i--) {
+    const prevBox = measureTurnItemBox(ctx.looseTurnItems[i])
+    if (prevBox) {
+      return { x: Math.round(prevBox.minX), y: Math.round(prevBox.maxY + 22) }
+    }
+  }
+  const st = useCanvasGraphStore.getState()
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1440
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 900
+  const prefer = {
+    x: Math.round((-st.cam.x + vw * 0.14) / Math.max(0.25, st.cam.scale)),
+    y: Math.round((-st.cam.y + vh * 0.14) / Math.max(0.25, st.cam.scale)),
+  }
+  const obstacles = collectCanvasObstacleBoxes(
+    st.nodes,
+    st.groups,
+    st.annotations,
+    st.expandedIds,
+    st.collapsedGroups,
+  )
+  return nudgeAnnotationClearOfObstacles({ x: prefer.x, y: prefer.y, w: estW, h: estH }, obstacles, 'right', 36)
+}
+
+function deriveAutoBoardLabel(items: StreamingBoardItem[]): string {
+  const st = useCanvasGraphStore.getState()
+  for (const item of items) {
+    if (item.kind === 'annotation') {
+      const a = st.annotations.find((x) => x.id === item.id)
+      if (a?.kind === 'text' && a.text?.trim()) {
+        const clean = a.text
+          .split(/\r?\n/)[0]
+          .replace(/\*\*/g, '')
+          .replace(/[：:].*$/, '')
+          .trim()
+        if (clean) return clean.slice(0, 18)
+      }
+    } else {
+      const n = st.nodes.find((x) => x.id === item.id)
+      if (n) {
+        const content = (n.content || '').trim()
+        if (content && !content.includes('\n') && content.length <= 22 && !content.startsWith('|')) {
+          return content.replace(/\*\*/g, '').slice(0, 18)
+        }
+        if (n.title?.trim() && !/^(?:板面主标题|主标题|标题|新建文档)$/.test(n.title.trim())) {
+          return n.title.trim().slice(0, 18)
+        }
+      }
+    }
+  }
+  return '创作方案板'
+}
+
+/**
+ * 将已创建的松散实体（因流式 JSON 键顺序晚到 group_label 或未传 group_label）无缝收编入统一纵深展板并立刻垂直重排。
+ */
+function adoptEntityIntoBoardBatch(
+  ctx: FlowExecContext,
+  item: StreamingBoardItem,
+  boardLabel: string,
+): ParallelGroupBatchState {
+  const cleanLabel = boardLabel.trim()
+  const batchKey = `gl:${cleanLabel}`
+  let batch = ctx.parallelGroupBatches[batchKey]
+  const st = useCanvasGraphStore.getState()
+  const box = measureTurnItemBox(item)
+
+  if (!batch) {
+    const ox = box ? Math.round(box.minX) : 120
+    const oy = box ? Math.round(box.minY) : 80
+    const gid = st.createGroup([item.id], cleanLabel, { skipUndo: true, surface: 'elevated' })
+    batch = {
+      createdIds: item.kind === 'node' ? [item.id] : [],
+      createdAnnIds: item.kind === 'annotation' ? [item.id] : [],
+      streamOrder: [item],
+      hasExplicitLayoutElements: item.kind === 'annotation',
+      boardW: EDITORIAL_BOARD_W,
+      streamFlowY: box ? Math.round(box.maxY + 20) : oy + 60,
+      groupLabel: cleanLabel,
+      targetGroupId: null,
+      liveGroupId: gid,
+      visualGridIndex: 0,
+      origin: { x: ox, y: oy },
+      cursorX: ox,
+      cursorY: oy,
+      rowMaxH: 0,
+      rowCount: 0,
+      hasFramedFirst: false,
+    }
+    ctx.parallelGroupBatches[batchKey] = batch
+  } else {
+    if (item.kind === 'annotation') {
+      batch.hasExplicitLayoutElements = true
+      if (!batch.createdAnnIds.includes(item.id)) batch.createdAnnIds.push(item.id)
+    } else {
+      if (!batch.createdIds.includes(item.id)) batch.createdIds.push(item.id)
+    }
+    const existingOrd = batch.streamOrder.find((x) => x.kind === item.kind && x.id === item.id)
+    if (existingOrd) {
+      existingOrd.role = item.role
+    } else {
+      batch.streamOrder.push(item)
+    }
+    if (!batch.liveGroupId) {
+      batch.liveGroupId = st.createGroup([item.id], cleanLabel, { skipUndo: true, surface: 'elevated' })
+    } else if (st.groups.some((gr) => gr.id === batch.liveGroupId)) {
+      st.moveNodeToGroup(item.id, batch.liveGroupId, { skipUndo: true })
+    }
+  }
+
+  ctx.looseTurnItems = ctx.looseTurnItems.filter((x) => !(x.kind === item.kind && x.id === item.id))
+  for (const entry of Object.values(ctx.streamingEntries)) {
+    if (entry.kind === item.kind && entry.id === item.id) {
+      entry.batchKey = batchKey
+      entry.role = item.role
+    }
+  }
+
+  reconcileStreamingBoardVertical(batch, ctx.initialPlacedCoords)
+  if (!batch.hasFramedFirst && batch.liveGroupId) {
+    batch.hasFramedFirst = true
+    useCanvasGraphStore.getState().requestCamera({
+      kind: 'focus_group',
+      groupId: batch.liveGroupId,
+      fitMode: 'top',
+      gentle: true,
+      restrained: false,
+    })
+  } else {
+    maybeFollowStreamingBoardBottom(ctx, batch)
+  }
+  return batch
+}
+
+/**
+ * 记录同轮无 group_label 顺序项；一旦同轮无显式跨组 anchor 且出现 >=2 项（其中含至少 1 个自由文本或分割线），
+ * 自动将其升格为单一纵深 Luma 展板，彻底杜绝多块无组排版互相重叠或分割线飞向负坐标。
+ */
+function recordLooseTurnItemAndMaybePromote(
+  ctx: FlowExecContext,
+  item: StreamingBoardItem,
+): ParallelGroupBatchState | null {
+  if (!ctx.looseTurnItems.some((x) => x.kind === item.kind && x.id === item.id)) {
+    ctx.looseTurnItems.push(item)
+  }
+  const hasActiveBoard = Object.keys(ctx.parallelGroupBatches).length > 0
+  if (
+    !hasActiveBoard &&
+    ctx.looseTurnItems.length >= 2 &&
+    ctx.looseTurnItems.some((x) => x.kind === 'annotation')
+  ) {
+    const itemsToPromote = [...ctx.looseTurnItems]
+    const autoLabel = deriveAutoBoardLabel(itemsToPromote)
+    let batch: ParallelGroupBatchState | null = null
+    for (const it of itemsToPromote) {
+      batch = adoptEntityIntoBoardBatch(ctx, it, autoLabel)
+    }
+    if (batch) {
+      batch.hasExplicitLayoutElements = true
+      reconcileStreamingBoardVertical(batch, ctx.initialPlacedCoords)
+    }
+    return batch
+  }
+  return null
+}
+
+/**
+ * 清理因流式 JSON 字段乱序（content 先于 doc_kind:"board" 到达）临时建出的孤儿文档卡，
+ * 杜绝前端先挂一张空白/重复「文档」卡、随后又铺出一块完整展板的一式两份缺陷。
+ */
+function cleanupProvisionalStreamingNode(callKey: string, ctx: FlowExecContext): void {
+  const prev = ctx.streamingEntries[callKey]
+  if (!prev || prev.kind !== 'node') return
+  delete ctx.streamingEntries[callKey]
+  const orphanId = prev.id
+  const st = useCanvasGraphStore.getState()
+  if (st.nodes.some((n) => n.id === orphanId)) {
+    st.deleteNodes([orphanId], { skipUndo: true })
+  }
+  ctx.createdNodeIds = ctx.createdNodeIds.filter((id) => id !== orphanId)
+  ctx.affectedNodeIds = ctx.affectedNodeIds.filter((id) => id !== orphanId)
+  ctx.looseTurnItems = ctx.looseTurnItems.filter((it) => !(it.kind === 'node' && it.id === orphanId))
+  if (prev.batchKey && ctx.parallelGroupBatches[prev.batchKey]) {
+    const b = ctx.parallelGroupBatches[prev.batchKey]
+    b.createdIds = b.createdIds.filter((id) => id !== orphanId)
+    b.streamOrder = b.streamOrder.filter((it) => !(it.kind === 'node' && it.id === orphanId))
+    if (b.liveGroupId && b.createdIds.length === 0 && b.createdAnnIds.length === 0) {
+      const cur = useCanvasGraphStore.getState()
+      if (cur.groups.some((gr) => gr.id === b.liveGroupId)) {
+        cur.ungroup(b.liveGroupId, { skipUndo: true })
+      }
+      delete ctx.parallelGroupBatches[prev.batchKey]
+    }
+  }
+}
+
+/**
+ * 确定性展板版式骨架保证（仅作用于新建展板）：
+ * 1. 确保顶部必有 1 个 display 主标题（若首块为 ## 二级标题则原地升格，避免双标题；若无则以展板名补全）；
+ * 2. 若头部（主标/导语）后紧跟表格或首个二级章节且尚无分割线，自动插入 1 条标准横分割线。
+ */
+function ensureNewBoardScaffold(
+  rawBlocks: ParsedMarkdownBoardBlock[],
+  boardTitle: string,
+): ParsedMarkdownBoardBlock[] {
+  if (!rawBlocks.length) return rawBlocks
+  const out: ParsedMarkdownBoardBlock[] = rawBlocks.map((b) => ({ ...b }))
+  if (out[0].kind === 'title') {
+    out[0] = { kind: 'display', text: out[0].text }
+  } else if (out[0].kind !== 'display') {
+    const cleanTitle = boardTitle.trim()
+    if (cleanTitle) {
+      out.unshift({ kind: 'display', text: cleanTitle })
+    }
+  }
+  const hasDivider = out.some((b) => b.kind === 'divider')
+  if (!hasDivider) {
+    const firstBodyTargetIdx = out.findIndex((b, idx) => idx > 0 && (b.kind === 'table' || b.kind === 'title'))
+    if (firstBodyTargetIdx > 0) {
+      out.splice(firstBodyTargetIdx, 0, { kind: 'divider' })
+    }
+  }
+  return out
+}
+
+/**
+ * 单工具流式 Markdown 展板实时物化引擎（doc_kind="board"）：
+ * 无论模型处于 tool_call_delta 流式吐字期还是 tool_call 终态，
+ * 均按块原地递增/更新为真实可点击、可编辑、可拖拽、可删除的独立自由文本、3.5px 粗白分割线与全宽可编辑表格卡，
+ * 全部平权归属同一个纯托盘分组并驱动三段式流式运镜（锁顶 → 底边平滑跟滚 → 收尾全览）。
+ */
+function syncMarkdownBoardToCanvas(
+  callKey: string,
+  rawMarkdown: string,
+  opts: {
+    groupLabel?: string
+    label?: string
+    column: BoardColumn
+    isStreaming: boolean
+  },
+  ctx: FlowExecContext,
+): { ok: boolean; count: number; groupLabel: string; outline: string[] } {
+  cleanupProvisionalStreamingNode(callKey, ctx)
+  const rawBlocks = parseMarkdownBoardBlocks(rawMarkdown, opts.isStreaming)
+  if (!rawBlocks.length) {
+    return { ok: false, count: 0, groupLabel: opts.groupLabel || opts.label || '', outline: [] }
+  }
+
+  ensureUndoOnce(ctx)
+  let state = ctx.markdownBoardStates[callKey]
+  if (!state) {
+    const firstHeading = rawBlocks.find((b) => b.kind === 'display' || b.kind === 'title')
+    const derivedLabel =
+      (opts.groupLabel || '').trim() ||
+      (opts.label || '').trim() ||
+      (firstHeading && 'text' in firstHeading ? firstHeading.text.replace(/\*\*/g, '').slice(0, 18) : '') ||
+      '方案展板'
+    const stInit = useCanvasGraphStore.getState()
+    const inFlightLiveIds = new Set(
+      Object.values(ctx.parallelGroupBatches)
+        .map((b) => b.liveGroupId)
+        .filter((id): id is string => Boolean(id)),
+    )
+    const existingSameNameGrp =
+      (() => {
+        const byRef = resolveGroupRef(derivedLabel)
+        if (byRef && !stInit.collapsedGroups[byRef.id] && !inFlightLiveIds.has(byRef.id)) return byRef
+        return (
+          stInit.groups.find(
+            (gr) =>
+              !stInit.collapsedGroups[gr.id] &&
+              gr.label.trim() === derivedLabel &&
+              !inFlightLiveIds.has(gr.id),
+          ) || null
+        )
+      })()
+    state = {
+      batchKey: existingSameNameGrp ? `tg:${existingSameNameGrp.id}` : `gl:${derivedLabel}`,
+      groupLabel: existingSameNameGrp ? existingSameNameGrp.label : derivedLabel,
+      column: opts.column,
+      entries: [],
+    }
+    ctx.markdownBoardStates[callKey] = state
+  } else if (opts.groupLabel?.trim() && opts.groupLabel.trim() !== state.groupLabel) {
+    // 若外显 group_label 晚到且不同：优先检查是否命中 gN 短号或既有非本轮同名分组，若命中则并入原组（严禁产生重复同名组）
+    const nextLabel = opts.groupLabel.trim()
+    const stNow = useCanvasGraphStore.getState()
+    const inFlightLiveIds = new Set(
+      Object.values(ctx.parallelGroupBatches)
+        .map((b) => b.liveGroupId)
+        .filter((id): id is string => Boolean(id)),
+    )
+    const curBatch = ctx.parallelGroupBatches[state.batchKey]
+    const byRefLate = resolveGroupRef(nextLabel)
+    const existingSameNameGrp =
+      (byRefLate &&
+      !stNow.collapsedGroups[byRefLate.id] &&
+      !inFlightLiveIds.has(byRefLate.id) &&
+      byRefLate.id !== curBatch?.liveGroupId
+        ? byRefLate
+        : null) ||
+      stNow.groups.find(
+        (gr) =>
+          !stNow.collapsedGroups[gr.id] &&
+          gr.label.trim() === nextLabel &&
+          !inFlightLiveIds.has(gr.id) &&
+          gr.id !== curBatch?.liveGroupId,
+      ) ||
+      null
+    if (existingSameNameGrp && curBatch && curBatch.liveGroupId && !curBatch.targetGroupId) {
+      const oldLiveId = curBatch.liveGroupId
+      const targetBox = measureGroupWorldBox(existingSameNameGrp, stNow.nodes, stNow.expandedIds, stNow.annotations)
+      const memberIdsToMove = [...curBatch.createdIds, ...curBatch.createdAnnIds]
+      stNow.runTransaction(
+        () => {
+          const gTx = useCanvasGraphStore.getState()
+          if (gTx.groups.some((gr) => gr.id === oldLiveId)) {
+            gTx.ungroup(oldLiveId, { skipUndo: true })
+          }
+          for (const mid of memberIdsToMove) {
+            useCanvasGraphStore.getState().moveNodeToGroup(mid, existingSameNameGrp.id, { skipUndo: true })
+          }
+        },
+        { skipUndo: true },
+      )
+      curBatch.liveGroupId = null
+      curBatch.targetGroupId = existingSameNameGrp.id
+      curBatch.groupLabel = nextLabel
+      if (targetBox) {
+        curBatch.origin = {
+          x: Math.round(targetBox.minX + 44),
+          y: Math.round(targetBox.maxY - 44 + 28),
+        }
+        curBatch.streamFlowY = curBatch.origin.y
+      }
+      state.groupLabel = nextLabel
+    } else if (curBatch?.liveGroupId) {
+      stNow.renameGroup(curBatch.liveGroupId, nextLabel, { skipUndo: true })
+      state.groupLabel = nextLabel
+    }
+  }
+
+  const blocks = state.batchKey.startsWith('tg:')
+    ? rawBlocks
+    : ensureNewBoardScaffold(rawBlocks, (opts.label || '').trim() || state.groupLabel)
+
+  let batch = ctx.parallelGroupBatches[state.batchKey]
+  if (!batch) {
+    const targetGroupId = state.batchKey.startsWith('tg:') ? state.batchKey.slice(3) : null
+    const slot = allocateParallelBatchPosition(
+      ctx.parallelGroupBatches,
+      { groupLabel: targetGroupId ? undefined : state.groupLabel, targetGroupId, cardKind: 'text' },
+      { w: EDITORIAL_BOARD_W, h: 240 },
+    )
+    batch = slot!.batch
+    batch.streamFlowY = batch.origin.y
+    batch.rowCount = 0
+    batch.hasExplicitLayoutElements = true
+  }
+
+  const removeBoardEntry = (entry: { entityKind: 'annotation' | 'node'; id: string }) => {
+    const stNow = useCanvasGraphStore.getState()
+    if (entry.entityKind === 'annotation') {
+      stNow.deleteAnnotation(entry.id, { skipUndo: true })
+      batch.createdAnnIds = batch.createdAnnIds.filter((x) => x !== entry.id)
+    } else {
+      stNow.deleteNodes([entry.id], { skipUndo: true })
+      batch.createdIds = batch.createdIds.filter((x) => x !== entry.id)
+    }
+    batch.streamOrder = batch.streamOrder.filter(
+      (it) => !(it.kind === entry.entityKind && it.id === entry.id),
+    )
+  }
+
+  const createBlockEntity = (
+    blk: ParsedMarkdownBoardBlock,
+  ): { blockKind: ParsedMarkdownBoardBlock['kind']; entityKind: 'annotation' | 'node'; id: string } => {
+    const stNow = useCanvasGraphStore.getState()
+    if (blk.kind === 'table') {
+      const targetW = batch.boardW || EDITORIAL_BOARD_W
+      let nid = ''
+      stNow.runTransaction(
+        () => {
+          nid = useCanvasGraphStore.getState().addTextNode({
+            title: blk.title || opts.label || '分镜表',
+            content: blk.markdown,
+            docKind: 'table',
+            tableData: blk.tableData,
+            pos: { x: batch.origin.x, y: batch.streamFlowY },
+            exactPos: true,
+            draft: true,
+            skipUndo: true,
+          })
+          if (nid) {
+            useCanvasGraphStore.getState().updateNode(
+              nid,
+              { w: targetW, docKind: 'table', tableData: blk.tableData },
+              { skipUndo: true },
+            )
+          }
+        },
+        { skipUndo: true },
+      )
+      ctx.createdNodeIds.push(nid)
+      ctx.affectedNodeIds.push(nid)
+      useCanvasFlowStore.getState().ensureStickyHandles(useCanvasGraphStore.getState().nodes.map((n) => n.id))
+      recordParallelBatchNode(batch, nid, ctx.initialPlacedCoords, state.column)
+      return { blockKind: 'table', entityKind: 'node', id: nid }
+    }
+
+    if (blk.kind === 'divider') {
+      const annId = stNow.addAnnotation(
+        {
+          kind: 'divider',
+          x: batch.origin.x,
+          y: batch.streamFlowY,
+          w: batch.boardW || EDITORIAL_BOARD_W,
+          h: 24,
+          orientation: 'horizontal',
+          weight: 3,
+          tone: 'primary',
+        },
+        { skipUndo: true },
+      )
+      recordStreamingBoardAnnotation(batch, annId, 'divider', state.column)
+      return { blockKind: 'divider', entityKind: 'annotation', id: annId }
+    }
+
+    const size: AnnotationTextSize = blk.kind === 'display' ? 'display' : blk.kind === 'title' ? 'title' : 'body'
+    const annId = stNow.addAnnotation(
+      {
+        kind: 'text',
+        x: batch.origin.x,
+        y: batch.streamFlowY,
+        w: batch.boardW || EDITORIAL_BOARD_W,
+        text: blk.text,
+        size,
+        bold: blk.kind === 'display' || blk.kind === 'title',
+        tone: blk.kind === 'body' ? 'subtle' : 'primary',
+      },
+      { skipUndo: true },
+    )
+    recordStreamingBoardAnnotation(batch, annId, blk.kind, state.column)
+    return { blockKind: blk.kind, entityKind: 'annotation', id: annId }
+  }
+
+  for (let idx = 0; idx < blocks.length; idx++) {
+    const blk = blocks[idx]
+    const prev = state.entries[idx]
+    if (prev && prev.blockKind === blk.kind) {
+      const stNow = useCanvasGraphStore.getState()
+      if (blk.kind === 'table' && prev.entityKind === 'node') {
+        const live = stNow.nodes.find((n) => n.id === prev.id)
+        if (live && live.content !== blk.markdown) {
+          stNow.updateNode(
+            prev.id,
+            {
+              content: blk.markdown,
+              excerpt: blk.markdown.slice(0, 220),
+              docKind: 'table',
+              tableData: blk.tableData,
+              ...(blk.title ? { title: blk.title } : {}),
+            },
+            { skipUndo: true },
+          )
+        }
+      } else if (blk.kind !== 'divider' && blk.kind !== 'table' && prev.entityKind === 'annotation') {
+        const liveAnn = stNow.annotations.find((a) => a.id === prev.id)
+        if (liveAnn && liveAnn.text !== blk.text) {
+          stNow.updateAnnotation(
+            prev.id,
+            { text: blk.text },
+            { skipUndo: true, skipPersist: opts.isStreaming },
+          )
+        }
+      }
+      continue
+    }
+
+    if (prev) {
+      removeBoardEntry(prev)
+    }
+    state.entries[idx] = createBlockEntity(blk)
+  }
+
+  if (!opts.isStreaming && state.entries.length > blocks.length) {
+    for (let idx = blocks.length; idx < state.entries.length; idx++) {
+      removeBoardEntry(state.entries[idx])
+    }
+    state.entries.length = blocks.length
+  }
+
+  reconcileStreamingBoardVertical(batch, ctx.initialPlacedCoords)
+  maybeFollowStreamingBoardBottom(ctx, batch)
+
+  const outline: string[] = []
+  if (!opts.isStreaming) {
+    let sawFirstTitle = false
+    for (let idx = 0; idx < blocks.length; idx++) {
+      const blk = blocks[idx]
+      const entry = state.entries[idx]
+      if (blk.kind === 'display') continue
+      if (blk.kind === 'body') {
+        if (!sawFirstTitle && !outline.includes('导语')) {
+          outline.push('导语')
+        }
+        continue
+      }
+      if (blk.kind === 'title') {
+        sawFirstTitle = true
+        const titleText = blk.text.replace(/\*\*/g, '').trim().slice(0, 20)
+        const nextBlk = blocks[idx + 1]
+        const nextEntry = state.entries[idx + 1]
+        if (nextBlk?.kind === 'table' && nextEntry?.entityKind === 'node') {
+          outline.push(`${titleText}[表${handleOf(nextEntry.id)}]`)
+          idx++
+        } else if (titleText) {
+          outline.push(titleText)
+        }
+        continue
+      }
+      if (blk.kind === 'table' && entry?.entityKind === 'node') {
+        const tLabel = (blk.title || '表格').replace(/\*\*/g, '').trim().slice(0, 18)
+        outline.push(`${tLabel}[表${handleOf(entry.id)}]`)
+      }
+    }
+  }
+  return { ok: true, count: blocks.length, groupLabel: state.groupLabel, outline }
+}
+
+/**
+ * 实时消费后端 SSE `tool_call_delta`：在模型仍在吐 JSON 参数时，
+ * 立刻在展板内按阅读顺序逐句渲染自由文本、逐行长出结构化分镜表，彻底消除“闷头等完一次性砸卡”。
+ */
+export function applyFlowToolCallDelta(delta: FlowToolCallDelta, ctx: FlowExecContext): boolean {
+  const partial = delta.partial || {}
+  const key = streamKeyOf(delta)
+  const g = useCanvasGraphStore.getState()
+
+  if (delta.name === 'canvas_layout_element') {
+    const textStr = typeof partial.text === 'string' ? partial.text : ''
+    if (!textStr.trim()) return false
+    const size = normalizeAnnTextSize(partial.size)
+    const column = normalizeBoardColumn(partial.column)
+    const role: 'display' | 'title' | 'body' =
+      size === 'display' ? 'display' : size === 'body' || size === 'caption' ? 'body' : 'title'
+    const isBold = size === 'display' || size === 'title'
+    const tone: AnnotationTone = size === 'body' ? 'subtle' : 'primary'
+    const boardLabel = resolveImplicitLiveBoardLabel(ctx, partial.group_label, partial.anchor, partial.group)
+
+    const existing = ctx.streamingEntries[key]
+    if (existing && existing.kind === 'annotation') {
+      if (g.annotations.some((a) => a.id === existing.id)) {
+        g.updateAnnotation(
+          existing.id,
+          { text: textStr, size, bold: isBold, tone },
+          { skipUndo: true, skipPersist: true },
+        )
+        existing.role = role
+        if (!existing.batchKey && boardLabel) {
+          adoptEntityIntoBoardBatch(ctx, { kind: 'annotation', id: existing.id, role, column }, boardLabel)
+        } else if (existing.batchKey && ctx.parallelGroupBatches[existing.batchKey]) {
+          const b = ctx.parallelGroupBatches[existing.batchKey]
+          const ord = b.streamOrder.find((x) => x.kind === 'annotation' && x.id === existing.id)
+          if (ord) {
+            ord.role = role
+            if (column !== 'full') ord.column = column
+          }
+          reconcileStreamingBoardVertical(b, ctx.initialPlacedCoords)
+          maybeFollowStreamingBoardBottom(ctx, b)
+        }
+        return true
+      }
+    }
+
+    ensureUndoOnce(ctx)
+    if (boardLabel) {
+      const estH = size === 'display' ? 60 : size === 'title' ? 42 : 38
+      const slot = allocateStreamingBoardAnnotation(ctx.parallelGroupBatches, {
+        groupLabel: boardLabel,
+        role,
+        estH,
+      })
+      const annId = g.addAnnotation(
+        {
+          kind: 'text',
+          x: slot.pos.x,
+          y: slot.pos.y,
+          w: slot.w,
+          text: textStr,
+          size,
+          bold: isBold,
+          tone,
+        },
+        { skipUndo: true },
+      )
+      recordStreamingBoardAnnotation(slot.batch, annId, role, column)
+      reconcileStreamingBoardVertical(slot.batch, ctx.initialPlacedCoords)
+      maybeFollowStreamingBoardBottom(ctx, slot.batch)
+      ctx.streamingEntries[key] = {
+        kind: 'annotation',
+        id: annId,
+        batchKey: `gl:${boardLabel}`,
+        role,
+      }
+      return true
+    }
+
+    const pos = computeNextLooseVerticalPos(ctx, EDITORIAL_BOARD_W, size === 'display' ? 60 : 42)
+    const annId = g.addAnnotation(
+      {
+        kind: 'text',
+        x: pos.x,
+        y: pos.y,
+        w: EDITORIAL_BOARD_W,
+        text: textStr,
+        size,
+        bold: isBold,
+        tone,
+      },
+      { skipUndo: true },
+    )
+    ctx.streamingEntries[key] = { kind: 'annotation', id: annId, role }
+    const hasExplicitAnchor =
+      (typeof partial.anchor === 'string' && partial.anchor.trim().length > 0) ||
+      (typeof partial.group === 'string' && partial.group.trim().length > 0)
+    if (!hasExplicitAnchor) {
+      recordLooseTurnItemAndMaybePromote(ctx, { kind: 'annotation', id: annId, role })
+    }
+    return true
+  }
+
+  if (delta.name === 'canvas_create_tool_node') {
+    const rawContent = typeof partial.content === 'string' ? partial.content : ''
+    const trimmedContent = rawContent.trimStart()
+    if (!trimmedContent) return false
+
+    // 关键兼容（DeepSeek 等模型按字母序输出 JSON：content 先于 doc_kind / group_label 到达）：
+    // 1) 首包刚吐出 "#" / "##" / "-" / "--" 等未成型前导符且 doc_kind 尚未到达时，暂缓 1 帧绝不误建默认 (180,180) 散卡；
+    // 2) 一旦 content 显露 Markdown 展板语法（# 主标题 / ## 章节 / ---），即使 doc_kind 尚未到达，直接走真流式展板物化引擎，
+    //    保证首行即在右侧顶对齐位置原地生长、大标题置顶锁定、随内容长出实时向下跟滚！
+    const explicitNonBoardDoc = partial.doc_kind === 'doc' || partial.doc_kind === 'table'
+    const isPendingPrefixOnly =
+      !partial.doc_kind &&
+      !ctx.streamingEntries[key] &&
+      !ctx.markdownBoardStates[key] &&
+      /^(?:#{1,6}|-{1,3}|\*{1,3})$/.test(trimmedContent)
+    if (isPendingPrefixOnly) {
+      return false
+    }
+
+    const looksLikeStreamingBoard =
+      !explicitNonBoardDoc &&
+      (partial.doc_kind === 'board' ||
+        partial.tool_id === 'board' ||
+        Boolean(ctx.markdownBoardStates[key]) ||
+        /^(?:#{1,2}\s+\S|---\s*$)/m.test(trimmedContent))
+
+    if (looksLikeStreamingBoard) {
+      const res = syncMarkdownBoardToCanvas(
+        key,
+        rawContent,
+        {
+          groupLabel: typeof partial.group_label === 'string' ? partial.group_label : undefined,
+          label: typeof partial.label === 'string' ? partial.label : undefined,
+          column: normalizeBoardColumn(partial.column),
+          isStreaming: true,
+        },
+        ctx,
+      )
+      return res.ok
+    }
+    const isTableIntent = partial.doc_kind === 'table' || rawContent.trimStart().startsWith('|')
+    let displayContent = rawContent
+    let parsedTable = null as ReturnType<typeof tryParseMarkdownTableData>
+    if (isTableIntent) {
+      // 仅喂给已完成换行的表格行，避免半截竖线导致表头/列数闪烁
+      const lastNl = rawContent.lastIndexOf('\n')
+      if (lastNl <= 0) return false
+      const completedLines = rawContent.slice(0, lastNl).trim()
+      parsedTable = tryParseMarkdownTableData(completedLines)
+      if (!parsedTable) return false
+      displayContent = completedLines
+    }
+
+    const labelStr = typeof partial.label === 'string' && partial.label.trim() ? partial.label.trim() : undefined
+    const boardLabel = resolveImplicitLiveBoardLabel(ctx, partial.group_label)
+    const column = normalizeBoardColumn(partial.column)
+    const nodeRole: 'table' | 'doc' = parsedTable || isTableIntent ? 'table' : 'doc'
+    const existing = ctx.streamingEntries[key]
+    if (existing && existing.kind === 'node') {
+      const liveNode = g.nodes.find((n) => n.id === existing.id)
+      if (liveNode) {
+        const patch: Partial<FlowCanvasNode> = {
+          content: displayContent,
+          excerpt: displayContent.slice(0, 220),
+          ...(labelStr ? { title: labelStr } : {}),
+        }
+        if (parsedTable) {
+          patch.docKind = 'table'
+          patch.tableData = parsedTable
+          if (!existing.batchKey) {
+            patch.w = computeTableColumnMetrics(parsedTable).naturalCardW
+          }
+        }
+        g.updateNode(existing.id, patch, { skipUndo: true })
+        if (!existing.batchKey && boardLabel) {
+          adoptEntityIntoBoardBatch(ctx, { kind: 'node', id: existing.id, role: nodeRole, column }, boardLabel)
+        } else if (existing.batchKey && ctx.parallelGroupBatches[existing.batchKey]) {
+          const b = ctx.parallelGroupBatches[existing.batchKey]
+          const ord = b.streamOrder.find((x) => x.kind === 'node' && x.id === existing.id)
+          if (ord && column !== 'full') ord.column = column
+          reconcileStreamingBoardVertical(b, ctx.initialPlacedCoords)
+          maybeFollowStreamingBoardBottom(ctx, b)
+        }
+        return true
+      }
+    }
+
+    ensureUndoOnce(ctx)
+    const targetW = boardLabel
+      ? EDITORIAL_BOARD_W
+      : parsedTable
+        ? computeTableColumnMetrics(parsedTable).naturalCardW
+        : estimateTextCardSize(displayContent).w
+    const batchSlot = boardLabel
+      ? allocateParallelBatchPosition(
+          ctx.parallelGroupBatches,
+          { groupLabel: boardLabel, cardKind: 'text' },
+          estimatePendingCreateBox({ kind: 'text', content: displayContent, preferredW: targetW }),
+        )
+      : null
+    const loosePos = !batchSlot && ctx.looseTurnItems.length > 0
+      ? computeNextLooseVerticalPos(ctx, targetW, 240)
+      : undefined
+
+    let id = ''
+    g.runTransaction(
+      () => {
+        id = useCanvasGraphStore.getState().addTextNode({
+          title: labelStr,
+          content: displayContent,
+          docKind: parsedTable ? 'table' : partial.doc_kind === 'table' ? 'table' : 'doc',
+          pos: batchSlot?.pos || loosePos,
+          exactPos: Boolean(batchSlot),
+          draft: true,
+        })
+        if (id) {
+          useCanvasGraphStore.getState().updateNode(
+            id,
+            {
+              w: targetW,
+              ...(parsedTable ? { docKind: 'table', tableData: parsedTable } : {}),
+            },
+            { skipUndo: true },
+          )
+        }
+      },
+      { skipUndo: true },
+    )
+    if (!id) return false
+    ctx.createdNodeIds.push(id)
+    ctx.affectedNodeIds.push(id)
+    useCanvasFlowStore.getState().ensureStickyHandles(useCanvasGraphStore.getState().nodes.map((n) => n.id))
+    ctx.streamingEntries[key] = {
+      kind: 'node',
+      id,
+      batchKey: boardLabel ? `gl:${boardLabel}` : undefined,
+      role: nodeRole,
+    }
+    if (batchSlot) {
+      recordParallelBatchNode(batchSlot.batch, id, ctx.initialPlacedCoords, column)
+      reconcileStreamingBoardVertical(batchSlot.batch, ctx.initialPlacedCoords)
+      maybeFollowStreamingBoardBottom(ctx, batchSlot.batch)
+    } else {
+      const promoted = recordLooseTurnItemAndMaybePromote(ctx, { kind: 'node', id, role: nodeRole, column })
+      if (!promoted) {
+        useCanvasFlowStore.getState().setFocusNodeId(id)
+        useCanvasGraphStore.getState().requestCamera({
+          kind: 'focus',
+          nodeIds: [id],
+          gentle: true,
+          restrained: false,
+        })
+      }
+    }
+    return true
+  }
+
+  return false
+}
+
 /** 立即执行独立平面排版元素落位（同步供直接调用与 finalizeFlowExec 延迟队列调用） */
 function executeLayoutElementImmediate(call: FlowToolCall, ctx: FlowExecContext): FlowSingleExecResult {
   const g = useCanvasGraphStore.getState()
@@ -523,28 +1660,181 @@ function executeLayoutElementImmediate(call: FlowToolCall, ctx: FlowExecContext)
   }
 
   const kind = String(args.kind || 'divider') === 'text' ? 'text' : 'divider'
-  const tone = normalizeAnnTone(args.tone)
-  const anchorRaw = String(args.anchor || 'canvas_top').trim()
+  const textStr = sanitizeAnnotationText(String(args.text || args.label || '章节标题'))
+  const rawSize = normalizeAnnTextSize(args.size)
+  // 超长段落（>36字）若未显式要求 display，自动落为正文 body，防止长文误呈 28px 巨字标题
+  const size: AnnotationTextSize =
+    kind === 'text' && textStr.length > 36 && rawSize === 'title' ? 'body' : rawSize
+  const tone: AnnotationTone =
+    typeof args.tone === 'string' && args.tone.trim()
+      ? normalizeAnnTone(args.tone)
+      : kind === 'text' && size === 'body'
+        ? 'subtle'
+        : 'primary'
+  const anchorRaw = String(args.anchor || '').trim()
   const st = useCanvasGraphStore.getState()
-  const size = normalizeAnnTextSize(args.size)
-  const textStr = String(args.text || args.label || '章节标题').trim()
   const dividerLabel = typeof args.label === 'string' && args.label.trim() ? args.label.trim() : undefined
 
   const rawOrient = String(args.orientation || '').trim().toLowerCase()
   const explicitOrient: 'horizontal' | 'vertical' | null =
     rawOrient === 'vertical' ? 'vertical' : rawOrient === 'horizontal' ? 'horizontal' : null
 
-  // 全部通过唯一几何真源 worldGeometry（已透传 annotations 且单次计入 caption，杜绝二次叠加）
+  const liveBoardLabel = resolveImplicitLiveBoardLabel(ctx, args.group_label, anchorRaw, args.group)
+  const column = normalizeBoardColumn(args.column)
+  const textRole: 'display' | 'title' | 'body' =
+    size === 'display' ? 'display' : size === 'body' || size === 'caption' ? 'body' : 'title'
+
+  // 0. 若流式 tool_call_delta 已提前挂出该自由文本，原地核销终态并补齐可能晚到的 group_label/column 归组，零重复创建
+  const callKey = streamKeyOf(call)
+  const streamed = ctx.streamingEntries[callKey]
+  if (streamed && streamed.kind === 'annotation' && kind === 'text') {
+    delete ctx.streamingEntries[callKey]
+    if (st.annotations.some((a) => a.id === streamed.id)) {
+      g.updateAnnotation(
+        streamed.id,
+        {
+          text: textStr,
+          size,
+          bold: typeof args.bold === 'boolean' ? args.bold : size === 'display' || size === 'title',
+          tone,
+        },
+        { skipUndo: true },
+      )
+      if (!streamed.batchKey && liveBoardLabel) {
+        adoptEntityIntoBoardBatch(ctx, { kind: 'annotation', id: streamed.id, role: textRole, column }, liveBoardLabel)
+      } else if (streamed.batchKey && ctx.parallelGroupBatches[streamed.batchKey]) {
+        const b = ctx.parallelGroupBatches[streamed.batchKey]
+        const ord = b.streamOrder.find((x) => x.kind === 'annotation' && x.id === streamed.id)
+        if (ord) {
+          ord.role = textRole
+          if (column !== 'full') ord.column = column
+        }
+        reconcileStreamingBoardVertical(b, ctx.initialPlacedCoords)
+      } else if (!anchorRaw && !args.group) {
+        recordLooseTurnItemAndMaybePromote(ctx, { kind: 'annotation', id: streamed.id, role: textRole, column })
+      }
+      return {
+        ok: true,
+        toolResultText: `OK: finalized streamed text annotation ${streamed.id} (${textStr.slice(0, 32)})`,
+        uiSummary: `写入自由文本「${textStr.slice(0, 14)}」`,
+      }
+    }
+  }
+
+  // 1. 展板内流式纵深直落通道：传 group_label 或无显式 anchor/group 且同轮存在唯一活体新展板时，直接顺序落入展板！
+  if (liveBoardLabel) {
+    const role: 'display' | 'title' | 'body' | 'divider' = kind === 'divider' ? 'divider' : textRole
+    const estH =
+      kind === 'divider'
+        ? 24
+        : size === 'display'
+          ? 60
+          : size === 'title'
+            ? 42
+            : Math.max(36, Math.ceil(textStr.length / 44) * 30 + 12)
+    const slot = allocateStreamingBoardAnnotation(ctx.parallelGroupBatches, {
+      groupLabel: liveBoardLabel,
+      role,
+      estH,
+    })
+    if (kind === 'text') {
+      const annId = g.addAnnotation(
+        {
+          kind: 'text',
+          x: slot.pos.x,
+          y: slot.pos.y,
+          w: slot.w,
+          text: textStr,
+          size,
+          bold: typeof args.bold === 'boolean' ? args.bold : size === 'display' || size === 'title',
+          tone,
+        },
+        { skipUndo: true },
+      )
+      recordStreamingBoardAnnotation(slot.batch, annId, role, column)
+      reconcileStreamingBoardVertical(slot.batch, ctx.initialPlacedCoords)
+      maybeFollowStreamingBoardBottom(ctx, slot.batch)
+      return {
+        ok: true,
+        toolResultText: `OK: added board text ${annId} (${textStr.slice(0, 32)})`,
+        uiSummary: `添加自由文本「${textStr.slice(0, 14)}」`,
+      }
+    }
+    const rawW = Number(args.weight)
+    const weight: 1 | 2 | 3 = rawW >= 1 && rawW <= 3 ? (rawW as 1 | 2 | 3) : 3
+    const annId = g.addAnnotation(
+      {
+        kind: 'divider',
+        x: slot.pos.x,
+        y: slot.pos.y,
+        w: slot.w,
+        h: 24,
+        orientation: explicitOrient || 'horizontal',
+        weight,
+        tone: 'primary',
+      },
+      { skipUndo: true },
+    )
+    recordStreamingBoardAnnotation(slot.batch, annId, 'divider', column)
+    reconcileStreamingBoardVertical(slot.batch, ctx.initialPlacedCoords)
+    maybeFollowStreamingBoardBottom(ctx, slot.batch)
+    return {
+      ok: true,
+      toolResultText: `OK: added board divider ${annId}`,
+      uiSummary: '添加粗白分割线',
+    }
+  }
+
+  // 1b. 同轮无显式 anchor/group 但前序已有松散元素：顺着纵深续接并自动升格成统一 Luma 展板（严禁分割线飞去负 Y 顶边）
+  if (!anchorRaw && !args.group && ctx.looseTurnItems.length > 0) {
+    const role: 'display' | 'title' | 'body' | 'divider' = kind === 'divider' ? 'divider' : textRole
+    const pos = computeNextLooseVerticalPos(ctx, EDITORIAL_BOARD_W, kind === 'divider' ? 24 : 42)
+    const annId =
+      kind === 'text'
+        ? g.addAnnotation(
+            {
+              kind: 'text',
+              x: pos.x,
+              y: pos.y,
+              w: EDITORIAL_BOARD_W,
+              text: textStr,
+              size,
+              bold: typeof args.bold === 'boolean' ? args.bold : size === 'display' || size === 'title',
+              tone,
+            },
+            { skipUndo: true },
+          )
+        : g.addAnnotation(
+            {
+              kind: 'divider',
+              x: pos.x,
+              y: pos.y,
+              w: EDITORIAL_BOARD_W,
+              h: 24,
+              orientation: explicitOrient || 'horizontal',
+              weight: 3,
+              tone: 'primary',
+            },
+            { skipUndo: true },
+          )
+    recordLooseTurnItemAndMaybePromote(ctx, { kind: 'annotation', id: annId, role })
+    return {
+      ok: true,
+      toolResultText: `OK: added ${kind} ${annId} into vertical board`,
+      uiSummary: kind === 'text' ? `添加自由文本「${textStr.slice(0, 14)}」` : '添加粗白分割线',
+    }
+  }
+
+  // 全部通过唯一几何真源 worldGeometry（纯托盘单层分组 memberIds 平权）
   const resolveAnchorBox = (refStr: string): WorldBox | null => {
     const clean = refStr.trim()
     if (!clean) return null
     const grp = resolveGroupRef(clean)
     if (grp) {
       if (st.collapsedGroups[grp.id]) {
-        const rect = computeGroupFrameRect(grp.nodeIds, st.nodes, st.expandedIds, st.annotations, grp.id, {
-          headerStyle: grp.headerStyle,
-          subtitle: grp.subtitle,
-        })
+        const pillBox = measureCollapsedGroupPillBox(grp, st.nodes, st.expandedIds, st.annotations)
+        if (pillBox) return pillBox
+        const rect = computeGroupFrameRect(getGroupMemberIds(grp), st.nodes, st.expandedIds, st.annotations)
         if (rect) return { minX: rect.x, minY: rect.y, maxX: rect.x + 220, maxY: rect.y + 46 }
       }
       return measureGroupWorldBox(grp, st.nodes, st.expandedIds, st.annotations)
@@ -656,13 +1946,23 @@ function executeLayoutElementImmediate(call: FlowToolCall, ctx: FlowExecContext)
       const spanH = Math.max(180, Math.round(box.maxY - box.minY))
       if (dir === 'above') {
         w = kind === 'text' ? Math.min(spanW, Math.max(estTextW, Math.min(spanW, 560))) : spanW
-        h = kind === 'text' ? estTextH : dividerLabel ? 32 : 24
+        if (kind === 'text') {
+          const lines = Math.max(1, Math.ceil(textStr.length / Math.max(5, Math.floor((w - 16) / (fontPx * 0.92)))))
+          h = Math.max(40, Math.round(lines * fontPx * 1.45 + 16))
+        } else {
+          h = dividerLabel ? 32 : 24
+        }
         x = Math.round(box.minX)
         y = Math.round(box.minY - h - 28)
         escapeDir = 'up'
       } else if (dir === 'below') {
         w = kind === 'text' ? Math.min(spanW, Math.max(estTextW, Math.min(spanW, 560))) : spanW
-        h = kind === 'text' ? estTextH : dividerLabel ? 32 : 24
+        if (kind === 'text') {
+          const lines = Math.max(1, Math.ceil(textStr.length / Math.max(5, Math.floor((w - 16) / (fontPx * 0.92)))))
+          h = Math.max(40, Math.round(lines * fontPx * 1.45 + 16))
+        } else {
+          h = dividerLabel ? 32 : 24
+        }
         x = Math.round(box.minX)
         y = Math.round(box.maxY + 32)
         escapeDir = 'down'
@@ -717,6 +2017,8 @@ function executeLayoutElementImmediate(call: FlowToolCall, ctx: FlowExecContext)
   x = clearPos.x
   y = clearPos.y
 
+  const attachGroup = typeof args.group === 'string' && args.group.trim() ? resolveGroupRef(args.group) : null
+
   if (kind === 'text') {
     const annId = g.addAnnotation(
       {
@@ -731,10 +2033,13 @@ function executeLayoutElementImmediate(call: FlowToolCall, ctx: FlowExecContext)
       },
       { skipUndo: true },
     )
+    if (attachGroup) {
+      g.moveNodeToGroup(annId, attachGroup.id, { skipUndo: true })
+    }
     return {
       ok: true,
       toolResultText: `OK: added text annotation ${annId} (${textStr})`,
-      uiSummary: `添加标题「${textStr.slice(0, 14)}」`,
+      uiSummary: `添加自由文本「${textStr.slice(0, 14)}」`,
     }
   }
 
@@ -754,6 +2059,9 @@ function executeLayoutElementImmediate(call: FlowToolCall, ctx: FlowExecContext)
     },
     { skipUndo: true },
   )
+  if (attachGroup) {
+    g.moveNodeToGroup(annId, attachGroup.id, { skipUndo: true })
+  }
   return {
     ok: true,
     toolResultText: `OK: added divider ${annId} (${orientation})`,
@@ -772,31 +2080,50 @@ export async function executeFlowCanvasToolCall(
   const args = call.arguments || {}
 
   switch (call.name) {
-    /* 1. 新建工具/文本/正式素材节点（16 正交核心：并行单卡自动归组 + 同名展板收敛 + 空壳守卫） */
+    /* 1. 新建工具/文本/正式素材节点（16 正交核心：并行单卡自动归组 + 高成本视频门控 + 必填校验） */
     case 'canvas_create_tool_node': {
-      const toolId = String(args.tool_id || (args.material_id ? 'source.material' : 'image.generate')).trim()
+      const hasMaterialId = typeof args.material_id === 'string' && args.material_id.trim().length > 0
+      const rawToolIdInput = typeof args.tool_id === 'string' ? args.tool_id.trim() : ''
+      const hasTextContentHint =
+        (typeof args.content === 'string' && args.content.trim().length > 0) ||
+        args.doc_kind === 'board' ||
+        args.doc_kind === 'table' ||
+        args.doc_kind === 'doc'
+      const normalizedAlias = /^(?:board|table|doc|document|markdown|note|text)$/i.test(rawToolIdInput)
+        ? 'text.note'
+        : rawToolIdInput
+      const rawToolId = normalizedAlias || (!hasMaterialId && hasTextContentHint ? 'text.note' : '')
+      if (!hasMaterialId && !rawToolId) {
+        return {
+          ok: false,
+          toolResultText:
+            'ERROR: 缺少必填参数 tool_id（可选 text.note | image.generate | image.process | video.generate | video.process | audio.tts；拉取正式素材请传 material_id）',
+          uiSummary: '缺少工具类型 tool_id',
+        }
+      }
+      const toolId = rawToolId || 'source.material'
       if (toolId === 'edit.timeline') {
         ui.setTimelineOpen(true)
         applyOptionalSay(args.say)
         return { ok: true, toolResultText: 'OK: opened timeline drawer', uiSummary: '打开时间轴剪辑台' }
       }
 
+      const nodeColumn = normalizeBoardColumn(args.column)
       const rawGroupLabel =
         typeof args.group_label === 'string' && args.group_label.trim() ? args.group_label.trim() : undefined
-      const groupSubtitle =
-        typeof args.group_subtitle === 'string' && args.group_subtitle.trim()
-          ? args.group_subtitle.trim()
-          : typeof args.subtitle === 'string' && args.subtitle.trim()
-            ? args.subtitle.trim()
-            : undefined
+      const boardDesc =
+        typeof args.board_desc === 'string' && args.board_desc.trim() ? args.board_desc.trim() : undefined
       const groupSurface = normalizeGroupSurface(args.group_surface)
-      const groupHeaderStyle = normalizeGroupHeaderStyle(args.group_header_style)
       const inFlightLiveGroupIds = new Set(
         Object.values(ctx.parallelGroupBatches)
           .map((b) => b.liveGroupId)
           .filter((id): id is string => Boolean(id)),
       )
-      const resolvedTargetGrp = args.target_group ? resolveGroupRef(args.target_group) : null
+      const resolvedTargetGrp = args.target_group
+        ? resolveGroupRef(args.target_group)
+        : rawGroupLabel && /^g\d+$/i.test(rawGroupLabel)
+          ? resolveGroupRef(rawGroupLabel)
+          : null
       const matchedLiveByTarget =
         resolvedTargetGrp && inFlightLiveGroupIds.has(resolvedTargetGrp.id)
           ? Object.values(ctx.parallelGroupBatches).find((b) => b.liveGroupId === resolvedTargetGrp.id) || null
@@ -858,9 +2185,8 @@ export async function executeFlowCanvasToolCall(
             ctx.parallelGroupBatches,
             {
               groupLabel,
-              subtitle: groupSubtitle,
+              boardDesc,
               surface: groupSurface,
-              headerStyle: groupHeaderStyle,
               targetGroupId: targetGrp?.id || null,
               cardKind: mat.nodeType === 'DOCUMENT' ? 'text' : 'visual',
               priorCreatedIds: ctx.createdNodeIds,
@@ -892,7 +2218,10 @@ export async function executeFlowCanvasToolCall(
         useCanvasFlowStore.getState().ensureStickyHandles(useCanvasGraphStore.getState().nodes.map((n) => n.id))
         ctx.affectedNodeIds.push(nodeId)
         if (batchSlot) {
-          recordParallelBatchNode(batchSlot.batch, nodeId, ctx.initialPlacedCoords)
+          recordParallelBatchNode(batchSlot.batch, nodeId, ctx.initialPlacedCoords, nodeColumn)
+          if (batchSlot.batch.hasExplicitLayoutElements) {
+            reconcileStreamingBoardVertical(batchSlot.batch, ctx.initialPlacedCoords)
+          }
         }
 
         const connectTargetRaw = args.connect_to ?? args.target
@@ -953,48 +2282,138 @@ export async function executeFlowCanvasToolCall(
         }
       }
 
-      // 1b. 一等公民 TEXT 可编辑文本节点（含空壳 text.note+say 3 行运行时守卫；bold_rule 首卡按 920~1080px 预期宽直落）
+      // 1b. 一等公民 TEXT/TABLE/BOARD（doc_kind="board" 单调用流式拆解为独立自由文本+粗白分割线+全宽表格卡；doc/table 落独立卡）
       if (toolId === 'text.note') {
         const textBody = String(args.content ?? args.prompt ?? '').trim()
-        if (!textBody && typeof args.say === 'string' && args.say.trim()) {
-          applyOptionalSay(args.say)
-          return { ok: true, toolResultText: 'OK: spoken without empty text card', uiSummary: '' }
+        if (!textBody) {
+          if (typeof args.say === 'string' && args.say.trim()) {
+            applyOptionalSay(args.say)
+            return { ok: true, toolResultText: 'OK: spoken without empty text card', uiSummary: '' }
+          }
+          // 防空壳：正文为空且无显式标题时拒建白板卡，交由 ReAct 纠偏
+          if (!(typeof args.label === 'string' && args.label.trim())) {
+            return { ok: false, toolResultText: 'ERROR: text.note 缺少 content 正文', uiSummary: '' }
+          }
         }
+        const isMarkdownBoard =
+          args.doc_kind === 'board' ||
+          /^board$/i.test(rawToolIdInput) ||
+          Boolean(ctx.markdownBoardStates[streamKeyOf(call)])
+        if (isMarkdownBoard) {
+          const callKey = streamKeyOf(call)
+          const boardRes = syncMarkdownBoardToCanvas(
+            callKey,
+            textBody,
+            {
+              groupLabel: rawGroupLabel || groupLabel,
+              label: typeof args.label === 'string' ? args.label : undefined,
+              column: nodeColumn,
+              isStreaming: false,
+            },
+            ctx,
+          )
+          delete ctx.markdownBoardStates[callKey]
+          applyOptionalSay(args.say)
+          const outlineBrief =
+            boardRes.outline.length > 0
+              ? boardRes.outline.length <= 10
+                ? boardRes.outline.join(' / ')
+                : `${boardRes.outline.slice(0, 10).join(' / ')} …共${boardRes.outline.length}节`
+              : ''
+          return {
+            ok: boardRes.ok,
+            toolResultText: boardRes.ok
+              ? outlineBrief
+                ? `OK: built board「${boardRes.groupLabel}」(含: ${outlineBrief})`
+                : `OK: built board「${boardRes.groupLabel}」(${boardRes.count} primitives)`
+              : 'ERROR: 展板正文为空',
+            uiSummary: `已铺开「${boardRes.groupLabel}」展板`,
+          }
+        }
+        const docKind = args.doc_kind === 'table' ? 'table' : args.doc_kind === 'doc' ? 'doc' : undefined
+        const parsedTable = tryParseMarkdownTableData(textBody)
+        const finalDocKind = parsedTable ? 'table' : docKind
+        const finalTitle = typeof args.label === 'string' && args.label.trim() ? args.label.trim() : undefined
+
+        // 核销同 call 的流式占位节点（补齐可能晚到的 group_label 归组，零重复落卡）
+        const callKey = streamKeyOf(call)
+        const streamed = ctx.streamingEntries[callKey]
+        if (streamed && streamed.kind === 'node') {
+          delete ctx.streamingEntries[callKey]
+          const liveNode = useCanvasGraphStore.getState().nodes.find((n) => n.id === streamed.id)
+          if (liveNode) {
+            const finalRole: 'table' | 'doc' = parsedTable || finalDocKind === 'table' ? 'table' : 'doc'
+            let batchForStream = streamed.batchKey ? ctx.parallelGroupBatches[streamed.batchKey] : undefined
+            if (!batchForStream && groupLabel) {
+              batchForStream = adoptEntityIntoBoardBatch(
+                ctx,
+                { kind: 'node', id: streamed.id, role: finalRole },
+                groupLabel,
+              )
+            }
+            const targetW = batchForStream
+              ? EDITORIAL_BOARD_W
+              : parsedTable
+                ? computeTableColumnMetrics(parsedTable).naturalCardW
+                : estimateTextCardSize(textBody).w
+            useCanvasGraphStore.getState().updateNode(
+              streamed.id,
+              {
+                ...(finalTitle ? { title: finalTitle } : {}),
+                content: textBody,
+                excerpt: textBody.slice(0, 220),
+                w: targetW,
+                ...(parsedTable ? { docKind: 'table', tableData: parsedTable } : finalDocKind ? { docKind: finalDocKind } : {}),
+              },
+              { skipUndo: true },
+            )
+            if (batchForStream) {
+              reconcileStreamingBoardVertical(batchForStream, ctx.initialPlacedCoords)
+            } else {
+              recordLooseTurnItemAndMaybePromote(ctx, { kind: 'node', id: streamed.id, role: finalRole })
+            }
+            applyOptionalSay(args.say)
+            return {
+              ok: true,
+              toolResultText: `OK: finalized streamed TEXT node ${handleOf(streamed.id)}`,
+              uiSummary: `写入文本节点 ${handleOf(streamed.id)}`,
+            }
+          }
+        }
+
         ensureUndoOnce(ctx)
-        const isBoldFirstDoc = Boolean(
-          groupLabel &&
-            !targetGrp &&
-            groupHeaderStyle === 'bold_rule' &&
-            !ctx.parallelGroupBatches[`gl:${groupLabel}`],
-        )
-        const initialBoldDocW = isBoldFirstDoc
-          ? textBody.includes('|') || textBody.length >= 200
-            ? 1080
-            : 920
-          : undefined
+        const inNewBoard = Boolean(groupLabel && !targetGrp)
+        const initialBoardDocW = inNewBoard
+          ? EDITORIAL_BOARD_W
+          : parsedTable
+            ? computeTableColumnMetrics(parsedTable).naturalCardW
+            : estimateTextCardSize(textBody).w
         const batchSlot = allocateParallelBatchPosition(
           ctx.parallelGroupBatches,
           {
             groupLabel,
-            subtitle: groupSubtitle,
+            boardDesc,
             surface: groupSurface,
-            headerStyle: groupHeaderStyle,
             targetGroupId: targetGrp?.id || null,
             cardKind: 'text',
           },
-          estimatePendingCreateBox({ kind: 'text', content: textBody, preferredW: initialBoldDocW }),
+          estimatePendingCreateBox({ kind: 'text', content: textBody, preferredW: initialBoardDocW }),
         )
+        const loosePos = !batchSlot && ctx.looseTurnItems.length > 0
+          ? computeNextLooseVerticalPos(ctx, initialBoardDocW, 220)
+          : undefined
         let id = ''
         g.runTransaction(
           () => {
             id = useCanvasGraphStore.getState().addTextNode({
-              title: typeof args.label === 'string' && args.label.trim() ? args.label.trim() : undefined,
+              title: finalTitle,
               content: textBody,
-              pos: batchSlot?.pos,
+              docKind: finalDocKind,
+              pos: batchSlot?.pos || loosePos,
               draft: true,
             })
-            if (id && initialBoldDocW) {
-              useCanvasGraphStore.getState().updateNode(id, { w: initialBoldDocW }, { skipUndo: true })
+            if (id && initialBoardDocW) {
+              useCanvasGraphStore.getState().updateNode(id, { w: initialBoardDocW }, { skipUndo: true })
             }
           },
           { skipUndo: true },
@@ -1003,10 +2422,22 @@ export async function executeFlowCanvasToolCall(
         ctx.affectedNodeIds.push(id)
         useCanvasFlowStore.getState().ensureStickyHandles(useCanvasGraphStore.getState().nodes.map((n) => n.id))
         if (batchSlot) {
-          recordParallelBatchNode(batchSlot.batch, id, ctx.initialPlacedCoords)
+          recordParallelBatchNode(batchSlot.batch, id, ctx.initialPlacedCoords, nodeColumn)
+          if (batchSlot.batch.hasExplicitLayoutElements) {
+            reconcileStreamingBoardVertical(batchSlot.batch, ctx.initialPlacedCoords)
+          }
+          maybeFollowStreamingBoardBottom(ctx, batchSlot.batch)
         } else {
-          f.setFocusNodeId(id)
-          ctx.cameraFocusIds.push(id)
+          const promoted = recordLooseTurnItemAndMaybePromote(ctx, {
+            kind: 'node',
+            id,
+            role: parsedTable || finalDocKind === 'table' ? 'table' : 'doc',
+            column: nodeColumn,
+          })
+          if (!promoted) {
+            f.setFocusNodeId(id)
+            ctx.cameraFocusIds.push(id)
+          }
         }
         applyOptionalSay(args.say)
         return {
@@ -1035,7 +2466,7 @@ export async function executeFlowCanvasToolCall(
         resolvedModel = rm.id
       }
 
-      const count = Math.max(1, Math.min(12, Number(args.count) || 1))
+      const count = Math.max(1, Math.min(16, Number(args.count) || 1))
       const singleLabel = typeof args.label === 'string' && args.label.trim() ? args.label.trim() : undefined
       const ratioStr = typeof args.ratio === 'string' && args.ratio.trim() ? args.ratio.trim() : undefined
       // 落卡克制原则：工具节点顶部已有原厂 Logo+标题+模型简称，绝不往底部落冗长 caption（caption 仅留给纯源素材 material_id）
@@ -1044,14 +2475,40 @@ export async function executeFlowCanvasToolCall(
       const effectiveSub = explicitSub || (wantMask && isProcessTool(toolDef.id) ? 'edit' : undefined)
 
       const sources: FlowCanvasNode[] = []
+      const missingSourceRefs: string[] = []
       if (args.source) {
         const sNode = resolveNodeRef(args.source, ctx, { allowCreateFromMaterial: true })
         if (sNode) sources.push(sNode)
+        else missingSourceRefs.push(String(args.source))
       }
       if (Array.isArray(args.sources)) {
         for (const sr of args.sources) {
           const sNode = resolveNodeRef(sr, ctx, { allowCreateFromMaterial: true })
           if (sNode && !sources.some((x) => x.id === sNode.id)) sources.push(sNode)
+          else if (!sNode && String(sr ?? '').trim()) missingSourceRefs.push(String(sr))
+        }
+      }
+      if (missingSourceRefs.length > 0 && sources.length === 0) {
+        return {
+          ok: false,
+          toolResultText: `ERROR: 未找到引用的上游节点 [${missingSourceRefs.slice(0, 4).join(',')}]，请先核对画布短号 #N 或先创建锚点节点`,
+          uiSummary: '未找到上游参考节点',
+        }
+      }
+      if (count > 1 && sources.length > 1) {
+        return {
+          ok: false,
+          toolResultText:
+            'ERROR: count > 1 时禁止同时传入多个 sources（会把所有图都连进每张卡）。请改用多条单卡调用，每张卡用 inputs:[{source:"#N",slot:"..."}] 分别绑定。',
+          uiSummary: '禁止批量广播多图连线',
+        }
+      }
+      // 单轮防爆兜底上限（默认<=6、用户明确指定数量可突破至 16 张，防止极端失控倾倒；高成本运行扣费仍由 canvas_prepare_run 闸门把关）
+      if (ctx.createdNodeIds.length + count > 16) {
+        return {
+          ok: false,
+          toolResultText: `ERROR: 单轮防爆保护：单次最多新建 16 张卡片（本轮已建 ${ctx.createdNodeIds.length} 张，本次请求 ${count} 张）。如需更多请分批落地并顺手与用户确认。`,
+          uiSummary: '已触发单轮建卡防爆上限',
         }
       }
 
@@ -1065,6 +2522,7 @@ export async function executeFlowCanvasToolCall(
 
       ensureUndoOnce(ctx)
       const createdIds: string[] = []
+      const wireErrors: string[] = []
       const cardBox = estimatePendingCreateBox({
         kind: 'tool',
         toolId: toolDef.id,
@@ -1081,9 +2539,8 @@ export async function executeFlowCanvasToolCall(
             ctx.parallelGroupBatches,
             {
               groupLabel,
-              subtitle: groupSubtitle,
+              boardDesc,
               surface: groupSurface,
-              headerStyle: groupHeaderStyle,
               targetGroupId: targetGrp?.id || null,
               cardKind: 'visual',
               priorCreatedIds: ctx.createdNodeIds,
@@ -1114,7 +2571,12 @@ export async function executeFlowCanvasToolCall(
               model: resolvedModel,
               prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
               ratio: ratioStr,
-              resolution: typeof args.resolution === 'string' ? args.resolution : undefined,
+              resolution:
+                typeof args.resolution === 'string'
+                  ? toolDef.kind === 'VIDEO' && /^4k$/i.test(args.resolution.trim())
+                    ? '1080P'
+                    : args.resolution
+                  : undefined,
               durationSec: args.duration_sec != null ? clampVideoDurationSec(args.duration_sec) : undefined,
               subTool: effectiveSub,
               openPanel: openPanelDefault,
@@ -1125,23 +2587,34 @@ export async function executeFlowCanvasToolCall(
 
             const curToolNode = useCanvasGraphStore.getState().nodes.find((n) => n.id === id)
             const explicitSlot = hasExplicitSlot ? normalizeSlotKey(String(args.slot), curToolNode) : undefined
-            if (sources.length > 0 && hasExplicitSlot && explicitSlot) {
-              useCanvasGraphStore.getState().connectEdge(sources[0].id, id, explicitSlot)
+            if (sources.length > 0 && hasExplicitSlot && !explicitSlot) {
+              wireErrors.push(`无效槽位 "${String(args.slot)}"`)
+            } else if (sources.length > 0 && hasExplicitSlot && explicitSlot) {
+              const ok0 = useCanvasGraphStore.getState().connectEdge(sources[0].id, id, explicitSlot)
+              if (!ok0) wireErrors.push(`无法将 ${handleOf(sources[0].id)} 接入槽位 ${explicitSlot}`)
             }
             for (let si = 1; si < sources.length; si++) {
               if (!hasExplicitSlot || explicitSlot) {
-                useCanvasGraphStore.getState().connectEdge(sources[si].id, id, explicitSlot)
+                const okN = useCanvasGraphStore.getState().connectEdge(sources[si].id, id, explicitSlot)
+                if (!okN) wireErrors.push(`无法将 ${handleOf(sources[si].id)} 接入 ${handleOf(id)}`)
               }
             }
 
             if (Array.isArray(args.inputs)) {
               for (const b of args.inputs) {
                 const src = resolveNodeRef(b?.source, ctx, { allowCreateFromMaterial: true })
-                if (!src) continue
+                if (!src) {
+                  wireErrors.push(`未找到上游节点 "${String(b?.source || '')}"`)
+                  continue
+                }
                 const rawBSlot = typeof b?.slot === 'string' && b.slot.trim() ? b.slot.trim() : undefined
                 const sk = rawBSlot ? normalizeSlotKey(rawBSlot, curToolNode) : undefined
-                if (rawBSlot && !sk) continue
-                useCanvasGraphStore.getState().connectEdge(src.id, id, sk)
+                if (rawBSlot && !sk) {
+                  wireErrors.push(`无效槽位 "${rawBSlot}"`)
+                  continue
+                }
+                const okIn = useCanvasGraphStore.getState().connectEdge(src.id, id, sk)
+                if (!okIn) wireErrors.push(`无法将 ${handleOf(src.id)} 接入槽位 ${sk || '默认'}`)
               }
             }
           }
@@ -1154,10 +2627,22 @@ export async function executeFlowCanvasToolCall(
       if (hasBatchGroup) {
         createdIds.forEach((cid, idx) => {
           const bSlot = batchSlots[idx] || batchSlots[0]
-          if (bSlot) recordParallelBatchNode(bSlot.batch, cid, ctx.initialPlacedCoords)
+          if (bSlot) {
+            recordParallelBatchNode(bSlot.batch, cid, ctx.initialPlacedCoords, nodeColumn)
+            if (bSlot.batch.hasExplicitLayoutElements) {
+              reconcileStreamingBoardVertical(bSlot.batch, ctx.initialPlacedCoords)
+            }
+          }
         })
       }
 
+      if (wireErrors.length > 0) {
+        return {
+          ok: false,
+          toolResultText: `ERROR: 节点已创建 [${createdIds.map(handleOf).join(',')}]，但连线失败：${wireErrors.slice(0, 3).join('；')}`,
+          uiSummary: `部分连线未生效`,
+        }
+      }
       const lastId = createdIds[createdIds.length - 1]
       if (lastId) {
         if (!hasBatchGroup) {
@@ -1190,26 +2675,166 @@ export async function executeFlowCanvasToolCall(
     /* 2. 更新单个或多个节点（支持 content_edits 多处原子替换、keep_old_compare、DOCUMENT/分组/caption） */
     case 'canvas_update_node': {
       let targets: FlowCanvasNode[] = []
+      let annTargets: FlowCanvasAnnotation[] = []
+      let expandedGroup: FlowCanvasGroup | null = null
+      const hasNodeLevelUpdate =
+        args.prompt !== undefined ||
+        args.prompt_append !== undefined ||
+        args.prompt_replace_from !== undefined ||
+        args.content !== undefined ||
+        args.content_append !== undefined ||
+        args.content_replace_from !== undefined ||
+        Array.isArray(args.content_edits) ||
+        args.model !== undefined ||
+        args.ratio !== undefined ||
+        args.resolution !== undefined ||
+        args.duration_sec !== undefined ||
+        args.sub_tool !== undefined ||
+        args.open_panel !== undefined ||
+        args.open_spatial_mask !== undefined ||
+        args.swap_material_id !== undefined ||
+        args.caption !== undefined
+
       if (Array.isArray(args.targets) && args.targets.length) {
-        targets = resolveNodeList(args.targets, ctx)
+        if (args.targets.length === 1) {
+          const singleGrp = resolveGroupRef(args.targets[0])
+          if (singleGrp) expandedGroup = singleGrp
+        }
+        if (expandedGroup && !hasNodeLevelUpdate && typeof args.label === 'string' && args.label.trim()) {
+          ensureUndoOnce(ctx)
+          g.runTransaction(() => useCanvasGraphStore.getState().renameGroup(expandedGroup!.id, args.label.trim()), {
+            skipUndo: true,
+          })
+          return {
+            ok: true,
+            toolResultText: `OK: renamed group ${String(args.targets[0])} to "${args.label.trim()}" (note: to update member shots inside a group, call canvas_update_node per node #N)`,
+            uiSummary: `重命名分组为「${args.label.trim()}」`,
+          }
+        }
+        const remainingRaw: unknown[] = []
+        for (const item of args.targets) {
+          const hitAnn = resolveAnnotationRef(item)
+          if (hitAnn) annTargets.push(hitAnn)
+          else remainingRaw.push(item)
+        }
+        if (remainingRaw.length) targets = resolveNodeList(remainingRaw, ctx)
       } else {
         const rawTgt = args.target || '$FOCUS'
-        const grp = resolveGroupRef(rawTgt)
-        if (grp) {
-          targets = grp.nodeIds
-            .map((id) => g.nodes.find((n) => n.id === id))
-            .filter((n): n is FlowCanvasNode => Boolean(n))
+        if (/^(ALL|\*|全部|所有)$/i.test(String(rawTgt).trim())) {
+          targets = resolveNodeList(['ALL'], ctx)
         } else {
-          const t = resolveNodeRef(rawTgt, ctx)
-          if (t) targets = [t]
+          const hitAnn = resolveAnnotationRef(rawTgt)
+          if (hitAnn) {
+            annTargets = [hitAnn]
+          } else {
+            const grp = resolveGroupRef(rawTgt)
+            if (grp) {
+              expandedGroup = grp
+              const isGroupRenameOnly =
+                typeof args.label === 'string' && args.label.trim().length > 0 && !hasNodeLevelUpdate
+              if (isGroupRenameOnly) {
+                ensureUndoOnce(ctx)
+                g.runTransaction(() => useCanvasGraphStore.getState().renameGroup(grp.id, args.label.trim()), {
+                  skipUndo: true,
+                })
+                return {
+                  ok: true,
+                  toolResultText: `OK: renamed group ${String(rawTgt)} to "${args.label.trim()}" (note: to update member shots inside a group, call canvas_update_node per node #N)`,
+                  uiSummary: `重命名分组为「${args.label.trim()}」`,
+                }
+              }
+              targets = grp.nodeIds
+                .map((id) => g.nodes.find((n) => n.id === id))
+                .filter((n): n is FlowCanvasNode => Boolean(n))
+            } else {
+              const t = resolveNodeRef(rawTgt, ctx)
+              if (t) targets = [t]
+            }
+          }
         }
       }
 
-      if (!targets.length) {
+      if (!targets.length && !annTargets.length) {
         return {
           ok: false,
-          toolResultText: `ERROR: 未找到目标节点(${String(args.target || args.targets || '$FOCUS')})，请先确认短号`,
-          uiSummary: '未找到目标节点',
+          toolResultText: `ERROR: 未找到目标节点或自由文本(${String(args.target || args.targets || '$FOCUS')})，请先确认短号(#N 或 tN)`,
+          uiSummary: '未找到目标',
+        }
+      }
+
+      // 自由文本原语（tN）原地改写通道（与人类双击编辑 100% 同构，支持改写/追加/局部替换 + 纵深自动收紧）
+      if (annTargets.length > 0) {
+        ensureUndoOnce(ctx)
+        const touchedGroupIds = new Set<string>()
+        const updatedAnnHandles: string[] = []
+        g.runTransaction(
+          () => {
+            const gTx = useCanvasGraphStore.getState()
+            for (const ann of annTargets) {
+              const prevText = ann.text || ''
+              let nextText = prevText
+              if (typeof args.content === 'string') {
+                nextText = sanitizeAnnotationText(args.content)
+              } else if (typeof args.prompt === 'string') {
+                nextText = sanitizeAnnotationText(args.prompt)
+              } else if (typeof args.content_append === 'string' && args.content_append.trim()) {
+                const app = sanitizeAnnotationText(args.content_append)
+                nextText = nextText ? `${nextText}\n${app}` : app
+              } else if (Array.isArray(args.content_edits) && args.content_edits.length) {
+                for (const ed of args.content_edits as Array<{ from?: string; to?: string }>) {
+                  if (typeof ed?.from === 'string' && ed.from && nextText.includes(ed.from)) {
+                    nextText = nextText.split(ed.from).join(String(ed.to ?? ''))
+                  }
+                }
+                nextText = sanitizeAnnotationText(nextText)
+              } else if (typeof args.content_replace_from === 'string' && args.content_replace_from) {
+                nextText = sanitizeAnnotationText(
+                  nextText
+                    .split(args.content_replace_from)
+                    .join(String(args.content_replace_to ?? '')),
+                )
+              }
+              if (nextText !== prevText) {
+                const annPatch: Partial<FlowCanvasAnnotation> = { text: nextText }
+                // 若原本是短章节标题(title)却被改写成了 >36 字长段落，自动切回正文体态，杜绝巨字标题
+                if ((ann.size || 'title') === 'title' && nextText.length > 36) {
+                  annPatch.size = 'body'
+                  annPatch.bold = false
+                }
+                gTx.updateAnnotation(ann.id, annPatch, { skipUndo: true })
+                f.markAnnotationEdited(ann.id, prevText)
+                ctx.editedAnnIds.push(ann.id)
+                updatedAnnHandles.push(annHandleOf(ann.id))
+                const owner = gTx.groups.find((gr) => getGroupMemberIds(gr).includes(ann.id))
+                if (owner) touchedGroupIds.add(owner.id)
+              }
+            }
+          },
+          { skipUndo: true },
+        )
+        for (const gid of touchedGroupIds) {
+          reconcileGroupVerticalAfterEdit(gid)
+        }
+        if (!targets.length) {
+          return {
+            ok: true,
+            toolResultText: `OK: updated free-text ${updatedAnnHandles.join(',') || annTargets.map((a) => annHandleOf(a.id)).join(',')}`,
+            uiSummary: `更新文本 ${annTargets.map((a) => annHandleOf(a.id)).join('、')}`,
+          }
+        }
+      }
+
+      // 防批量洗白硬防线（Batch 3 P0-1）：禁止用 targets 传同一段整句 prompt 覆写多个原本场景不同的镜头
+      if (targets.length > 1 && typeof args.prompt === 'string' && args.prompt.trim().length > 0) {
+        const distinctExistingPrompts = new Set(
+          targets.map((t) => (t.params?.prompt || '').trim()).filter((p) => p.length > 0),
+        )
+        if (distinctExistingPrompts.size >= 2) {
+          return {
+            ok: false,
+            toolResultText: `ERROR: 禁止用 targets 批量传同一段 prompt 覆写 ${targets.length} 个不同场景的镜头（会洗白各自剧情），请对每个镜头分别调用 canvas_update_node(target="#N", prompt=...)`,
+            uiSummary: '已拦截跨镜批量覆写',
+          }
         }
       }
 
@@ -1251,6 +2876,7 @@ export async function executeFlowCanvasToolCall(
       ensureUndoOnce(ctx)
       const oldDupIds: string[] = []
       const missedTextEdits: string[] = []
+      const tableParseErrors: string[] = []
       let anyDocTextChanged = false
       const requestedDocEdit =
         Array.isArray(args.content_edits) ||
@@ -1258,8 +2884,12 @@ export async function executeFlowCanvasToolCall(
 
       g.runTransaction(
         () => {
+          if (expandedGroup && typeof args.label === 'string' && args.label.trim()) {
+            useCanvasGraphStore.getState().renameGroup(expandedGroup.id, args.label.trim())
+          }
           if (keepOldCompare) {
             for (const t of targets) {
+              if (t.status === 'error') continue
               const dupId = useCanvasGraphStore.getState().duplicateNode(t.id, false)
               if (dupId) {
                 useCanvasGraphStore.getState().updateNode(dupId, { title: `${t.title} · 旧版`, draft: true }, { skipUndo: true })
@@ -1271,6 +2901,9 @@ export async function executeFlowCanvasToolCall(
             }
           }
 
+          // 防批量覆盖各镜独立标题（如 镜01..镜04）：仅单节点非分组展开时允许写 metaPatch.title
+          const allowNodeTitlePatch = !expandedGroup && targets.length === 1
+
           for (const t of targets) {
             if (args.swap_material_id && t.type === 'source') {
               const mNum = Number(String(args.swap_material_id).replace(/^m/i, ''))
@@ -1278,7 +2911,7 @@ export async function executeFlowCanvasToolCall(
               if (mat) useCanvasGraphStore.getState().swapSourceMaterial(t.id, mat)
             }
             const metaPatch: Partial<FlowCanvasNode> = {}
-            if (typeof args.label === 'string' && args.label.trim()) {
+            if (allowNodeTitlePatch && typeof args.label === 'string' && args.label.trim()) {
               metaPatch.title = args.label.trim()
             }
             if (typeof args.caption === 'string') {
@@ -1294,6 +2927,9 @@ export async function executeFlowCanvasToolCall(
             }
 
             if (t.kind === 'DOCUMENT') {
+              const prevTableData = t.tableData
+              const prevDocText = t.content ?? t.excerpt ?? ''
+              const wasTable = t.docKind === 'table' || Boolean(prevTableData)
               const docRes = applyDocumentTextEdit(t, {
                 content: args.content,
                 content_append: args.content_append,
@@ -1301,7 +2937,28 @@ export async function executeFlowCanvasToolCall(
                 content_replace_to: args.content_replace_to,
                 content_edits: args.content_edits,
               })
-              if (docRes.changed) anyDocTextChanged = true
+              if (docRes.changed) {
+                const latestNode = useCanvasGraphStore.getState().nodes.find((n) => n.id === t.id)
+                const nextRaw = latestNode?.content ?? ''
+                if (wasTable && !extractMarkdownTableData(nextRaw)) {
+                  // 表格卡写入非合法表格文本时严禁静默保留旧 tableData 假装成功，立即回滚并报错
+                  useCanvasGraphStore.getState().updateNode(
+                    t.id,
+                    { content: prevDocText, excerpt: prevDocText.slice(0, 220), tableData: prevTableData },
+                    { skipUndo: true },
+                  )
+                  tableParseErrors.push(`${handleOf(t.id)} 表格 Markdown 缺少标准表头与 | --- | 分隔行`)
+                } else {
+                  anyDocTextChanged = true
+                  if (latestNode?.tableData) {
+                    const diff = diffTableChanges(prevTableData, latestNode.tableData)
+                    f.markNodeEdited(t.id, diff)
+                  } else {
+                    f.markNodeEdited(t.id, { prevText: prevDocText })
+                  }
+                  ctx.contentEditedNodeIds.push(t.id)
+                }
+              }
               if (docRes.missedEdits.length) missedTextEdits.push(...docRes.missedEdits)
             }
 
@@ -1319,18 +2976,40 @@ export async function executeFlowCanvasToolCall(
               } else if (typeof args.prompt_replace_from === 'string' && args.prompt_replace_from) {
                 const replaced = curPrompt.split(args.prompt_replace_from).join(String(args.prompt_replace_to || ''))
                 patch.prompt = preservePromptAnchors(curPrompt, replaced)
+              } else if (Array.isArray(args.content_edits) && args.content_edits.length > 0) {
+                let working = curPrompt
+                let applied = 0
+                for (const item of args.content_edits as Array<{ from?: string; to?: string }>) {
+                  const fromStr = typeof item?.from === 'string' ? item.from : ''
+                  if (!fromStr || !working.includes(fromStr)) continue
+                  working = working.split(fromStr).join(String(item?.to ?? ''))
+                  applied += 1
+                }
+                if (applied > 0) {
+                  patch.prompt = preservePromptAnchors(curPrompt, working)
+                }
               }
+              // 先应用显式 ratio/resolution/duration_sec，再通过 buildModelParamPatch 按目标模型能力上限统一收敛校验
+              if (typeof args.ratio === 'string' && args.ratio.trim()) patch.ratio = args.ratio.trim()
+              if (typeof args.resolution === 'string' && args.resolution.trim()) {
+                patch.resolution =
+                  t.kind === 'VIDEO' && /^4k$/i.test(args.resolution.trim())
+                    ? '1080P'
+                    : args.resolution.trim()
+              }
+              if (args.duration_sec != null) patch.durationSec = clampVideoDurationSec(args.duration_sec)
               if (rawModel) {
                 const rm = resolveFlowModel(rawModel, t.toolId, t.kind)
                 if (rm) {
                   Object.assign(patch, buildModelParamPatch(rm, { ...t.params, ...patch }))
                 }
               }
-              if (typeof args.ratio === 'string' && args.ratio.trim()) patch.ratio = args.ratio.trim()
-              if (typeof args.resolution === 'string' && args.resolution.trim()) patch.resolution = args.resolution.trim()
-              if (args.duration_sec != null) patch.durationSec = clampVideoDurationSec(args.duration_sec)
               if (Object.keys(patch).length) {
                 useCanvasGraphStore.getState().updateNodeParams(t.id, patch, { skipUndo: true })
+                if (typeof patch.prompt === 'string' && patch.prompt !== curPrompt) {
+                  f.markNodeEdited(t.id, { prevText: curPrompt })
+                  ctx.contentEditedNodeIds.push(t.id)
+                }
               }
               if (args.open_panel === true || wantMask) {
                 const curExp = useCanvasGraphStore.getState().expandedIds
@@ -1357,6 +3036,14 @@ export async function executeFlowCanvasToolCall(
 
       if (oldDupIds.length) {
         useCanvasFlowStore.getState().ensureStickyHandles(useCanvasGraphStore.getState().nodes.map((n) => n.id))
+      }
+
+      if (tableParseErrors.length > 0 && !anyDocTextChanged) {
+        return {
+          ok: false,
+          toolResultText: `ERROR: 表格更新未生效（${tableParseErrors.join('；')}），请传入标准 GFM Markdown 表格（含表头、| --- | 分隔行与数据行）`,
+          uiSummary: '表格格式解析失败',
+        }
       }
 
       if (requestedDocEdit && !anyDocTextChanged && missedTextEdits.length > 0 && targets.every((t) => t.kind === 'DOCUMENT')) {
@@ -1611,36 +3298,80 @@ export async function executeFlowCanvasToolCall(
       return { ok: true, toolResultText: `OK: duplicated ${handleOf(target.id)} -> ${handleOf(newId)}`, uiSummary: `创建副本 ${handleOf(newId)}` }
     }
 
-    /* 5. 分组管理（create / update / ungroup，透传可选展板简介 subtitle） */
+    /* 5. 纯托盘单层分组管理（create / update / ungroup，平权支持节点与自由文本/分割线） */
     case 'canvas_group_manage': {
       const action = String(args.action || 'create')
       const surface = normalizeGroupSurface(args.surface)
-      const headerStyle = normalizeGroupHeaderStyle(args.header_style)
-      const hasSubtitleArg = typeof args.subtitle === 'string' || typeof args.group_subtitle === 'string'
-      const rawSubtitle =
-        typeof args.subtitle === 'string'
-          ? args.subtitle
-          : typeof args.group_subtitle === 'string'
-            ? args.group_subtitle
-            : undefined
-      const trimmedSubtitle = rawSubtitle !== undefined ? rawSubtitle.trim() || undefined : undefined
+      const rawLayout = typeof args.layout === 'string' ? args.layout.trim().toLowerCase() : ''
+      const layoutOverride =
+        rawLayout === 'horizontal' || rawLayout === 'vertical' || rawLayout === 'grid' || rawLayout === 'auto'
+          ? (rawLayout as 'auto' | 'horizontal' | 'vertical' | 'grid')
+          : undefined
       ensureUndoOnce(ctx)
+      const resolveMemberIds = (rawList: unknown): string[] => {
+        if (!Array.isArray(rawList)) return []
+        const nodeIds = resolveNodeList(rawList, ctx).map((n) => n.id)
+        const annIdSet = new Set(useCanvasGraphStore.getState().annotations.map((a) => a.id))
+        const annIds = rawList
+          .map((x) => String(x || '').trim())
+          .filter((id) => annIdSet.has(id))
+        return Array.from(new Set([...nodeIds, ...annIds]))
+      }
+      const autoRelayoutGroup = (targetGid: string, boardTitle?: string, explicitRename = false) => {
+        const curSt = useCanvasGraphStore.getState()
+        const curGrp = curSt.groups.find((gr) => gr.id === targetGid)
+        if (!curGrp || curSt.collapsedGroups[targetGid]) return
+        const nodeMembers = curGrp.nodeIds
+          .map((id) => curSt.nodes.find((n) => n.id === id))
+          .filter((n): n is FlowCanvasNode => Boolean(n))
+        if (nodeMembers.length < 2) return
+        const memberIdSet = new Set(getGroupMemberIds(curGrp))
+        const grpAnns = curSt.annotations.filter((a) => memberIdSet.has(a.id))
+        const allXs = [...nodeMembers.map((m) => m.x), ...grpAnns.map((a) => a.x)]
+        const allYs = [...nodeMembers.map((m) => m.y), ...grpAnns.map((a) => a.y)]
+        const existingOrigin = {
+          x: Math.round(Math.min(...allXs)),
+          y: Math.round(Math.min(...allYs)),
+        }
+        // 若原展板已采用左右竖分割线宽板结构且未显式切换排布，自动沿用 horizontal 保住左文右图布局
+        const hasVertSplit = grpAnns.some((a) => a.kind === 'divider' && a.orientation === 'vertical')
+        const effectiveLayout = layoutOverride || (hasVertSplit ? 'horizontal' : undefined)
+        relayoutEditorialBoardBatch({
+          nodeIds: curGrp.nodeIds,
+          groupId: targetGid,
+          origin: existingOrigin,
+          boardTitle: boardTitle || curGrp.label,
+          explicitRename,
+          ensureBoardPrimitives: true,
+          layoutOverride: effectiveLayout,
+          skipUndo: true,
+        })
+      }
+
       if (action === 'create') {
-        const members = resolveNodeList(args.node_ids, ctx)
-        if (!members.length) return { ok: false, toolResultText: 'ERROR: 未找到要编组的节点', uiSummary: '未找到节点' }
+        const memberIds = resolveMemberIds(args.node_ids)
+        if (!memberIds.length) return { ok: false, toolResultText: 'ERROR: 未找到要编组的成员', uiSummary: '未找到成员' }
         const labelStr =
           typeof args.label === 'string' && args.label.trim()
             ? args.label.trim()
             : typeof args.group === 'string' && args.group.trim() && !/^g\d+$/i.test(args.group.trim())
               ? args.group.trim()
               : undefined
-        const gid = g.createGroup(
-          members.map((n) => n.id),
-          labelStr,
-          { skipUndo: true, surface, headerStyle, subtitle: trimmedSubtitle },
-        )
-        if (args.auto_fit !== false) ctx.cameraFocusIds.push(...members.map((n) => n.id))
-        return { ok: true, toolResultText: `OK: created group ${gid || ''} (${members.length} nodes)`, uiSummary: `编组 ${members.length} 个节点` }
+        const gid = g.createGroup(memberIds, labelStr, { skipUndo: true, surface })
+        if (gid) {
+          autoRelayoutGroup(gid, labelStr)
+          if (args.auto_fit !== false) {
+            useCanvasGraphStore.getState().requestCamera({
+              kind: 'focus_group',
+              groupId: gid,
+              gentle: true,
+              restrained: false,
+            })
+          }
+        } else if (args.auto_fit !== false) {
+          ctx.cameraFocusIds.push(...memberIds.filter((id) => g.nodes.some((n) => n.id === id)))
+        }
+        return { ok: true, toolResultText: `OK: created group ${gid || ''} (${memberIds.length} members, auto-laid out)`, uiSummary: `编组并排版 ${memberIds.length} 项` }
       }
       const grp = resolveGroupRef(args.group)
       if (!grp) return { ok: false, toolResultText: `ERROR: 未找到分组 ${String(args.group || '')}`, uiSummary: '未找到分组' }
@@ -1648,24 +3379,27 @@ export async function executeFlowCanvasToolCall(
         g.runTransaction(() => useCanvasGraphStore.getState().ungroup(grp.id), { skipUndo: true })
         return { ok: true, toolResultText: `OK: ungrouped ${grp.label}`, uiSummary: `解散分组「${grp.label}」` }
       }
+      const hadMembershipOrLayoutChange =
+        (Array.isArray(args.add_ids) && args.add_ids.length > 0) ||
+        (Array.isArray(args.remove_ids) && args.remove_ids.length > 0) ||
+        Boolean(layoutOverride) ||
+        (typeof args.label === 'string' && args.label.trim().length > 0)
       g.runTransaction(
         () => {
           const st = useCanvasGraphStore.getState()
           if (typeof args.label === 'string' && args.label.trim()) st.renameGroup(grp.id, args.label.trim())
-          if (surface || headerStyle || hasSubtitleArg) {
-            const stylePatch: { surface?: GroupSurfaceTone; headerStyle?: GroupHeaderStyle; subtitle?: string } = {}
-            if (surface) stylePatch.surface = surface
-            if (headerStyle) stylePatch.headerStyle = headerStyle
-            if (hasSubtitleArg) stylePatch.subtitle = rawSubtitle!.trim()
-            st.updateGroupStyle(grp.id, stylePatch, { skipUndo: true })
+          if (surface) {
+            st.updateGroupStyle(grp.id, { surface }, { skipUndo: true })
           }
           if (Array.isArray(args.add_ids) && args.add_ids.length) {
-            const toAdd = resolveNodeList(args.add_ids, ctx)
-            for (const n of toAdd) useCanvasGraphStore.getState().moveNodeToGroup(n.id, grp.id, { skipUndo: true })
+            for (const mid of resolveMemberIds(args.add_ids)) {
+              useCanvasGraphStore.getState().moveNodeToGroup(mid, grp.id, { skipUndo: true })
+            }
           }
           if (Array.isArray(args.remove_ids) && args.remove_ids.length) {
-            const toRem = resolveNodeList(args.remove_ids, ctx)
-            for (const n of toRem) useCanvasGraphStore.getState().moveNodeToGroup(n.id, null, { skipUndo: true })
+            for (const mid of resolveMemberIds(args.remove_ids)) {
+              useCanvasGraphStore.getState().moveNodeToGroup(mid, null, { skipUndo: true })
+            }
           }
           if (typeof args.collapsed === 'boolean') {
             const curCol = Boolean(useCanvasGraphStore.getState().collapsedGroups[grp.id])
@@ -1674,7 +3408,20 @@ export async function executeFlowCanvasToolCall(
         },
         { skipUndo: true },
       )
-      return { ok: true, toolResultText: `OK: updated group ${grp.label}`, uiSummary: `更新分组「${grp.label}」` }
+      if (hadMembershipOrLayoutChange) {
+        const freshGrp = useCanvasGraphStore.getState().groups.find((gr) => gr.id === grp.id)
+        const didRename = typeof args.label === 'string' && args.label.trim().length > 0
+        autoRelayoutGroup(grp.id, freshGrp?.label, didRename)
+        if (args.auto_fit !== false) {
+          useCanvasGraphStore.getState().requestCamera({
+            kind: 'focus_group',
+            groupId: grp.id,
+            gentle: true,
+            restrained: false,
+          })
+        }
+      }
+      return { ok: true, toolResultText: `OK: updated group ${grp.label}${hadMembershipOrLayoutChange ? ' (re-laid out)' : ''}`, uiSummary: `更新并排版分组「${grp.label}」` }
     }
 
     /* 6. 平台画廊零成本灵感检索（已清理僵尸 setActiveInspiration） */
@@ -1682,9 +3429,9 @@ export async function executeFlowCanvasToolCall(
       const action = String(args.action || 'show')
       const keepNodes = resolveInspirationKeepNodes(args.keep_refs, ctx)
       const keepIds = keepNodes.map((n) => n.id)
-      ensureUndoOnce(ctx)
 
       if (action === 'clear') {
+        ensureUndoOnce(ctx)
         g.runTransaction(
           () => {
             if (keepIds.length) useCanvasGraphStore.getState().promoteNodes(keepIds, { skipUndo: true })
@@ -1700,42 +3447,85 @@ export async function executeFlowCanvasToolCall(
         }
       }
 
-      const baseCount = Math.max(2, Math.min(8, Number(args.count) || 4))
-      const addCount = Math.max(0, Math.min(4, Number(args.add_count) || 0))
+      const rawCount = Number(args.count)
+      const hasExplicitCount = args.count != null && Number.isFinite(rawCount) && rawCount > 0
+      const baseCount = Math.max(2, Math.min(8, hasExplicitCount ? Math.round(rawCount) : 4))
+      const rawAddCount = Number(args.add_count)
+      const hasExplicitAddCount = args.add_count != null && Number.isFinite(rawAddCount) && rawAddCount > 0
+      const cappedAddCount = hasExplicitAddCount ? Math.max(1, Math.min(8, Math.round(rawAddCount))) : 0
       const theme = typeof args.theme === 'string' ? args.theme : ''
 
       await ensureFullGalleryCatalog()
+      if (ctx.signal?.aborted) {
+        return { ok: false, toolResultText: 'ABORTED', uiSummary: '已取消' }
+      }
+
       const shouldRefreshKeep = action === 'refresh' || (action === 'show' && keepIds.length > 0)
+      ensureUndoOnce(ctx)
 
       let createdIds: string[] = []
       g.runTransaction(
         () => {
+          // 必须在 clearInspirationNodes 之前快照现存灵感草稿与全画布已展示 URL，确保换一批绝不零换图！
+          const preClearNodes = useCanvasGraphStore.getState().nodes
+          const preClearDraftIds = getSortedInspirationDrafts().map((n) => n.id)
+          if (ctx.inspirationOrderIds.length === 0 && preClearDraftIds.length > 0) {
+            ctx.inspirationOrderIds = [...preClearDraftIds]
+          }
+          const excludeUrls = new Set<string>(ctx.seenInspirationUrls)
+          for (const n of preClearNodes) {
+            if (n.outputUrl) {
+              excludeUrls.add(n.outputUrl)
+              ctx.seenInspirationUrls.add(n.outputUrl)
+            }
+          }
+
           if (shouldRefreshKeep) {
             if (keepIds.length) useCanvasGraphStore.getState().promoteNodes(keepIds, { skipUndo: true })
             useCanvasGraphStore.getState().clearInspirationNodes(keepIds)
           }
-          const excludeUrls = new Set<string>(
-            useCanvasGraphStore.getState().nodes.map((n) => n.outputUrl || ''),
-          )
+
           const needCount =
             action === 'add_more'
-              ? Math.max(1, addCount || Number(args.count) || 2)
+              ? hasExplicitAddCount
+                ? cappedAddCount
+                : hasExplicitCount
+                  ? Math.max(1, Math.min(8, Math.round(rawCount)))
+                  : 2
               : shouldRefreshKeep
-                ? Math.max(1, baseCount - keepIds.length + addCount)
+                ? hasExplicitAddCount
+                  ? cappedAddCount
+                  : Math.max(1, baseCount - keepIds.length)
                 : baseCount
 
           const hits = searchPlatformGallery({ query: theme, count: needCount, excludeUrls })
           const draftItems = hits.map((h, i) => galleryHitToDraftNode(h, i))
+          const inspGroupLabel = resolveImplicitLiveBoardLabel(ctx, args.group_label)
+          const inspColumn = normalizeBoardColumn(args.column)
           const { nodeIds } = useCanvasGraphStore.getState().createDraftBoardOnCanvas({
-            groupLabel: theme ? `灵感 · ${theme}` : '画廊灵感',
+            groupLabel: inspGroupLabel || (theme ? `灵感 · ${theme}` : '画廊灵感'),
             hint: 'inspiration',
             draftItems,
+            suppressCamera: Boolean(inspGroupLabel),
             skipUndo: true,
           })
           createdIds = nodeIds
+          if (inspGroupLabel && nodeIds.length > 0) {
+            for (const nid of nodeIds) {
+              adoptEntityIntoBoardBatch(ctx, { kind: 'node', id: nid, role: 'visual', column: inspColumn }, inspGroupLabel)
+            }
+          }
         },
         { skipUndo: true },
       )
+
+      if (createdIds.length > 0) {
+        if (ctx.inspirationOrderIds.length === 0) {
+          ctx.inspirationOrderIds = [...createdIds]
+        } else if (action === 'add_more') {
+          ctx.inspirationOrderIds.push(...createdIds)
+        }
+      }
 
       useCanvasFlowStore.getState().ensureStickyHandles(useCanvasGraphStore.getState().nodes.map((n) => n.id))
       ctx.createdNodeIds.push(...createdIds)
@@ -1839,15 +3629,44 @@ export async function executeFlowCanvasToolCall(
       return { ok: true, toolResultText: 'OK: focused viewport', uiSummary: '聚焦目标节点' }
     }
 
-    /* 8. 只读节点详情观察 */
+    /* 8. 只读节点、展板、素材与专业技法观察（支持 #N / gN / mN / s1~s4 及子章如 s3/acting） */
     case 'canvas_inspect_nodes': {
       const rawIds = Array.isArray(args.node_ids) ? args.node_ids.map(String) : []
+      const skillRefRe = /^s[1-4](?:[/_][a-z_]+)?$/i
+      const skillRefs = Array.from(
+        new Set(
+          rawIds
+            .map((s) => s.trim())
+            .filter((s) => skillRefRe.test(s))
+            .map((s) => s.toLowerCase().replace('_', '/')),
+        ),
+      )
       const vaultOnlyRefs = rawIds.filter((s) => /^m\d+$/i.test(s.trim()))
-      const canvasRefs = rawIds.filter((s) => !/^m\d+$/i.test(s.trim()))
+      const canvasRefs = rawIds.filter((s) => !/^m\d+$/i.test(s.trim()) && !skillRefRe.test(s.trim()))
+      const inspectGroups: Array<{ grp: FlowCanvasGroup; handle: string }> = []
+      const seenGrpIds = new Set<string>()
+      const addInspectGroup = (grp: FlowCanvasGroup) => {
+        if (seenGrpIds.has(grp.id)) return
+        seenGrpIds.add(grp.id)
+        const idx = g.groups.findIndex((x) => x.id === grp.id)
+        inspectGroups.push({ grp, handle: idx >= 0 ? `g${idx + 1}` : grp.id })
+      }
+      const isAllRequest =
+        (canvasRefs.length === 0 && vaultOnlyRefs.length === 0 && skillRefs.length === 0) ||
+        canvasRefs.some((s) => CLEAR_ALL_ALIAS_RE.test(s.trim()))
+
       let targets: FlowCanvasNode[] = []
       if (canvasRefs.length > 0) {
         targets = resolveNodeList(canvasRefs, ctx)
-      } else if (vaultOnlyRefs.length === 0) {
+        if (isAllRequest) {
+          for (const grp of g.groups.slice(0, 6)) addInspectGroup(grp)
+        } else {
+          for (const ref of canvasRefs) {
+            const grp = resolveGroupRef(ref)
+            if (grp) addInspectGroup(grp)
+          }
+        }
+      } else if (vaultOnlyRefs.length === 0 && skillRefs.length === 0) {
         const priorityIds = Array.from(
           new Set([f.focusNodeId, ...g.selectedIds].filter((x): x is string => Boolean(x))),
         )
@@ -1856,15 +3675,54 @@ export async function executeFlowCanvasToolCall(
           .filter((n): n is FlowCanvasNode => Boolean(n))
         const rest = g.nodes.filter((n) => !priorityIds.includes(n.id))
         targets = [...priorityNodes, ...rest].slice(0, 16)
+        for (const grp of g.groups.slice(0, 4)) addInspectGroup(grp)
       }
-      const detail = formatNodeDetailsForReAct(targets, vaultOnlyRefs)
-      ctx.inspectPayload = detail
-      const totalRead = targets.length + vaultOnlyRefs.length
+
+      const skillSections: string[] = []
+      if (skillRefs.length > 0) {
+        const loadedMap = new Map<string, string>()
+        try {
+          const resp = await api<{ skills?: Array<{ id: string; content: string }> }>(
+            `/api/flow/skills/read?ids=${encodeURIComponent(skillRefs.join(','))}`,
+          )
+          for (const item of resp?.skills || []) {
+            if (item?.id && item?.content) loadedMap.set(item.id.toLowerCase(), item.content)
+          }
+        } catch {
+          // Fallback to bundled Skill defaults if local Java process hasn't restarted yet
+        }
+        for (const sid of skillRefs) {
+          let body = loadedMap.get(sid) || ''
+          if (!body) {
+            const baseKey = sid.split('/')[0] as 's1' | 's2' | 's3' | 's4'
+            const doc = SKILL_BLUEPRINTS[baseKey]
+            if (doc) {
+              body = sid.includes('/')
+                ? doc.refs.find((r) => r.id.toLowerCase() === sid)?.content || ''
+                : doc.fullContent
+            }
+          }
+          if (body) {
+            skillSections.push(`[专业技法 ${sid}]\n${body.trim()}`)
+          }
+        }
+      }
+
+      const canvasDetail =
+        targets.length > 0 || vaultOnlyRefs.length > 0 || inspectGroups.length > 0
+          ? formatNodeDetailsForReAct(targets, vaultOnlyRefs, inspectGroups)
+          : ''
+      const combinedDetail = [...skillSections, canvasDetail].filter(Boolean).join('\n\n')
+      ctx.inspectPayload = combinedDetail
+      const totalRead = targets.length + vaultOnlyRefs.length + inspectGroups.length + skillSections.length
       return {
         ok: true,
         needsReActInspect: true,
-        toolResultText: detail || '画布为空',
-        uiSummary: `查看 ${totalRead} 项详情`,
+        toolResultText: combinedDetail || '未找到目标详情',
+        uiSummary:
+          skillSections.length > 0 && targets.length === 0 && vaultOnlyRefs.length === 0
+            ? `翻阅技法 ${skillRefs.join('、')}`
+            : `查看 ${totalRead} 项详情`,
       }
     }
 
@@ -1910,7 +3768,16 @@ export async function executeFlowCanvasToolCall(
     case 'canvas_delete_nodes': {
       const rawIds = Array.isArray(args.node_ids) ? args.node_ids : []
       const isClearAll = rawIds.some((x: unknown) => CLEAR_ALL_ALIAS_RE.test(String(x || '').trim()))
-      const targets = resolveNodeList(rawIds, ctx)
+      const annTargets: FlowCanvasAnnotation[] = []
+      const remainingNodeRaw: unknown[] = []
+      if (!isClearAll) {
+        for (const item of rawIds) {
+          const hitAnn = resolveAnnotationRef(item)
+          if (hitAnn) annTargets.push(hitAnn)
+          else remainingNodeRaw.push(item)
+        }
+      }
+      const targets = resolveNodeList(isClearAll ? rawIds : remainingNodeRaw, ctx)
       const ids = targets.map((n) => n.id)
 
       if (isClearAll) {
@@ -1941,34 +3808,103 @@ export async function executeFlowCanvasToolCall(
         }
       }
 
-      if (!targets.length) {
-        return { ok: false, toolResultText: 'ERROR: 未找到要删除的节点', uiSummary: '未找到节点' }
+      if (!targets.length && !annTargets.length) {
+        return { ok: false, toolResultText: 'ERROR: 未找到要删除的节点或自由文本', uiSummary: '未找到目标' }
       }
-      if (!hasAnyConnectedEdges(ids, g.edges)) {
+
+      // 自由文本（tN）无连线风险，可撤销直删并自动收紧所属展板纵深
+      const deletedAnnCount = annTargets.length
+      if (deletedAnnCount > 0) {
         ensureUndoOnce(ctx)
-        g.runTransaction(() => useCanvasGraphStore.getState().deleteNodes(ids), { skipUndo: true })
-        return {
-          ok: true,
-          toolResultText: `OK: deleted ${ids.length} unconnected node(s)`,
-          uiSummary: `已删除 ${ids.length} 个节点`,
+        const touchedGroupIds = new Set<string>()
+        g.runTransaction(
+          () => {
+            const gTx = useCanvasGraphStore.getState()
+            for (const ann of annTargets) {
+              const owner = gTx.groups.find((gr) => getGroupMemberIds(gr).includes(ann.id))
+              if (owner) touchedGroupIds.add(owner.id)
+              gTx.deleteAnnotation(ann.id, { skipUndo: true })
+            }
+          },
+          { skipUndo: true },
+        )
+        for (const gid of touchedGroupIds) {
+          reconcileGroupVerticalAfterEdit(gid)
+        }
+        if (!targets.length) {
+          return {
+            ok: true,
+            toolResultText: `OK: deleted ${deletedAnnCount} free-text annotation(s)`,
+            uiSummary: `已删除 ${deletedAnnCount} 处自由文本`,
+          }
         }
       }
+
+      const deleteReason = typeof args.reason === 'string' ? args.reason.trim().slice(0, 48) : ''
+      const findOwnerGroupIds = (nodeIdList: string[]): string[] => {
+        const idSet = new Set(nodeIdList)
+        const stNow = useCanvasGraphStore.getState()
+        return stNow.groups
+          .filter((gr) => getGroupMemberIds(gr).some((mid) => idSet.has(mid)))
+          .map((gr) => gr.id)
+      }
+
+      if (!hasAnyConnectedEdges(ids, g.edges)) {
+        ensureUndoOnce(ctx)
+        const touchedGroupIds = findOwnerGroupIds(ids)
+        g.runTransaction(
+          () => {
+            useCanvasGraphStore.getState().deleteNodes(ids, { skipUndo: true })
+            for (const gid of touchedGroupIds) {
+              compactGroupAfterNodeDeletion(gid)
+            }
+          },
+          { skipUndo: true },
+        )
+        const summaryReason = deleteReason ? `（${deleteReason}）` : ''
+        return {
+          ok: true,
+          toolResultText: `OK: deleted ${ids.length} unconnected node(s)${deletedAnnCount ? ` and ${deletedAnnCount} free-text annotation(s)` : ''}${touchedGroupIds.length ? ' (compacted group)' : ''}`,
+          uiSummary: `已删除 ${ids.length + deletedAnnCount} 项${summaryReason}`,
+        }
+      }
+      const handlesText = ids.map(handleOf).join('、')
+      const reasonPrefix = deleteReason
+        ? `「${deleteReason}」——`
+        : ctx.createdNodeIds.length > 0
+          ? '将用同轮新节点替代旧节点——'
+          : '待删节点存在上下游连线，'
       f.setDangerPreviewIds(ids)
       f.setStatus('confirming')
       f.setPendingConfirm({
         kind: 'delete',
         nodeIds: ids,
-        message: `待删节点存在上下游连线，确认从画布删除 ${ids.length} 个节点（${ids.map(handleOf).join('、')}）？`,
+        message: `${reasonPrefix}确认从画布删除 ${ids.length} 个节点（${handlesText}）？`,
         confirmLabel: `确认删除 (${ids.length})`,
         onConfirm: () => {
-          useCanvasGraphStore.getState().deleteNodes(ids)
+          const stNow = useCanvasGraphStore.getState()
+          const touchedGroupIds = findOwnerGroupIds(ids)
+          stNow.runTransaction(() => {
+            useCanvasGraphStore.getState().deleteNodes(ids, { skipUndo: true })
+            for (const gid of touchedGroupIds) {
+              compactGroupAfterNodeDeletion(gid)
+            }
+          })
+          if (touchedGroupIds.length === 1) {
+            useCanvasGraphStore.getState().requestCamera({
+              kind: 'focus_group',
+              groupId: touchedGroupIds[0],
+              gentle: true,
+              restrained: false,
+            })
+          }
         },
       })
       ctx.cameraFocusIds.push(...ids)
       return {
         ok: true,
         toolResultText: `OK: waiting user confirmation to delete ${ids.length} node(s)`,
-        uiSummary: `待确认删除 ${ids.length} 个节点`,
+        uiSummary: deleteReason ? `待确认删除：${deleteReason}` : `待确认删除 ${ids.length} 个节点`,
       }
     }
 
@@ -1999,14 +3935,16 @@ export async function executeFlowCanvasToolCall(
             const dataUrl = renderSwatchImageDataUrl(label, colorHex)
             let uploadedUrl = dataUrl
             let uploadedRef = ''
-            if (dataUrl) {
+            if (dataUrl && !ctx.signal?.aborted) {
               try {
-                const resp = await fetch(dataUrl)
+                const resp = await fetch(dataUrl, { signal: ctx.signal })
                 const blob = await resp.blob()
-                const up = await v.uploadEphemeralBlob(blob, `swatch-${i + 1}-${Date.now()}.png`)
-                if (up) {
-                  uploadedUrl = up.url
-                  uploadedRef = up.fileRef
+                if (!ctx.signal?.aborted) {
+                  const up = await v.uploadEphemeralBlob(blob, `swatch-${i + 1}-${Date.now()}.png`)
+                  if (up) {
+                    uploadedUrl = up.url
+                    uploadedRef = up.fileRef
+                  }
                 }
               } catch {
                 // 降级保留本地 dataUrl 供直观预览
@@ -2033,6 +3971,9 @@ export async function executeFlowCanvasToolCall(
             }
           }),
         )
+        if (ctx.signal?.aborted) {
+          return { ok: false, toolResultText: 'ABORTED', uiSummary: '已取消' }
+        }
         if (swatchNodes.length > 0) {
           ensureUndoOnce(ctx)
           const { nodeIds } = g.createDraftBoardOnCanvas({
@@ -2060,6 +4001,9 @@ export async function executeFlowCanvasToolCall(
       let fileRef = target.outputFileRef || ''
       if (!fileRef && target.outputUrl && target.outputUrl.startsWith('/')) {
         const mat = await v.materializeLocalAssetUrl(target.outputUrl)
+        if (ctx.signal?.aborted) {
+          return { ok: false, toolResultText: 'ABORTED', uiSummary: '已取消' }
+        }
         if (mat) {
           fileRef = mat.fileRef
           g.updateNode(target.id, { outputFileRef: mat.fileRef }, { skipUndo: true })
@@ -2110,9 +4054,10 @@ export async function executeFlowCanvasToolCall(
       }
     }
 
-    /* 14. 全局语义检索定位 */
+    /* 14. 全局语义检索定位（多词分词 + 过滤素材库容器 + 自动展开折叠展板 + 纯定位免二跳） */
     case 'canvas_search_nodes': {
       const query = String(args.query || '').trim().toLowerCase()
+      const tokens = query.split(/\s+/).filter(Boolean)
       const mod = String(args.modality || 'ALL').toUpperCase()
       const firstOnly = Boolean(args.first_only)
       const pullFromVault = args.pull_from_vault !== false
@@ -2120,27 +4065,34 @@ export async function executeFlowCanvasToolCall(
       const matchNode = (n: FlowCanvasNode) => {
         if (n.draft && n.agentMeta?.hint === 'compare') return false
         if (mod !== 'ALL' && n.kind !== mod && !(mod === 'DOC' && n.kind === 'DOCUMENT')) return false
-        if (!query) return true
-        return (
-          n.title.toLowerCase().includes(query) ||
-          (n.params?.prompt || '').toLowerCase().includes(query) ||
-          (n.content || '').toLowerCase().includes(query) ||
-          (n.excerpt || '').toLowerCase().includes(query) ||
-          (n.caption || '').toLowerCase().includes(query) ||
-          (n.inspirationStyleTag || '').toLowerCase().includes(query)
-        )
+        if (!tokens.length) return true
+        const haystack = [
+          n.title,
+          n.params?.prompt || '',
+          n.content || '',
+          n.excerpt || '',
+          n.caption || '',
+          n.inspirationStyleTag || '',
+        ]
+          .join(' ')
+          .toLowerCase()
+        return tokens.every((t) => haystack.includes(t))
       }
 
       let hits = g.nodes.filter(matchNode)
       let pulledFromVault = false
-      if (!hits.length && pullFromVault && query) {
+      if (!hits.length && pullFromVault && tokens.length > 0) {
         const vaultHits = v.materials.filter((m) => {
+          const nt = String(m.nodeType || '').toUpperCase()
+          if (nt === 'GROUP' || nt === 'FOLDER' || nt === 'SEQUENCE') return false
           if (mod !== 'ALL') {
             const mKind = m.nodeType === 'DOCUMENT' ? 'DOC' : m.mediaKind || ''
             if (mKind !== mod && !(mod === 'DOCUMENT' && mKind === 'DOC')) return false
           }
-          const md = typeof m.content?.markdown === 'string' ? m.content.markdown.toLowerCase() : ''
-          return m.title.toLowerCase().includes(query) || md.includes(query)
+          const md = typeof m.content?.markdown === 'string' ? m.content.markdown : ''
+          const desc = typeof m.description === 'string' ? m.description : ''
+          const haystack = `${m.title || ''} ${md} ${desc}`.toLowerCase()
+          return tokens.every((t) => haystack.includes(t))
         })
         if (vaultHits.length) {
           ensureUndoOnce(ctx)
@@ -2166,15 +4118,27 @@ export async function executeFlowCanvasToolCall(
       }
       const chosen = firstOnly ? [hits[0]] : hits
       const ids = chosen.map((n) => n.id)
+
+      // 命中节点位于已折叠展板内时自动展开，防止镜头缩放至折叠前幽灵坐标
+      const latestG = useCanvasGraphStore.getState()
+      const hitIdSet = new Set(ids)
+      for (const grp of latestG.groups) {
+        if (latestG.collapsedGroups[grp.id] && getGroupMemberIds(grp).some((mid) => hitIdSet.has(mid))) {
+          useCanvasGraphStore.getState().toggleGroupCollapse(grp.id)
+        }
+      }
+
       g.setSelectedIds(ids)
       f.setFocusNodeId(ids[0])
       f.setSearchHighlightIds(ids)
       window.setTimeout(() => useCanvasFlowStore.getState().setSearchHighlightIds([]), 4500)
       ctx.cameraFocusIds.push(...ids)
+      ctx.forceCameraMove = true
       const detailSnap = formatNodeDetailsForReAct(chosen.slice(0, 6))
+      const pureLocate = isPureLocateIntent(ctx.userTranscript)
       return {
         ok: true,
-        needsReActInspect: true,
+        ...(pureLocate ? {} : { needsReActInspect: true }),
         toolResultText: `OK: ${pulledFromVault ? 'pulled from vault and located' : 'located'} ${ids.map(handleOf).join(',')}\n${detailSnap}`,
         uiSummary: `已定位 ${chosen[0].title}${chosen.length > 1 ? ` 等 ${chosen.length} 项` : ''}`,
       }
@@ -2207,6 +4171,12 @@ export async function executeFlowCanvasToolCall(
               ? [args.target.trim()]
               : []
 
+        const isReadyTimelineMedia = (n: FlowCanvasNode) =>
+          (n.kind === 'VIDEO' || n.kind === 'IMAGE' || n.kind === 'AUDIO') &&
+          (Boolean(n.outputUrl?.trim()) ||
+            Boolean(n.outputFileRef?.trim()) ||
+            (n.type === 'source' && n.status === 'done'))
+
         if (rawTimelineTargets.length > 0) {
           const resolvedNodes = resolveNodeList(rawTimelineTargets, ctx)
           const mediaNodes = resolvedNodes.filter(
@@ -2220,17 +4190,56 @@ export async function executeFlowCanvasToolCall(
                 uiSummary: '无可导入媒体节点',
               }
             }
-            const sendIds = mediaNodes.map((n) => n.id)
+            const readyNodes = mediaNodes.filter(isReadyTimelineMedia)
+            const skippedIdle = mediaNodes.filter((n) => !isReadyTimelineMedia(n))
+            if (!readyNodes.length) {
+              return {
+                ok: false,
+                toolResultText: 'ERROR: 所选节点尚未生成成品媒体，无法导入剪辑台',
+                uiSummary: '所选节点尚未生成成品',
+              }
+            }
+            const sendIds = readyNodes.map((n) => n.id)
             ui.sendNodesToTimeline(sendIds)
             ctx.affectedNodeIds.push(...sendIds)
+            const skippedHandles = skippedIdle.map((n) => handleOf(n.id)).join(',')
             return {
               ok: true,
-              toolResultText: `OK: sent ${sendIds.map(handleOf).join(',')} to timeline`,
-              uiSummary: `已送入剪辑台 ${sendIds.length} 项`,
+              toolResultText: skippedIdle.length
+                ? `OK: sent ${sendIds.map(handleOf).join(',')} to timeline (skipped ${skippedIdle.length} ungenerated node(s): ${skippedHandles})`
+                : `OK: sent ${sendIds.map(handleOf).join(',')} to timeline`,
+              uiSummary: skippedIdle.length
+                ? `已送入剪辑台 ${sendIds.length} 项（跳过 ${skippedIdle.length} 个未生成）`
+                : `已送入剪辑台 ${sendIds.length} 项`,
             }
           }
-          if (mediaNodes.length) {
-            ui.sendNodesToTimeline(mediaNodes.map((n) => n.id))
+          const readyMedia = mediaNodes.filter(isReadyTimelineMedia)
+          if (readyMedia.length) {
+            ui.sendNodesToTimeline(readyMedia.map((n) => n.id))
+          }
+        } else if (action === 'timeline_import') {
+          const allMediaNodes = g.nodes.filter(
+            (n) => n.kind === 'VIDEO' || n.kind === 'IMAGE' || n.kind === 'AUDIO',
+          )
+          const readyAll = allMediaNodes.filter(isReadyTimelineMedia)
+          const skippedAll = allMediaNodes.filter((n) => !isReadyTimelineMedia(n))
+          if (!readyAll.length) {
+            return {
+              ok: false,
+              toolResultText: 'ERROR: 所选节点尚未生成成品媒体，无法导入剪辑台',
+              uiSummary: '画布暂无成品媒体',
+            }
+          }
+          ui.triggerTimelineAction('import_all', args.time_sec != null ? Number(args.time_sec) : undefined)
+          const skippedHandles = skippedAll.map((n) => handleOf(n.id)).join(',')
+          return {
+            ok: true,
+            toolResultText: skippedAll.length
+              ? `OK: timeline_import ready=${readyAll.map((n) => handleOf(n.id)).join(',')} (skipped ${skippedAll.length} ungenerated node(s): ${skippedHandles})`
+              : `OK: timeline_import`,
+            uiSummary: skippedAll.length
+              ? `汇入 ${readyAll.length} 项到剪辑台（跳过 ${skippedAll.length} 个未生成）`
+              : '汇入画布镜头与音频到剪辑台',
           }
         }
 
@@ -2288,10 +4297,13 @@ export async function executeFlowCanvasToolCall(
       }
     }
 
-    /* 16. 独立平面排版原语（同轮存在 parallelGroupBatches 时延迟至 finalizeFlowExec 建组重排后落位） */
+    /* 16. 独立平面排版原语（带 group_label 或归属唯一活体新展板时立即纵深流式落位；带跨组 anchor 时延迟至 finalize 后精确锚定） */
     case 'canvas_layout_element': {
       const action = String(args.action || 'add')
-      if (action !== 'clear' && Object.keys(ctx.parallelGroupBatches).length > 0) {
+      const hasExplicitBoard = Boolean(
+        resolveImplicitLiveBoardLabel(ctx, args.group_label, args.anchor, args.group),
+      )
+      if (action !== 'clear' && !hasExplicitBoard && Object.keys(ctx.parallelGroupBatches).length > 0) {
         ctx.deferredLayoutCalls.push(call)
         return {
           ok: true,
@@ -2315,14 +4327,64 @@ export function finalizeFlowExec(ctx: FlowExecContext) {
   const userUndidMidTurn =
     ctx.abortedByUserUndo || (ctx.undoEpochAtPush != null && readUndoEpoch() !== ctx.undoEpochAtPush)
 
-  // 1. 同轮并行单卡自动归组与语义分区重排（涵盖新建展板与向既有展板二次追加）
+  // 1. 同轮并行单卡/自由文本/Markdown展板归组与纵深重排
+  ctx.streamingEntries = {}
+  ctx.markdownBoardStates = {}
   const parallelBatches = Object.values(ctx.parallelGroupBatches)
   if (parallelBatches.length > 0) {
     for (const batch of parallelBatches) {
       const st = useCanvasGraphStore.getState()
       const liveIds = batch.createdIds.filter((id) => st.nodes.some((n) => n.id === id))
-      if (!liveIds.length) continue
-      const lostCardsToUndo = userUndidMidTurn && liveIds.length < batch.createdIds.length
+      const liveAnnIds = batch.createdAnnIds.filter((id) => st.annotations.some((a) => a.id === id))
+      if (!liveIds.length && !liveAnnIds.length) continue
+      const lostCardsToUndo =
+        userUndidMidTurn && (liveIds.length < batch.createdIds.length || liveAnnIds.length < batch.createdAnnIds.length)
+
+      // 分支 0：模型已显式按 Luma 杂志流顺序落入了自由文本/粗白分割线/卡片 → 无损纵深贴合对齐，DOM 复核后平滑拉远收镜全览
+      const explicitGid = batch.targetGroupId || batch.liveGroupId
+      if (batch.hasExplicitLayoutElements && explicitGid) {
+        const liveGrp = st.groups.find((gr) => gr.id === explicitGid)
+        if (liveGrp) {
+          const savedGid = explicitGid
+          const savedUndoEpoch = readUndoEpoch()
+          const savedTurnStartMs = ctx.turnStartPerfMs
+          if (!lostCardsToUndo) {
+            reconcileStreamingBoardVertical(batch, ctx.initialPlacedCoords)
+            void useCanvasGraphStore.getState().persistGraph()
+            if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+              const batchSnapshot: ParallelGroupBatchState = {
+                ...batch,
+                streamOrder: [...batch.streamOrder],
+              }
+              const coordsSnapshot = { ...ctx.initialPlacedCoords }
+              window.requestAnimationFrame(() => {
+                window.requestAnimationFrame(() => {
+                  const curSt = useCanvasGraphStore.getState()
+                  if (readUndoEpoch() !== savedUndoEpoch) return
+                  if (!curSt.groups.some((gr) => gr.id === savedGid)) return
+                  reconcileStreamingBoardVertical(batchSnapshot, coordsSnapshot)
+                  void curSt.persistGraph()
+                  scheduleBoardCompletePullback(savedGid, savedTurnStartMs, savedUndoEpoch, 260)
+                })
+              })
+            } else {
+              scheduleBoardCompletePullback(savedGid, savedTurnStartMs, savedUndoEpoch, 0)
+            }
+          }
+          cameraHandledByBatch = true
+          continue
+        }
+      }
+
+      const wasManuallyDetached = (cid: string, expectedGroupId: string): boolean => {
+        const node = st.nodes.find((n) => n.id === cid)
+        const init = ctx.initialPlacedCoords[cid]
+        if (node && init && Math.hypot(node.x - init.x, node.y - init.y) > 24) return true
+        if (st.groups.some((gr) => gr.id !== expectedGroupId && getGroupMemberIds(gr).includes(cid))) {
+          return true
+        }
+        return false
+      }
 
       if (batch.targetGroupId) {
         const targetGrp = st.groups.find((gr) => gr.id === batch.targetGroupId)
@@ -2330,50 +4392,48 @@ export function finalizeFlowExec(ctx: FlowExecContext) {
           ctx.cameraFocusIds.push(...liveIds)
           continue
         }
-        st.runTransaction(
-          () => {
-            for (const cid of liveIds) {
-              useCanvasGraphStore.getState().moveNodeToGroup(cid, batch.targetGroupId!, { skipUndo: true })
-            }
-            if (batch.subtitle) {
-              useCanvasGraphStore.getState().updateGroupStyle(
-                batch.targetGroupId!,
-                { subtitle: batch.subtitle },
-                { skipUndo: true },
-              )
-            }
-          },
-          { skipUndo: true },
+        const missingFromTarget = liveIds.filter(
+          (cid) => !targetGrp.nodeIds.includes(cid) && !wasManuallyDetached(cid, batch.targetGroupId!),
         )
-        const updatedGrp = useCanvasGraphStore.getState().groups.find((gr) => gr.id === batch.targetGroupId)
-        if (updatedGrp && updatedGrp.nodeIds.length >= 2 && !lostCardsToUndo) {
-          const allMembers = updatedGrp.nodeIds
-            .map((id) => useCanvasGraphStore.getState().nodes.find((n) => n.id === id))
-            .filter((n): n is FlowCanvasNode => Boolean(n))
-          const existingOrigin = {
-            x: Math.round(Math.min(...allMembers.map((m) => m.x))),
-            y: Math.round(Math.min(...allMembers.map((m) => m.y))),
-          }
-          relayoutEditorialBoardBatch({
-            nodeIds: updatedGrp.nodeIds,
-            groupId: updatedGrp.id,
-            origin: existingOrigin,
-            headerStyle: updatedGrp.headerStyle || 'inline_divider',
-            subtitle: updatedGrp.subtitle,
-            skipUndo: true,
-            initialPlacedCoords: ctx.initialPlacedCoords,
-          })
+        if (missingFromTarget.length > 0) {
+          st.runTransaction(
+            () => {
+              for (const cid of missingFromTarget) {
+                useCanvasGraphStore.getState().moveNodeToGroup(cid, batch.targetGroupId!, { skipUndo: true })
+              }
+            },
+            { skipUndo: true },
+          )
         }
-        useCanvasGraphStore.getState().requestCamera({ kind: 'focus_group', groupId: batch.targetGroupId, gentle: true })
+        // 向既有展板追加节点时，保留原展板所有自由文本、分割线与已有卡片的既有版式（新卡已按 3 列网格紧接底边规整落位），绝不暴力重排打乱原版式
+        if (getLastUserCameraInteractionAt() <= ctx.turnStartPerfMs) {
+          if (liveIds.length > 0) {
+            useCanvasGraphStore.getState().requestCamera({
+              kind: 'focus',
+              nodeIds: liveIds,
+              gentle: true,
+              restrained: false,
+            })
+          } else {
+            useCanvasGraphStore.getState().requestCamera({
+              kind: 'focus_group',
+              groupId: batch.targetGroupId,
+              fitMode: 'smart',
+              gentle: true,
+              restrained: false,
+            })
+          }
+        }
         cameraHandledByBatch = true
       } else if (batch.liveGroupId) {
         const liveGrp = st.groups.find((gr) => gr.id === batch.liveGroupId)
         if (!liveGrp) {
-          // 活体展板在流中途已被用户 Ctrl+Z 撤销：严禁复活已删卡片或强建新展板
           ctx.cameraFocusIds.push(...liveIds)
           continue
         }
-        const missingFromLive = liveIds.filter((id) => !liveGrp.nodeIds.includes(id))
+        const missingFromLive = liveIds.filter(
+          (id) => !liveGrp.nodeIds.includes(id) && !wasManuallyDetached(id, batch.liveGroupId!),
+        )
         if (missingFromLive.length > 0) {
           st.runTransaction(
             () => {
@@ -2390,21 +4450,19 @@ export function finalizeFlowExec(ctx: FlowExecContext) {
             nodeIds: finalLiveGrp.nodeIds,
             groupId: finalLiveGrp.id,
             origin: batch.origin,
-            headerStyle: finalLiveGrp.headerStyle || batch.headerStyle || 'inline_divider',
-            subtitle: finalLiveGrp.subtitle ?? batch.subtitle,
+            boardTitle: finalLiveGrp.label || batch.groupLabel,
+            boardDesc: batch.boardDesc,
+            ensureBoardPrimitives: true,
             skipUndo: true,
             initialPlacedCoords: ctx.initialPlacedCoords,
           })
         }
-        useCanvasGraphStore.getState().requestCamera({ kind: 'focus_group', groupId: batch.liveGroupId, gentle: true })
+        scheduleBoardCompletePullback(batch.liveGroupId, ctx.turnStartPerfMs, readUndoEpoch(), 220)
         cameraHandledByBatch = true
       } else if (liveIds.length >= 2 && batch.groupLabel) {
-        const finalHeaderStyle = batch.headerStyle || 'inline_divider'
         const grpId = st.createGroup(liveIds, batch.groupLabel, {
           skipUndo: true,
           surface: batch.surface || 'elevated',
-          headerStyle: finalHeaderStyle,
-          subtitle: batch.subtitle,
         })
         if (grpId) {
           if (!lostCardsToUndo) {
@@ -2412,17 +4470,18 @@ export function finalizeFlowExec(ctx: FlowExecContext) {
               nodeIds: liveIds,
               groupId: grpId,
               origin: batch.origin,
-              headerStyle: finalHeaderStyle,
-              subtitle: batch.subtitle,
+              boardTitle: batch.groupLabel,
+              boardDesc: batch.boardDesc,
+              ensureBoardPrimitives: true,
               skipUndo: true,
               initialPlacedCoords: ctx.initialPlacedCoords,
             })
           }
-          useCanvasGraphStore.getState().requestCamera({ kind: 'focus_group', groupId: grpId, gentle: true })
+          scheduleBoardCompletePullback(grpId, ctx.turnStartPerfMs, readUndoEpoch(), 220)
           cameraHandledByBatch = true
         }
       } else if (liveIds.length >= 2) {
-        st.requestCamera({ kind: 'focus', nodeIds: liveIds, gentle: true })
+        st.requestCamera({ kind: 'focus', nodeIds: liveIds, gentle: true, restrained: false })
         cameraHandledByBatch = true
       } else {
         ctx.cameraFocusIds.push(...liveIds)
@@ -2431,21 +4490,59 @@ export function finalizeFlowExec(ctx: FlowExecContext) {
     ctx.parallelGroupBatches = {}
   }
 
-  // 2. 执行同轮延迟的 canvas_layout_element(add)：此时新建展板已建组重排，gN 与展板名 100% 可精确命中
+  // 2. 执行同轮延迟的 canvas_layout_element(add)：此时新建分组已落位重排，gN 与分组名 100% 可精确命中；若流中途用户已撤销则直接丢弃
   if (ctx.deferredLayoutCalls.length > 0) {
     const queued = ctx.deferredLayoutCalls.splice(0, ctx.deferredLayoutCalls.length)
-    for (const layoutCall of queued) {
-      executeLayoutElementImmediate(layoutCall, ctx)
+    if (!userUndidMidTurn) {
+      for (const layoutCall of queued) {
+        executeLayoutElementImmediate(layoutCall, ctx)
+      }
     }
   }
 
   if (ctx.requestFitAll) {
     g.requestCamera({ kind: 'fit_all' })
+  } else if (!cameraHandledByBatch && ctx.contentEditedNodeIds.length > 0 && ctx.createdNodeIds.length === 0) {
+    // 局部内容修改（改表格/改文档/改提示词）：主动把主改动单卡居中作为画面主体（restrained: false），
+    // 配合卡片柔和暖光边、表格变动行高亮与自动下滑，让用户一眼看清改了哪
+    const stNow = useCanvasGraphStore.getState()
+    const liveEdited = Array.from(new Set(ctx.contentEditedNodeIds)).filter((id) =>
+      stNow.nodes.some((n) => n.id === id),
+    )
+    if (liveEdited.length > 0) {
+      const primaryId = liveEdited[0]
+      g.requestCamera({
+        kind: 'focus',
+        nodeIds: [primaryId],
+        gentle: true,
+        restrained: false,
+      })
+    }
+  } else if (!cameraHandledByBatch && ctx.editedAnnIds.length > 0 && ctx.createdNodeIds.length === 0 && ctx.cameraFocusIds.length === 0) {
+    // 仅修改自由文本（tN）时，主动平滑跟镜把被改文字居中作为画面主体（restrained: false）
+    const stNow = useCanvasGraphStore.getState()
+    const ann = stNow.annotations.find((a) => a.id === ctx.editedAnnIds[0])
+    if (ann) {
+      const box = measureAnnotationWorldBox(ann, false)
+      g.requestCamera({
+        kind: 'focus_world_box',
+        box: {
+          minX: box.minX - 60,
+          minY: box.minY - 80,
+          maxX: box.maxX + 60,
+          maxY: box.maxY + 120,
+        },
+        gentle: true,
+        restrained: false,
+      })
+    }
   } else if (!cameraHandledByBatch && ctx.cameraFocusIds.length > 0) {
+    // Req 4：新建节点或展板首次落地一律主动聚焦 (restrained: false)；屏内不动镜头仅保留给原位改词/连线等微调
+    const shouldRestrain = ctx.createdNodeIds.length === 0 && !ctx.forceCameraMove
     g.requestCamera({
       kind: 'focus',
       nodeIds: Array.from(new Set(ctx.cameraFocusIds)),
-      restrained: !ctx.forceCameraMove,
+      restrained: shouldRestrain,
     })
   }
 }

@@ -32,26 +32,43 @@ export type {
 }
 
 /**
- * Agent 侧轻量自由元数据（仅用于 Flow 路由/执行器批次追踪与来源关联；
+ * Agent 侧轻量自由元数据（仅用于 Flow 路由/执行器批次追踪、外部蓝图幂等键与来源关联；
  * UI 不按业务类型硬编码分支）。
  */
 export interface FlowAgentMeta {
   batchId?: string
   originNodeId?: string
   hint?: string
+  /** 外部 CLI / Blueprint 幂等定位键（全链路原样透传；手动复制/粘贴节点时剥离防冲突） */
+  externalKey?: string
 }
 
-/** 展板容器受控暗房微色阶（严格压低饱和度，用明度与微色温拉出注意分配重心） */
-export type GroupSurfaceTone = 'elevated' | 'warm' | 'cool' | 'done' | 'outline'
-
-/** 展板顶部标头样式：极简角标 / 居中细分割线（─── Examples ───）/ 瑞士纯白粗横线+大标 */
-export type GroupHeaderStyle = 'minimal' | 'inline_divider' | 'bold_rule'
+/** 托盘分组受控暗房微色阶（仅作空间托盘底色，零寄生标头皮肤） */
+export type GroupSurfaceTone =
+  | 'elevated'
+  | 'slate'
+  | 'cool'
+  | 'indigo'
+  | 'violet'
+  | 'rose'
+  | 'crimson'
+  | 'warm'
+  | 'amber'
+  | 'teal'
+  | 'done'
+  | 'outline'
 
 /** 独立平面标注原语的受控暗房色彩与字号档位 */
 export type AnnotationTone = 'primary' | 'subtle' | 'warm' | 'cool' | 'done'
 export type AnnotationTextSize = 'display' | 'title' | 'body' | 'caption'
 
-/** 画布独立平面元素（无框独立文本 / 分割与引导线，和 DAG 节点解耦，不干扰连线逻辑） */
+/** 结构化表格卡数据（与 Markdown GFM 表格双向同步，支持增删行列与单元格直编） */
+export interface FlowTableData {
+  headers: string[]
+  rows: string[][]
+}
+
+/** 画布独立平面元素（无框自由文本 / 独立分割线，与卡片平权归入单层分组 memberIds） */
 export interface FlowCanvasAnnotation {
   id: string
   kind: 'text' | 'divider'
@@ -65,18 +82,15 @@ export interface FlowCanvasAnnotation {
   orientation?: 'horizontal' | 'vertical'
   weight?: 1 | 2 | 3
   tone?: AnnotationTone
-  /** divider 可选居中短标题（如 ─── Examples ───） */
+  /** divider 可选居中短标题 */
   label?: string
-  /** 可选：归属某展板容器的内部分区标题/分割线（随展板联动平移、折叠与清理） */
-  groupId?: string
 }
 
-/** 画布视觉展板容器原语（空间归类 + 暗房明度层级 + 章节标头排版） */
+/** 纯空间托盘单层扁平分组（严禁嵌套分组、严禁寄生副标题或 bold_rule 顶栏皮肤） */
 export interface FlowCanvasGroup extends WorkflowFreeGroup {
-  /** 可选展板顶部 1~2 行克制副标题/创意简介（随 groups 自动持久化） */
-  subtitle?: string
+  /** 平权成员 ID 列表（同时容纳普通卡片节点 ID 与自由文本/分割线 annotation ID，严格单层扁平） */
+  memberIds: string[]
   surface?: GroupSurfaceTone
-  headerStyle?: GroupHeaderStyle
   agentMeta?: FlowAgentMeta
 }
 
@@ -90,8 +104,12 @@ export interface FlowCanvasGroup extends WorkflowFreeGroup {
 export interface FlowCanvasNode extends WorkflowNode {
   /** 可选草稿标记（主画布草稿删前免确认） */
   draft?: boolean
-  /** 一等公民 TEXT 文本节点的完整可编辑正文（剧本 / 大纲 / Brief / Markdown 表格 / 创意卡） */
+  /** 一等公民 DOCUMENT 文本/表格节点的完整正文（文档正文或同步的 Markdown 表格） */
   content?: string
+  /** 文档原语细分：纯文档（doc）或结构化可编辑表格卡（table） */
+  docKind?: 'doc' | 'table'
+  /** 结构化表格卡数据（与 content GFM 表格双向同步） */
+  tableData?: FlowTableData
   /** 可选节点底边外置极简无框注脚（如 Style reference / Base image / Output image） */
   caption?: string
   /** 正式素材库弱定位指针（Copy-on-Archive 后记录，有则可一键定位，无双向同步耦合） */
@@ -182,6 +200,7 @@ export interface CanvasPopupPos {
   canvasX: number
   canvasY: number
   nodeId?: string | null
+  groupId?: string | null
   edgeId?: string | null
   fromNodeId?: string | null
 }
@@ -200,12 +219,14 @@ export interface CameraRequestCommon {
   gentle?: boolean
 }
 
-/** 镜头运镜请求联合类型（支持节点聚焦、分组聚焦、全局展板舞台包围盒 focus_world_box、缩放与全览） */
+/** 镜头运镜请求联合类型（支持节点聚焦、分组聚焦、流式底边跟焦、全局展板舞台包围盒 focus_world_box、缩放与全览） */
 export type CameraRequest =
   | ({
-      kind: 'fit_all' | 'focus' | 'focus_group' | 'zoom_in' | 'zoom_out' | 'reset_zoom' | 'set'
+      kind: 'fit_all' | 'focus' | 'focus_group' | 'follow_group_bottom' | 'zoom_in' | 'zoom_out' | 'reset_zoom' | 'set'
       nodeIds?: string[]
       groupId?: string
+      /** focus_group 聚焦策略：smart 智能阅读(默认) | top 锁宽顶对齐大标题 | full 完整收纳整板全览 */
+      fitMode?: 'smart' | 'top' | 'full'
       cam?: WorkflowCamera
     } & CameraRequestCommon)
   | ({

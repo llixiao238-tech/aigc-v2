@@ -58,9 +58,12 @@ public class PricingController {
         body.put("maxSeconds", card.maxSeconds());
         body.put("defaultSeconds", card.defaultSeconds());
         body.put("tokensPerProviderPoint", card.tokensPerProviderPoint());
+        body.put("tokensPerRmb", card.tokensPerRmb());
         body.put("imageTokens", card.imageTokens());
         body.put("imageRates", imageRates);
         body.put("imageMaxReferences", card.imageMaxReferences());
+        body.put("modelVideoRates", card.modelVideoRates());
+        body.put("modelTextRates", card.modelTextRates());
         body.put("threedTokens", card.threedTokens());
         // 剧本生成按次计价（SCRIPTIZE 属长文本重档），前端发送按钮展示预估消耗
         body.put("scriptTokens", tokenPricing.quoteText("", "SCRIPTIZE").tokens());
@@ -78,10 +81,12 @@ public class PricingController {
         boolean image = mediaType != null && "image".equalsIgnoreCase(mediaType.trim());
         TokenPricing.Quote q = image
                 ? tokenPricing.quoteImage(model, resolution, references == null ? 0 : references)
-                : tokenPricing.quoteVideo(resolution, duration, count);
+                : tokenPricing.quoteVideo(model, resolution, duration, count);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("mediaType", q.mediaType());
         body.put("tokens", q.tokens());
+        body.put("costRmb", tokenPricing.tokensToRmb(q.tokens()));
+        body.put("tokensPerRmb", tokenPricing.getTokensPerRmb());
         body.put("providerPoints", q.providerPoints());
         body.put("tier", q.tier());
         body.put("seconds", q.seconds());

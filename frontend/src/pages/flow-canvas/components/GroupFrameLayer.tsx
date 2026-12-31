@@ -1,80 +1,109 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { AnimatePresence, motion } from 'motion/react'
-import { MoreHorizontal } from 'lucide-react'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
-import { useCanvasUiStore } from '../stores/canvasUiStore'
-import type { GroupHeaderStyle, GroupSurfaceTone } from '../types'
-import { computeBoardAutoDivider, computeGroupFrameRect } from '../utils/worldGeometry'
+import type { GroupSurfaceTone } from '../types'
+import { computeGroupFrameRect, getGroupMemberIds } from '../utils/worldGeometry'
 
 interface Props {
-  onStartDragGroup: (groupId: string, nodeIds: string[], e: React.MouseEvent) => void
+  onStartDragGroup: (groupId: string, memberIds: string[], e: React.MouseEvent) => void
+  onGroupContextMenu?: (groupId: string, e: React.MouseEvent) => void
+  /** 起拖组内单个节点/标注时冻结所有分组框的世界矩形：严禁底框随被拖子卡平移或变形 */
+  frozenGroupRects?: Record<string, { x: number; y: number; w: number; h: number; count: number }> | null
+  /** 当前已越过冻结边界 >28px、松手即将脱离的成员 ID 列表 */
   detachingNodeIds?: string[]
-  detachingGhostRects?: Record<string, { x: number; y: number; w: number; h: number }>
+  /** 正在拖入并高亮吸附的目标分组 ID */
   dropTargetGroupId?: string | null
 }
 
-const SURFACE_SWATCHES: Array<{ id: GroupSurfaceTone; color: string; title: string }> = [
-  { id: 'elevated', color: '#1b1b20', title: '暗房黑板' },
-  { id: 'warm', color: '#453b31', title: '暖银微光' },
-  { id: 'cool', color: '#2b3948', title: '冷蓝暗房' },
-  { id: 'done', color: '#294034', title: '定稿深绿' },
+export const GROUP_SURFACE_SWATCHES: Array<{ id: GroupSurfaceTone; color: string; title: string }> = [
+  { id: 'elevated', color: '#27272e', title: '暗房石板' },
+  { id: 'slate', color: '#475569', title: '银灰工业' },
+  { id: 'cool', color: '#3b6691', title: '冰青冷调' },
+  { id: 'indigo', color: '#434c91', title: '靛夜胶片' },
+  { id: 'violet', color: '#6b4d8e', title: '暮紫灰韵' },
+  { id: 'rose', color: '#8f4f6b', title: '绯影玫瑰' },
+  { id: 'crimson', color: '#8c4444', title: '暗红底片' },
+  { id: 'warm', color: '#7d6247', title: '暖银微光' },
+  { id: 'amber', color: '#946d34', title: '鎏金茶暖' },
+  { id: 'teal', color: '#336e73', title: '松石青橙' },
+  { id: 'done', color: '#3d7053', title: '苔藓定稿' },
   { id: 'outline', color: 'transparent', title: '极简虚框' },
 ]
 
-const HEADER_STYLES: Array<{ id: GroupHeaderStyle; label: string; title: string }> = [
-  { id: 'inline_divider', label: '— 居中 —', title: '细分割线标头' },
-  { id: 'bold_rule', label: '━ 展板头', title: 'Luma 内置纯白横线展板头' },
-  { id: 'minimal', label: '角标', title: '极简左上角标' },
-]
-
 /**
- * 暗房平面展板容器层（升级自自由分组）：
- * - 默认柔和提亮一档的暗灰圆角展板（surface: elevated），用微色温拉出注意分配重心
- * - 支持三种克制标头排版：居中细分割线（─── Examples ───）/ 瑞士纯白粗线章节头 / 极简角标
- * - 常态零按钮干扰，悬停淡现「···」展开语义色点、标头风格与容器操作
+ * 纯空间托盘单层分组层（零噪无胶囊）：
+ * - 移除左上角常驻胶囊，分组名称、底色、重命名、折叠、送剪辑台与解散统一收口至右键菜单
+ * - 起拖组内单个成员时完全冻结底框世界矩形，松手后再收束或脱离
+ * - 面板展开/收起零碰撞面积，分组框永不变形
  */
 function GroupFrameLayer({
   onStartDragGroup,
+  onGroupContextMenu,
+  frozenGroupRects,
   detachingNodeIds,
-  detachingGhostRects,
   dropTargetGroupId,
 }: Props) {
   const {
-    nodes,
     groups,
-    annotations,
-    expandedIds,
     collapsedGroups,
     framedPulse,
-    setSelectedIds,
+    memberGeoKey,
+    memberLayoutKey,
     requestCamera,
-    renameGroup,
-    updateGroupStyle,
     toggleGroupCollapse,
-    ungroup,
   } = useCanvasGraphStore(
-    useShallow((s) => ({
-      nodes: s.nodes,
-      groups: s.groups,
-      annotations: s.annotations,
-      expandedIds: s.expandedIds,
-      collapsedGroups: s.collapsedGroups,
-      framedPulse: s.framedPulse?.kind === 'group' ? s.framedPulse : null,
-      setSelectedIds: s.setSelectedIds,
-      requestCamera: s.requestCamera,
-      renameGroup: s.renameGroup,
-      updateGroupStyle: s.updateGroupStyle,
-      toggleGroupCollapse: s.toggleGroupCollapse,
-      ungroup: s.ungroup,
-    })),
+    useShallow((s) => {
+      let nextGeoKey = ''
+      let nextLayoutKey = ''
+      if (s.groups.length > 0) {
+        const allMemberIds = new Set<string>()
+        const uncollapsedMemberIds = new Set<string>()
+        for (let i = 0; i < s.groups.length; i++) {
+          const g = s.groups[i]
+          const isCol = Boolean(s.collapsedGroups[g.id])
+          const mIds = getGroupMemberIds(g)
+          for (let j = 0; j < mIds.length; j++) {
+            const id = mIds[j]
+            allMemberIds.add(id)
+            if (!isCol) uncollapsedMemberIds.add(id)
+          }
+        }
+        if (allMemberIds.size > 0) {
+          const expSet = s.expandedIds.length > 0 ? new Set(s.expandedIds) : null
+          const geoParts: string[] = []
+          const layoutParts: string[] = []
+          for (let i = 0; i < s.nodes.length; i++) {
+            const n = s.nodes[i]
+            if (!allMemberIds.has(n.id)) continue
+            const isExp = expSet?.has(n.id) ? 1 : 0
+            const base = `n:${n.id}:${n.w || ''}:${n.h || ''}:${n.params?.ratio || ''}:${n.caption ? 1 : 0}:${n.content?.length || 0}:${n.outputUrl ? 1 : 0}:${isExp}`
+            geoParts.push(`${base}:${n.x}:${n.y}`)
+            if (uncollapsedMemberIds.has(n.id)) layoutParts.push(base)
+          }
+          for (let i = 0; i < s.annotations.length; i++) {
+            const a = s.annotations[i]
+            if (!allMemberIds.has(a.id)) continue
+            const base = `a:${a.id}:${a.w || ''}:${a.h || ''}:${a.text?.length || 0}:${a.size || ''}:${a.label?.length || 0}:${a.orientation || ''}`
+            geoParts.push(`${base}:${a.x}:${a.y}`)
+            if (uncollapsedMemberIds.has(a.id)) layoutParts.push(base)
+          }
+          nextGeoKey = geoParts.join('|')
+          nextLayoutKey = layoutParts.join('|')
+        }
+      }
+      return {
+        groups: s.groups,
+        collapsedGroups: s.collapsedGroups,
+        framedPulse: s.framedPulse?.kind === 'group' ? s.framedPulse : null,
+        memberGeoKey: nextGeoKey,
+        memberLayoutKey: nextLayoutKey,
+        requestCamera: s.requestCamera,
+        toggleGroupCollapse: s.toggleGroupCollapse,
+      }
+    }),
   )
 
-  const sendNodesToTimeline = useCanvasUiStore((s) => s.sendNodesToTimeline)
-  const [editingGroupId, setEditingGroupId] = useState<string | null>(null)
-  const [labelDraft, setLabelDraft] = useState('')
-  const [menuGroupId, setMenuGroupId] = useState<string | null>(null)
-  const [, setMeasureTick] = useState(0)
+  const [measureTick, setMeasureTick] = useState(0)
   const measureRafRef = useRef(0)
   const collapsedDragRef = useRef<{ groupId: string; startX: number; startY: number; dragged: boolean } | null>(null)
   const collapsedDragCleanupRef = useRef<(() => void) | null>(null)
@@ -99,7 +128,7 @@ function GroupFrameLayer({
   }, [])
 
   const handleCollapsedPillMouseDown = useCallback(
-    (groupId: string, nodeIds: string[], e: React.MouseEvent) => {
+    (groupId: string, memberIds: string[], e: React.MouseEvent) => {
       if (e.button !== 0) return
       e.stopPropagation()
       e.preventDefault()
@@ -123,7 +152,7 @@ function GroupFrameLayer({
       window.addEventListener('mousemove', onMove)
       window.addEventListener('mouseup', cleanup)
       window.addEventListener('blur', cleanup)
-      onStartDragGroup(groupId, nodeIds, e)
+      onStartDragGroup(groupId, memberIds, e)
     },
     [onStartDragGroup],
   )
@@ -132,92 +161,74 @@ function GroupFrameLayer({
     const ids = new Set<string>()
     for (const g of groups) {
       if (collapsedGroups[g.id]) continue
-      for (const id of g.nodeIds) ids.add(id)
+      for (const id of getGroupMemberIds(g)) ids.add(id)
     }
     return Array.from(ids)
   }, [groups, collapsedGroups])
 
-  const layoutKey = useMemo(() => {
-    const nodeById = new Map(nodes.map((n) => [n.id, n]))
-    return groupedMemberIds
-      .map((id) => {
-        const n = nodeById.get(id)
-        if (!n) return id
-        return `${id}:${n.w || ''}:${n.h || ''}:${n.params?.ratio || ''}:${n.caption ? 1 : 0}:${n.content?.length || 0}:${n.outputUrl ? 1 : 0}`
-      })
-      .join('|')
-  }, [groupedMemberIds, nodes])
-
-  // 初帧提交后立即补测：GroupFrameLayer 在 JSX 中先于节点渲染，DOM 挂载后刷新一次即可消除 7/10 初帧穿框
   useLayoutEffect(() => {
-    if (groupedMemberIds.length > 0) scheduleRemeasure()
-  }, [layoutKey, expandedIds, groupedMemberIds.length, scheduleRemeasure])
+    if (groupedMemberIds.length > 0 && !frozenGroupRects) scheduleRemeasure()
+  }, [memberLayoutKey, groupedMemberIds.length, frozenGroupRects, scheduleRemeasure])
 
-  // 轻量 ResizeObserver：监听组内节点 DOM 与展开侧栏的真实尺寸变化（如图片加载、Markdown 表格换行、注脚增删）
+  // 仅监听成员本体 DOM（绝不监听屏幕空间展开面板浮层！）
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined' || groupedMemberIds.length === 0) return
-    const ro = new ResizeObserver(() => scheduleRemeasure())
+    const ro = new ResizeObserver(() => {
+      if (!frozenGroupRects) scheduleRemeasure()
+    })
     const observed = new Set<Element>()
     const observeMembers = () => {
       for (const id of groupedMemberIds) {
-        const el = document.getElementById(`fcnode_${id}`)
-        if (!el) continue
-        if (!observed.has(el)) {
+        const el = document.getElementById(`fcnode_${id}`) || document.getElementById(`fcann_${id}`)
+        if (el && !observed.has(el)) {
           ro.observe(el)
           observed.add(el)
-        }
-        const drawer = el.querySelector<HTMLElement>('.fc-params-drawer')
-        if (drawer && !observed.has(drawer)) {
-          ro.observe(drawer)
-          observed.add(drawer)
         }
       }
     }
     observeMembers()
     const bindRaf = window.requestAnimationFrame(() => {
       observeMembers()
-      scheduleRemeasure()
+      if (!frozenGroupRects) scheduleRemeasure()
     })
     return () => {
       window.cancelAnimationFrame(bindRaf)
       ro.disconnect()
     }
-  }, [groupedMemberIds, expandedIds, scheduleRemeasure])
-
-  useEffect(() => {
-    if (!menuGroupId) return
-    const close = () => setMenuGroupId(null)
-    window.addEventListener('mousedown', close)
-    return () => window.removeEventListener('mousedown', close)
-  }, [menuGroupId])
+  }, [groupedMemberIds, frozenGroupRects, scheduleRemeasure])
 
   const detachingSet = useMemo(
     () => (detachingNodeIds?.length ? new Set(detachingNodeIds) : null),
     [detachingNodeIds],
   )
 
+  const groupFrames = useMemo(() => {
+    if (groups.length === 0) return []
+    const st = useCanvasGraphStore.getState()
+    return groups
+      .map((g) => {
+        const memberIds = getGroupMemberIds(g)
+        const collapsed = Boolean(collapsedGroups[g.id])
+        const frozen = !collapsed ? frozenGroupRects?.[g.id] : undefined
+        const box = frozen
+          ? frozen
+          : computeGroupFrameRect(memberIds, st.nodes, st.expandedIds, st.annotations)
+        return box ? { g, memberIds, collapsed, box } : null
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+  }, [groups, collapsedGroups, memberGeoKey, frozenGroupRects, measureTick])
+
   return (
     <>
-      {groups.map((g) => {
-        const collapsed = Boolean(collapsedGroups[g.id])
-        const activeIds = !collapsed && detachingSet ? g.nodeIds.filter((id) => !detachingSet.has(id)) : g.nodeIds
-        const isDetachingAll = Boolean(!collapsed && detachingSet && g.nodeIds.length > 0 && activeIds.length === 0)
+      {groupFrames.map(({ g, memberIds, collapsed, box }) => {
         const surface: GroupSurfaceTone = g.surface || 'elevated'
-        const headerStyle: GroupHeaderStyle = g.headerStyle || 'inline_divider'
-        const subtitle = (g as typeof g & { subtitle?: string }).subtitle?.trim() || ''
-        const groupMeta = { headerStyle, subtitle: subtitle || undefined }
-        const ghost = isDetachingAll ? detachingGhostRects?.[g.id] : undefined
-        const box = ghost
-          ? { ...ghost, count: 0 }
-          : computeGroupFrameRect(
-              isDetachingAll ? g.nodeIds : activeIds,
-              nodes,
-              expandedIds,
-              annotations,
-              g.id,
-              groupMeta,
-            )
-        if (!box) return null
+
+        const hasDetachingMember = Boolean(
+          !collapsed && detachingSet && memberIds.some((id) => detachingSet.has(id)),
+        )
+        const isDetachingAll = Boolean(
+          !collapsed && detachingSet && memberIds.length > 0 && memberIds.every((id) => detachingSet.has(id)),
+        )
         const isPulsing = framedPulse?.kind === 'group' && framedPulse.ids.includes(g.id)
         const isDropTarget = !collapsed && dropTargetGroupId === g.id
 
@@ -228,7 +239,13 @@ function GroupFrameLayer({
               id={`fcgrp_col_${g.id}`}
               className={`fc-group-collapsed is-surface-${surface}`}
               style={{ transform: `translate3d(${box.x}px, ${box.y}px, 0)` }}
-              onMouseDown={(e) => handleCollapsedPillMouseDown(g.id, g.nodeIds, e)}
+              onMouseDown={(e) => handleCollapsedPillMouseDown(g.id, memberIds, e)}
+              onContextMenu={(e) => {
+                if (!onGroupContextMenu) return
+                e.preventDefault()
+                e.stopPropagation()
+                onGroupContextMenu(g.id, e)
+              }}
               onClick={(e) => {
                 e.stopPropagation()
                 const dragState = collapsedDragRef.current
@@ -248,233 +265,19 @@ function GroupFrameLayer({
           )
         }
 
-        const rawAutoDivider = !isDetachingAll
-          ? computeBoardAutoDivider(activeIds, nodes, expandedIds)
-          : null
-        const hasLegacyStaticDivider = Boolean(
-          rawAutoDivider &&
-            annotations.some(
-              (a) =>
-                a.groupId === g.id &&
-                a.kind === 'divider' &&
-                a.orientation !== 'vertical' &&
-                Math.abs(a.y + 12 - rawAutoDivider.ruleY) < 48,
-            ),
-        )
-        const autoDivider = hasLegacyStaticDivider ? null : rawAutoDivider
-
-        const renderMenu = () => {
-          const groupVisuals = nodes.filter(
-            (n) =>
-              g.nodeIds.includes(n.id) &&
-              (n.kind === 'VIDEO' || n.kind === 'IMAGE' || n.kind === 'AUDIO') &&
-              Boolean(n.outputUrl),
-          )
-          return (
-            <div className="fc-group-pop-wrap fc-group-hover-only" onMouseDown={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                className="fc-group-act is-icon"
-                aria-label="展板菜单"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setMenuGroupId(menuGroupId === g.id ? null : g.id)
-                }}
-              >
-                <MoreHorizontal size={12} />
-              </button>
-
-              <AnimatePresence>
-                {menuGroupId === g.id && (
-                  <motion.div
-                    className="fc-group-pop"
-                    initial={{ opacity: 0, y: -4, scale: 0.95 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -4, scale: 0.96 }}
-                    transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
-                  >
-                    <div className="fc-group-swatch-row" aria-label="展板底色">
-                      {SURFACE_SWATCHES.map((sw) => (
-                        <button
-                          key={sw.id}
-                          type="button"
-                          className={`fc-group-swatch ${sw.id === 'outline' ? 'is-outline' : ''} ${surface === sw.id ? 'is-on' : ''}`}
-                          style={sw.id !== 'outline' ? { backgroundColor: sw.color } : undefined}
-                          title={sw.title}
-                          onClick={() => updateGroupStyle(g.id, { surface: sw.id })}
-                        />
-                      ))}
-                    </div>
-                    <div className="fc-group-style-row" aria-label="标头样式">
-                      {HEADER_STYLES.map((hs) => (
-                        <button
-                          key={hs.id}
-                          type="button"
-                          className={`fc-group-style-pill ${headerStyle === hs.id ? 'is-on' : ''}`}
-                          title={hs.title}
-                          onClick={() => updateGroupStyle(g.id, { headerStyle: hs.id })}
-                        >
-                          {hs.label}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="fc-group-pop-sep" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuGroupId(null)
-                        setLabelDraft(g.label)
-                        setEditingGroupId(g.id)
-                      }}
-                    >
-                      重命名
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuGroupId(null)
-                        toggleGroupCollapse(g.id)
-                      }}
-                    >
-                      折叠
-                    </button>
-                    {groupVisuals.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMenuGroupId(null)
-                          sendNodesToTimeline(groupVisuals.map((v) => v.id))
-                        }}
-                      >
-                        送剪辑台
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuGroupId(null)
-                        ungroup(g.id)
-                      }}
-                    >
-                      解散
-                    </button>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          )
-        }
-
-        const handleBarMouseDown = (e: React.MouseEvent) => {
-          if ((e.target as HTMLElement).closest('button, input, .fc-group-pop')) return
-          e.stopPropagation()
-          onStartDragGroup(g.id, g.nodeIds, e)
-        }
-
-        const handleBarDoubleClick = (e: React.MouseEvent) => {
-          if ((e.target as HTMLElement).closest('button, input, .fc-group-pop')) return
-          e.stopPropagation()
-          setSelectedIds(g.nodeIds)
-          requestCamera({ kind: 'focus_group', groupId: g.id, toggleReturn: true })
-        }
-
-        const renderTitleNode = () =>
-          editingGroupId === g.id ? (
-            <input
-              className="fc-group-input"
-              value={labelDraft}
-              autoFocus
-              onChange={(e) => setLabelDraft(e.target.value)}
-              onBlur={() => {
-                renameGroup(g.id, labelDraft)
-                setEditingGroupId(null)
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  renameGroup(g.id, labelDraft)
-                  setEditingGroupId(null)
-                }
-                if (e.key === 'Escape') setEditingGroupId(null)
-              }}
-            />
-          ) : (
-            <span className="fc-group-title">{g.label}</span>
-          )
-
         return (
           <div
             key={g.id}
-            className={`fc-group-frame is-surface-${surface} is-hdr-${headerStyle} ${isPulsing ? 'is-framed-pulse' : ''} ${
+            id={`fcgrp_${g.id}`}
+            className={`fc-group-frame is-surface-${surface} ${isPulsing ? 'is-framed-pulse' : ''} ${
               isDropTarget ? 'is-drop-target' : ''
-            } ${isDetachingAll ? 'is-detaching-all' : ''} ${
-              menuGroupId === g.id ? 'is-menu-open' : ''
-            }`}
+            } ${hasDetachingMember ? 'is-detach-hint' : ''} ${isDetachingAll ? 'is-detaching-all' : ''}`}
             style={{
               transform: `translate3d(${box.x}px, ${box.y}px, 0)`,
               width: box.w,
               height: box.h,
             }}
-          >
-            {headerStyle === 'inline_divider' ? (
-              <div
-                className={`fc-group-bar is-inline-divider ${menuGroupId === g.id ? 'is-menu-open' : ''}`}
-                onMouseDown={handleBarMouseDown}
-                onDoubleClick={handleBarDoubleClick}
-              >
-                <span className="fc-group-rule" aria-hidden="true" />
-                <div className="fc-group-divider-center">
-                  {renderTitleNode()}
-                  {renderMenu()}
-                </div>
-                <span className="fc-group-rule" aria-hidden="true" />
-              </div>
-            ) : headerStyle === 'bold_rule' ? (
-              <div
-                className={`fc-group-bar is-bold-rule ${subtitle ? 'has-subtitle' : ''} ${
-                  menuGroupId === g.id ? 'is-menu-open' : ''
-                }`}
-                onMouseDown={handleBarMouseDown}
-                onDoubleClick={handleBarDoubleClick}
-              >
-                <div className="fc-group-masthead-top">
-                  <div className="fc-group-masthead-copy">
-                    {renderTitleNode()}
-                    {subtitle && <p className="fc-group-subtitle">{subtitle}</p>}
-                  </div>
-                  {renderMenu()}
-                </div>
-                <div className="fc-group-bold-line" aria-hidden="true" />
-              </div>
-            ) : (
-              <div
-                className={`fc-group-bar ${menuGroupId === g.id ? 'is-menu-open' : ''}`}
-                onMouseDown={handleBarMouseDown}
-                onDoubleClick={handleBarDoubleClick}
-              >
-                {renderTitleNode()}
-                <span className="fc-group-count tabular">{box.count}</span>
-                {renderMenu()}
-              </div>
-            )}
-
-            {autoDivider && (
-              <div
-                className="fc-group-auto-divider"
-                style={{
-                  top: autoDivider.ruleY - box.y,
-                  left: autoDivider.left - box.x,
-                  width: autoDivider.width,
-                }}
-                aria-hidden="true"
-              >
-                <div className="fc-group-auto-rule" />
-                <div className="fc-group-auto-heading">
-                  <span className="fc-group-auto-emoji">{autoDivider.emoji}</span>
-                  <span>{autoDivider.label}</span>
-                </div>
-              </div>
-            )}
-          </div>
+          />
         )
       })}
     </>

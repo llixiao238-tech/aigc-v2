@@ -81,11 +81,16 @@ export interface WorkflowPromptRef {
   title?: string
 }
 
+export type VideoGenMode = 'reference' | 'first-frame' | 'first-last-frame'
+
 export interface WorkflowNodeParams {
   subMode?: string
+  /** 视频生成模式：全能参考 / 首帧 / 首尾帧（按模型能力自动收敛） */
+  mode?: VideoGenMode
   model: string
   ratio: string
   resolution: string
+  /** 视频时长（秒）；-1 表示自动时长（仅 Seedance 支持） */
   durationSec?: number
   audioOn?: boolean
   seed?: string
@@ -210,12 +215,16 @@ export interface TimelineTrack {
   name: string
   muted?: boolean
   hidden?: boolean
+  /** 轨道主音量（0–1，默认 1） */
+  volume?: number
   clips: TimelineClip[]
 }
 
 export interface TimelineContent {
-  aspectRatio: '16:9' | '9:16'
+  aspectRatio: string
   fps: number
+  /** 是否开启波纹贴合（删除/移动/调长自动紧贴前补，不留黑场空隙） */
+  rippleMode?: boolean
   tracks: TimelineTrack[]
 }
 

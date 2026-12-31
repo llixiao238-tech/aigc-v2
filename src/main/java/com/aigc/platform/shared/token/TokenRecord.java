@@ -51,10 +51,30 @@ public class TokenRecord {
     @Column(name = "result_file_ref", columnDefinition = "TEXT")
     private String resultFileRef;
 
-    /** Key 来源：PLATFORM=平台 Key（扣余额）；USER=用户自有 Key（不扣余额，仅记账）。老数据为 null，视同 PLATFORM */
+    /** Key 来源：PLATFORM=平台 Key（扣余额）；PLATFORM_AUDIT=对话只记账不扣余额；USER=用户自有 Key（不扣余额，仅记账）。老数据为 null，视同 PLATFORM */
     @Column(name = "key_source")
     @Builder.Default
     private String keySource = "PLATFORM";
+
+    /** 实际调用模型 ID（如 doubao-seedance-2-6-261215 / deepseek-v4.1-flash） */
+    @Column(name = "model")
+    private String model;
+
+    /** 供应商通道标识（如 tokengine-video / compshare-minimax / tokengine-flow） */
+    @Column(name = "provider")
+    private String provider;
+
+    /** 上游真实 Token 用量（文本为 prompt+completion，媒体为 null） */
+    @Column(name = "provider_tokens")
+    private Integer providerTokens;
+
+    /** 按统一换算比例折算的人民币成本（元），便于直接对齐供应商账单 */
+    @Column(name = "cost_rmb")
+    private Double costRmb;
+
+    /** 供应商任务号 / 请求 ID，便于排障与对账 */
+    @Column(name = "provider_task_id")
+    private String providerTaskId;
 
     /** 发生时间 */
     @Column(name = "occurred_at", nullable = false, updatable = false)

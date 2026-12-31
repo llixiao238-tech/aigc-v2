@@ -102,8 +102,9 @@ public class OpenAITextModelAdapter implements ModelAdapter {
                     request.getPrompt() != null ? request.getPrompt() : ""));
 
             // 构建请求体
+            String useModel = cred.modelId() != null ? cred.modelId() : model;
             Map<String, Object> requestBody = new HashMap<>();
-            requestBody.put("model", cred.modelId() != null ? cred.modelId() : model);
+            requestBody.put("model", useModel);
 
             requestBody.put("messages", messages);
             requestBody.put("temperature", 0.7);
@@ -165,24 +166,33 @@ public class OpenAITextModelAdapter implements ModelAdapter {
                 content = stripMarkdownCodeBlock(content);
             }
 
-            // 供应商返回的真实 token 用量：只用于成本审计日志，不再直接当作平台积分扣费。
-            // 平台对文本按「次」计价（与提交前预扣同一口径），否则一次长对话能扣掉几百到几千分。
-            int providerTokens = root.path("usage").path("total_tokens").asInt(0);
+            // 统一按上游真实 prompt_tokens / completion_tokens + 模型元/百万Token单价换算平台积分（1 元 = 1000 积分）
+            JsonNode usageNode = root.path("usage");
+            int promptTokens = usageNode.path("prompt_tokens").asInt(0);
+            int completionTokens = usageNode.path("completion_tokens").asInt(0);
+            int providerTokens = usageNode.path("total_tokens").asInt(promptTokens + completionTokens);
+            boolean estimated = false;
             if (providerTokens <= 0) {
                 providerTokens = estimateTokens(request.getPrompt(), content);
+                promptTokens = providerTokens;
+                completionTokens = 0;
+                estimated = true;
             }
-            int billedTokens = tokenPricing.quoteText(request.getPrompt(), scene).tokens();
-            boolean estimated = false;
+            int billedTokens = tokenPricing.quoteTextByUsage(useModel, promptTokens, completionTokens).tokens();
 
             String providerTaskId = root.path("id").asText("llm-" + System.currentTimeMillis());
 
-            log.info("LLM response received, contentLen={}, providerTokens={}, billedTokens={}, truncated={}",
-                    content.length(), providerTokens, billedTokens, truncated);
+            log.info("LLM response received, model={}, contentLen={}, promptTokens={}, completionTokens={}, billedTokens={}, truncated={}",
+                    useModel, content.length(), promptTokens, completionTokens, billedTokens, truncated);
             return ModelResponse.builder()
                     .content(content)
                     .tokenCount(billedTokens)
                     .estimated(estimated)
                     .providerTaskId(providerTaskId)
+                    .model(useModel)
+                    .provider(providerKey)
+                    .promptTokens(promptTokens)
+                    .completionTokens(completionTokens)
                     .truncated(truncated)
                     .build();
 

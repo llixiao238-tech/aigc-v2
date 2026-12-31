@@ -34,9 +34,17 @@ export default function AudioInlinePlayer({ nodeId, src, markInSec, markOutSec }
   const showToast = useCanvasUiStore((s) => s.showToast)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const trackRef = useRef<HTMLDivElement | null>(null)
+  const scrubCleanupRef = useRef<(() => void) | null>(null)
   const [playing, setPlaying] = useState(false)
   const [curTime, setCurTime] = useState(0)
   const [duration, setDuration] = useState(0)
+
+  useEffect(() => {
+    return () => {
+      scrubCleanupRef.current?.()
+      scrubCleanupRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     const a = audioRef.current
@@ -63,7 +71,7 @@ export default function AudioInlinePlayer({ nodeId, src, markInSec, markOutSec }
     a.addEventListener('ended', onEnded)
     if (Number.isFinite(a.duration) && a.duration > 0) onMeta()
     return () => {
-      registerNodeMediaEl(nodeId, null)
+      registerNodeMediaEl(nodeId, null, a)
       a.removeEventListener('timeupdate', onTime)
       a.removeEventListener('loadedmetadata', onMeta)
       a.removeEventListener('play', onPlay)
@@ -93,14 +101,21 @@ export default function AudioInlinePlayer({ nodeId, src, markInSec, markOutSec }
   const handleTrackMouseDown = (e: React.MouseEvent) => {
     e.stopPropagation()
     e.preventDefault()
+    scrubCleanupRef.current?.()
     seekByClientX(e.clientX)
     const onMove = (ev: MouseEvent) => seekByClientX(ev.clientX)
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('mouseup', cleanup)
+      window.removeEventListener('blur', cleanup)
+      if (scrubCleanupRef.current === cleanup) {
+        scrubCleanupRef.current = null
+      }
     }
+    scrubCleanupRef.current = cleanup
     window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
+    window.addEventListener('mouseup', cleanup)
+    window.addEventListener('blur', cleanup)
   }
 
   const handleMarkClick = (e: React.MouseEvent) => {

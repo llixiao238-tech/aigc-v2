@@ -1,25 +1,18 @@
 import { isProcessTool } from '../../workspace/atomicTools'
-import {
-  PROC_PANEL_GAP,
-  PROC_PANEL_WIDTH,
-  PROC_RAIL_GAP,
-  PROC_RAIL_WIDTH,
-  SIDE_PARAMS_GAP,
-  SIDE_PARAMS_WIDTH,
-  isMediaGenTool,
-  mediaAspect,
-} from '../../workspace/mediaRatios'
+import { isMediaGenTool, mediaAspect } from '../../workspace/mediaRatios'
 import type {
   FlowCanvasAnnotation,
   FlowCanvasGroup,
   FlowCanvasNode,
-  GroupHeaderStyle,
 } from '../types'
+import { computeTableColumnMetrics, tryParseMarkdownTableData } from './tableDataUtils'
 
 /**
- * 画布世界坐标系单一几何真源（零循环依赖）：
+ * 画布世界坐标系单一几何真源（零循环依赖 · 展开栏零碰撞面积版）：
  * - 严格禁止 import canvasGraphStore、Zustand 或任何 React 组件
- * - 统一供 cameraFraming / canvasGraphStore / editorialLayout / flowExecutor / flowDigest / GroupFrameLayer / CanvasStage / CanvasAnnotationLayer 共用
+ * - 展开栏/参数栏/左工具轨已彻底脱离世界空间挂载到屏幕空间 Portal 浮层，
+ *   因此 estimateNodeBox / measureNodeWorldBox 永久返回 extraLeft/Right/Top/Bottom = 0
+ * - 分组退回纯空间托盘单层扁平容器（memberIds 平权纳入节点 + 自由文本 + 分割线），零寄生副标题/bold_rule/假分割线
  */
 
 export interface WorldBox {
@@ -35,24 +28,6 @@ export interface GroupFrameRect {
   w: number
   h: number
   count: number
-}
-
-export interface GroupFrameMeta {
-  headerStyle?: GroupHeaderStyle
-  subtitle?: string
-}
-
-export interface BoardAutoDivider {
-  /** 1.5px 纯白细横线中心 Y（世界坐标） */
-  ruleY: number
-  /** 紧贴细横线下方左对齐分区小标题顶边 Y（世界坐标） */
-  headingY: number
-  /** 兼容旧调用方的垂直参考中心 Y（等同 ruleY） */
-  y: number
-  left: number
-  width: number
-  label: string
-  emoji: string
 }
 
 export interface NodeBoxEstimate {
@@ -72,6 +47,8 @@ export type NodeBoxInput = Pick<FlowCanvasNode, 'type' | 'kind'> &
       | 'toolId'
       | 'content'
       | 'excerpt'
+      | 'docKind'
+      | 'tableData'
       | 'w'
       | 'h'
       | 'isInspiration'
@@ -88,36 +65,49 @@ export interface MeasureNodeWorldBoxOptions {
   preferDom?: boolean
 }
 
-/** 自动高度文档/表格卡上限（px），与 CSS `.fc-text-card:not(.is-sized)` / `.fc-note-body` 严格锁齐，消除长表初帧穿线 */
-export const MAX_AUTO_TEXT_CARD_H = 680
+/** 自动高度文档/表格卡上限（px），与 CSS `.fc-text-card:not(.is-sized)` 严格锁齐 */
+export const MAX_AUTO_TEXT_CARD_H = 720
 
 export const NODE_EXTERNAL_HEAD_H = 28
 export const NODE_CAPTION_H = 26
-export const VIDEO_SCRUBBER_H = 54
-export const HEADER_BAR_H = 68
-export const GROUP_PAD_X = 28
-export const GROUP_PAD_TOP = 48
-export const GROUP_PAD_BOT = 28
-export const GROUP_BOLD_PAD_X = 48
-export const GROUP_BOLD_PAD_BOT = 48
-export const GROUP_BOLD_PAD_TOP_BASE = 132
-export const GROUP_BOLD_PAD_TOP_SUBTITLE = 176
-export const BOARD_BAND_GAP = 148
-export const GROUP_BAR_OVERHANG_H = 20
-export const GROUP_BOLD_RULE_OVERHANG_H = 0
-export const GROUP_INLINE_DIVIDER_OVERHANG_H = 38
+export const VIDEO_SCRUBBER_H = 0
 
-const EST_SIDE_PARAMS_DRAWER_H = 360
+/** 恒定面积定律：各比例媒体节点默认/最小/最大面积保持视觉协调（消除 16:9 偏小、9:16 过高失衡） */
+export const MEDIA_DEFAULT_AREA = 160_000 // ≈ 400×400 (1:1) / 533×300 (16:9) / 300×533 (9:16)
+export const MEDIA_MIN_AREA = 62_500      // ≈ 250×250 (1:1) / 333×188 (16:9) / 188×333 (9:16)
+export const MEDIA_MAX_AREA = 960_000     // ≈ 980×980 (1:1) / 1306×735 (16:9) / 735×1306 (9:16)
+
+export function computeAspectBalancedBounds(aspect: number): {
+  defaultW: number
+  minW: number
+  maxW: number
+} {
+  const safeR = Math.max(0.32, Math.min(3.2, Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9))
+  return {
+    defaultW: Math.round(Math.sqrt(MEDIA_DEFAULT_AREA * safeR)),
+    minW: Math.round(Math.sqrt(MEDIA_MIN_AREA * safeR)),
+    maxW: Math.round(Math.sqrt(MEDIA_MAX_AREA * safeR)),
+  }
+}
+export const HEADER_BAR_H = 68
+
+/** 纯空间托盘统一留白（Luma 海报级宽裕四边留白） */
+export const GROUP_PAD_X = 44
+export const GROUP_PAD_TOP = 44
+export const GROUP_PAD_BOT = 44
+export const GROUP_BAR_OVERHANG_H = 20
 
 export function getMaxAutoTextCardHeight(): number {
   const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 900
   return Math.min(MAX_AUTO_TEXT_CARD_H, Math.max(360, Math.round(vh * 0.8)))
 }
 
-export function getGroupHeaderOverhang(headerStyle?: GroupHeaderStyle): number {
-  if (headerStyle === 'bold_rule') return GROUP_BOLD_RULE_OVERHANG_H
-  if (headerStyle === 'inline_divider') return GROUP_INLINE_DIVIDER_OVERHANG_H
-  return GROUP_BAR_OVERHANG_H
+/** 获取单层分组的统一平权成员 ID 列表（优先 memberIds，兼容旧快照 nodeIds） */
+export function getGroupMemberIds(group: Pick<FlowCanvasGroup, 'nodeIds' | 'memberIds'>): string[] {
+  if (Array.isArray(group.memberIds) && group.memberIds.length > 0) {
+    return group.memberIds
+  }
+  return Array.isArray(group.nodeIds) ? group.nodeIds : []
 }
 
 function visualTextWidthPx(line: string, cjkPx = 14, asciiPx = 8.2): number {
@@ -160,10 +150,7 @@ function splitMarkdownTableCells(line: string): string[] {
 const MD_TABLE_SEP_RE = /^\s*\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)+\|?\s*$/
 
 /**
- * 按正文与表格结构估算文本卡初始宽高（单一真源）：
- * - 识别带/不带外侧竖线的 GFM 表格（含单横线 `|-|`），按列数自适应宽度并在 5+ 列放宽至 680~720px
- * - 支持传入 `preferredW` 按指定目标宽度精确折行测高（供展板拉通宽表使用）
- * - 统一封顶在 `getMaxAutoTextCardHeight()`（<= `MAX_AUTO_TEXT_CARD_H = 680`）
+ * 按正文与表格结构估算文档/表格卡初始宽高（单一真源）：
  */
 export function estimateTextCardSize(content: string, preferredW?: number): { w: number; h: number } {
   const text = (content || '').trim()
@@ -197,21 +184,27 @@ export function estimateTextCardSize(content: string, preferredW?: number): { w:
     }
   }
 
+  const parsedTable = tryParseMarkdownTableData(text)
+  if (parsedTable) {
+    const metrics = computeTableColumnMetrics(parsedTable)
+    const w = forcedW || metrics.naturalCardW
+    const maxTableH = Math.min(maxAutoH, 720)
+    return { w, h: Math.min(maxTableH, Math.max(200, metrics.estimatedContentH)) }
+  }
+
   const hasTable = maxTableCols >= 2
   const len = text.length
   const w =
     forcedW ||
     (hasTable
-      ? maxTableCols >= 5
-        ? Math.min(720, 560 + (maxTableCols - 4) * 56)
-        : 580
+      ? Math.min(1160, Math.max(720, maxTableCols * 200))
       : len > 600
-        ? 540
+        ? 620
         : len > 150
-          ? 460
-          : 360)
+          ? 520
+          : 420)
 
-  const innerW = Math.max(180, w - 40)
+  const innerW = Math.max(200, w - 60)
   let bodyH = 0
   for (let i = 0; i < rawLines.length; i++) {
     if (tableSepIndices.has(i)) continue
@@ -219,42 +212,39 @@ export function estimateTextCardSize(content: string, preferredW?: number): { w:
     if (tableRowIndices.has(i)) {
       const cells = splitMarkdownTableCells(line)
       const cols = Math.max(2, cells.length)
-      const colInnerW = Math.max(58, (innerW - cols * 2) / cols - 22)
+      const colInnerW = Math.max(64, (innerW - cols * 2) / cols - 28)
       let maxCellLines = 1
       for (const cell of cells) {
         const cleanCell = cell.replace(/\*\*|__|`/g, '')
-        const cw = visualTextWidthPx(cleanCell, 13.5, 7.8)
+        const cw = visualTextWidthPx(cleanCell, 15.5, 8.6)
         maxCellLines = Math.max(maxCellLines, Math.ceil(cw / colInnerW))
       }
-      // CSS 单元格：12px * 1.5 = 18px 行高 + 16px 上下内边距 + 1px 边线 ≈ 35px/单行
-      bodyH += maxCellLines * 20 + 15
+      bodyH += maxCellLines * 24 + 24
       continue
     }
     const trimmed = line.trim()
     if (!trimmed) {
-      bodyH += 10
+      bodyH += 13
       continue
     }
     if (/^#{1,4}\s+/.test(trimmed)) {
+      const level = trimmed.match(/^(#{1,4})/)?.[1].length || 2
       const headingText = trimmed.replace(/^#{1,4}\s+/, '')
-      const hLines = Math.max(1, Math.ceil(visualTextWidthPx(headingText, 16, 9.5) / innerW))
-      bodyH += hLines * 26 + 10
+      const hCjk = level === 1 ? 26 : level === 2 ? 20 : 17
+      const hLine = level === 1 ? 34 : level === 2 ? 28 : 25
+      const hLines = Math.max(1, Math.ceil(visualTextWidthPx(headingText, hCjk, hCjk * 0.58) / innerW))
+      bodyH += hLines * hLine + 14
       continue
     }
     const cleanLine = trimmed.replace(/\*\*|__|`/g, '')
-    const lineCount = Math.max(1, Math.ceil(visualTextWidthPx(cleanLine, 14, 8.2) / innerW))
-    bodyH += lineCount * 22.5 + 3
+    const lineCount = Math.max(1, Math.ceil(visualTextWidthPx(cleanLine, 16.5, 9.2) / innerW))
+    bodyH += lineCount * 27.5 + 5
   }
 
-  const estH = Math.round(58 + 30 + bodyH)
+  const estH = Math.round(56 + bodyH)
   return { w, h: Math.min(maxAutoH, Math.max(200, estH)) }
 }
 
-/**
- * 纯函数估算节点本体尺寸与展开外挂翼展（零 DOM 依赖、单次计入 caption）：
- * - 完整覆盖 DOCUMENT / AUDIO / 9:16 等全部画幅比例 / 外置 caption(+26px) / 视频 scrubber(+54px)
- * - 同步返回展开态外挂翼展（如 image.process/video.process 的 extraLeft=66, extraRight=276, extraBottom=16）
- */
 function hasExternalSourceCaption(node: NodeBoxInput): boolean {
   return (
     node.type !== 'tool' &&
@@ -264,109 +254,64 @@ function hasExternalSourceCaption(node: NodeBoxInput): boolean {
   )
 }
 
-export function estimateNodeBox(node: NodeBoxInput, expanded = false): NodeBoxEstimate {
-  // 仅无顶栏的纯视觉参考/底图/成图源卡渲染底部外挂 .fc-node-caption；工具节点/文档/音频均不占底部注脚高
+/**
+ * 纯函数估算节点本体尺寸（零 DOM 依赖、展开栏永久零碰撞面积：extra* 全为 0）
+ */
+export function estimateNodeBox(node: NodeBoxInput, _expanded = false): NodeBoxEstimate {
   const captionH = hasExternalSourceCaption(node) ? NODE_CAPTION_H : 0
   const isProc = isProcessTool(node.toolId)
-  const scrubberH =
-    node.kind === 'VIDEO' && Boolean(node.outputUrl) && !(expanded && isProc) ? VIDEO_SCRUBBER_H : 0
+  const scrubberH = node.kind === 'VIDEO' && Boolean(node.outputUrl) && !isProc ? VIDEO_SCRUBBER_H : 0
 
   if (node.kind === 'DOCUMENT') {
+    if (node.docKind === 'table' && node.tableData) {
+      const metrics = computeTableColumnMetrics(node.tableData)
+      const w = node.w && node.w > 0 ? node.w : metrics.naturalCardW
+      const maxTableH = Math.min(getMaxAutoTextCardHeight(), 720)
+      const estH = Math.min(maxTableH, Math.max(200, metrics.estimatedContentH))
+      const baseH = node.h && node.h > 0 ? node.h : estH
+      return { w, h: baseH + captionH, extraLeft: 0, extraRight: 0, extraTop: 0, extraBottom: 0 }
+    }
     const smart = estimateTextCardSize(node.content ?? node.excerpt ?? '', node.w)
     const w = node.w && node.w > 0 ? node.w : smart.w
     const baseH = node.h && node.h > 0 ? node.h : smart.h
-    return {
-      w,
-      h: baseH + captionH,
-      extraLeft: 0,
-      extraRight: 0,
-      extraTop: 0,
-      extraBottom: 0,
-    }
+    return { w, h: baseH + captionH, extraLeft: 0, extraRight: 0, extraTop: 0, extraBottom: 0 }
   }
 
   if (node.type === 'tool') {
     if (isProc) {
-      const w = expanded ? Math.max(node.w || 412, 480) : node.w || 412
-      const baseH = node.h && node.h > 0 ? node.h : expanded ? 348 : 284
-      return {
-        w,
-        h: baseH + captionH + (expanded ? 0 : scrubberH),
-        extraLeft: expanded ? PROC_RAIL_WIDTH + PROC_RAIL_GAP : 0,
-        extraRight: expanded ? PROC_PANEL_WIDTH + PROC_PANEL_GAP + 4 : 0,
-        extraTop: 0,
-        extraBottom: expanded ? 16 : 0,
-      }
+      const aspect = node.params?.ratio ? Math.max(0.2, mediaAspect(node.params.ratio)) : 16 / 9
+      const w = node.w || computeAspectBalancedBounds(aspect).defaultW
+      const baseH = node.h && node.h > 0 ? node.h : Math.round(w / aspect) + 2
+      return { w, h: baseH + captionH + scrubberH, extraLeft: 0, extraRight: 0, extraTop: 0, extraBottom: 0 }
     }
-
     if (node.kind === 'AUDIO') {
       const w = node.w || 412
-      const baseH = node.h && node.h > 0 ? node.h : expanded ? 360 : 200
-      const h = baseH + captionH
-      const extraRight = expanded ? SIDE_PARAMS_WIDTH + SIDE_PARAMS_GAP : 0
-      const overhangY = expanded && EST_SIDE_PARAMS_DRAWER_H > h ? Math.ceil((EST_SIDE_PARAMS_DRAWER_H - h) / 2) : 0
-      return {
-        w,
-        h,
-        extraLeft: 0,
-        extraRight,
-        extraTop: overhangY,
-        extraBottom: overhangY,
-      }
+      const baseH = node.h && node.h > 0 ? node.h : 200
+      return { w, h: baseH + captionH, extraLeft: 0, extraRight: 0, extraTop: 0, extraBottom: 0 }
     }
-
-    const w = node.w || 412
-    const aspect = isMediaGenTool(node.toolId)
-      ? Math.max(0.2, mediaAspect(node.params?.ratio))
-      : 16 / 9
+    const aspect = isMediaGenTool(node.toolId) ? Math.max(0.2, mediaAspect(node.params?.ratio)) : 16 / 9
+    const w = node.w || computeAspectBalancedBounds(aspect).defaultW
     const baseH = node.h && node.h > 0 ? node.h : Math.round(w / aspect) + 2
-    const h = baseH + scrubberH + captionH
-    const extraRight = expanded ? SIDE_PARAMS_WIDTH + SIDE_PARAMS_GAP : 0
-    const overhangY =
-      expanded && EST_SIDE_PARAMS_DRAWER_H > h ? Math.ceil((EST_SIDE_PARAMS_DRAWER_H - h) / 2) : 0
-    return {
-      w,
-      h,
-      extraLeft: 0,
-      extraRight,
-      extraTop: overhangY,
-      extraBottom: overhangY,
-    }
+    return { w, h: baseH + scrubberH + captionH, extraLeft: 0, extraRight: 0, extraTop: 0, extraBottom: 0 }
   }
 
-  // 非工具媒体 / 灵感草稿源节点
-  const w = node.w || (node.isInspiration || node.draft ? 340 : 380)
   if (node.kind === 'AUDIO') {
+    const w = node.w || (node.isInspiration || node.draft ? 340 : 380)
     const baseH = node.h && node.h > 0 ? node.h : node.outputUrl ? 148 : Math.round((w * 9) / 16) + 2
-    return {
-      w,
-      h: baseH + captionH,
-      extraLeft: 0,
-      extraRight: 0,
-      extraTop: 0,
-      extraBottom: 0,
-    }
+    return { w, h: baseH + captionH, extraLeft: 0, extraRight: 0, extraTop: 0, extraBottom: 0 }
   }
   const aspect = node.params?.ratio ? Math.max(0.2, mediaAspect(node.params.ratio)) : 16 / 9
+  const w = node.w || computeAspectBalancedBounds(aspect).defaultW
   const baseH = node.h && node.h > 0 ? node.h : Math.round(w / aspect) + 2
-  return {
-    w,
-    h: baseH + scrubberH + captionH,
-    extraLeft: 0,
-    extraRight: 0,
-    extraTop: 0,
-    extraBottom: 0,
-  }
+  return { w, h: baseH + scrubberH + captionH, extraLeft: 0, extraRight: 0, extraTop: 0, extraBottom: 0 }
 }
 
 /**
- * 测量单个节点在世界坐标系中的真实包围盒（单一真源，caption 严格仅计入一次）：
- * - 默认优先读取真实挂载 DOM（`preferDom=true`），未挂载或传入 `preferDom=false` 时走 `estimateNodeBox`
- * - 第三参数支持布尔值 `preferDom`（默认 `true`）或配置对象 `{ preferDom?, includeExternalHeader? }`
+ * 测量单个节点本体在世界坐标系中的精确包围盒（展开面板为屏幕空间 Portal 浮层，永久零外扩！）
  */
 export function measureNodeWorldBox(
   node: FlowCanvasNode,
-  expanded = false,
+  _expanded = false,
   preferDomOrOpts: boolean | MeasureNodeWorldBoxOptions = true,
   includeExternalHeaderArg = true,
 ): WorldBox {
@@ -379,13 +324,9 @@ export function measureNodeWorldBox(
       ? (preferDomOrOpts.includeExternalHeader ?? true)
       : includeExternalHeaderArg
 
-  const est = estimateNodeBox(node, expanded)
+  const est = estimateNodeBox(node, false)
   let w = est.w
   let h = est.h
-  let extraLeft = est.extraLeft
-  let extraRight = est.extraRight
-  let extraTop = est.extraTop
-  let extraBottom = est.extraBottom
 
   if (preferDom && typeof document !== 'undefined') {
     const domEl = document.getElementById(`fcnode_${node.id}`)
@@ -398,65 +339,19 @@ export function measureNodeWorldBox(
           h = Math.max(h, captionEl.offsetTop + captionEl.offsetHeight)
         }
       }
-
-      if (expanded && node.type === 'tool') {
-        if (isProcessTool(node.toolId)) {
-          extraLeft = PROC_RAIL_WIDTH + PROC_RAIL_GAP
-          const procFlippedLeft = Boolean(domEl.querySelector('.fc-proc-panel.is-side-left'))
-          if (procFlippedLeft) {
-            extraLeft = Math.max(extraLeft, PROC_PANEL_WIDTH + PROC_PANEL_GAP + 4)
-            extraRight = 0
-          } else {
-            extraRight = PROC_PANEL_WIDTH + PROC_PANEL_GAP + 4
-          }
-          extraTop = 0
-          extraBottom = 16
-        } else {
-          const drawerEl = domEl.querySelector<HTMLElement>('.fc-params-drawer')
-          const sideW =
-            drawerEl && drawerEl.offsetWidth > 0
-              ? drawerEl.offsetWidth + 12
-              : SIDE_PARAMS_WIDTH + SIDE_PARAMS_GAP
-          const flippedLeft = domEl.classList.contains('is-side-left')
-          if (flippedLeft) {
-            extraLeft = sideW
-            extraRight = 0
-          } else {
-            extraLeft = 0
-            extraRight = sideW
-          }
-          const drawerH = drawerEl && drawerEl.offsetHeight > 0 ? drawerEl.offsetHeight : 0
-          if (drawerH > h) {
-            const overhangY = Math.ceil((drawerH - h) / 2)
-            extraTop = overhangY
-            extraBottom = overhangY
-          } else {
-            extraTop = 0
-            extraBottom = 0
-          }
-        }
-      } else {
-        extraLeft = 0
-        extraRight = 0
-        extraTop = 0
-        extraBottom = 0
-      }
     }
   }
 
-  const headH =
-    includeExternalHeader && node.kind !== 'DOCUMENT' && !hasExternalSourceCaption(node)
-      ? NODE_EXTERNAL_HEAD_H
-      : 0
+  const headH = includeExternalHeader && !hasExternalSourceCaption(node) ? NODE_EXTERNAL_HEAD_H : 0
   return {
-    minX: node.x - extraLeft,
-    minY: node.y - Math.max(headH, extraTop),
-    maxX: node.x + w + extraRight,
-    maxY: node.y + h + extraBottom,
+    minX: node.x,
+    minY: node.y - headH,
+    maxX: node.x + w,
+    maxY: node.y + h,
   }
 }
 
-/** 测量单个独立平面标注（无框标题 / 水平或垂直分割线）在世界坐标系中的真实包围盒 */
+/** 测量单个独立平面标注（自由文本 / 水平或垂直分割线）在世界坐标系中的精确包围盒 */
 export function measureAnnotationWorldBox(ann: FlowCanvasAnnotation, preferDom = true): WorldBox {
   if (preferDom && typeof document !== 'undefined') {
     const el = document.getElementById(`fcann_${ann.id}`)
@@ -504,13 +399,17 @@ export function measureAnnotationWorldBox(ann: FlowCanvasAnnotation, preferDom =
 
   const w = Math.max(120, ann.w || 360)
   const size = ann.size || 'title'
-  const fontSize = size === 'display' ? 28 : size === 'title' ? 18 : size === 'body' ? 14 : 12
-  const lineH = size === 'display' ? 34 : size === 'title' ? 25 : size === 'body' ? 23 : 18
-  const charsPerLine = Math.max(6, Math.floor((w - 12) / fontSize))
+  const fontSize = size === 'display' ? 44 : size === 'title' ? 28 : size === 'body' ? 18 : 14
+  const lineH = size === 'display' ? 52 : size === 'title' ? 36 : size === 'body' ? 30 : 21
+  const usableW = Math.max(80, w - 16)
   const textLines = (ann.text || '标题')
     .split(/\r?\n/)
-    .reduce((sum, ln) => sum + Math.max(1, Math.ceil(Math.max(1, ln.length) / charsPerLine)), 0)
-  const h = Math.max(lineH + 10, textLines * lineH + 10)
+    .reduce((sum, ln) => {
+      const clean = ln.replace(/\*\*/g, '')
+      const px = visualTextWidthPx(clean, fontSize * 1.02, fontSize * 0.58)
+      return sum + Math.max(1, Math.ceil(Math.max(fontSize, px) / usableW))
+    }, 0)
+  const h = Math.max(lineH + 12, textLines * lineH + 12)
   return {
     minX: ann.x,
     minY: ann.y,
@@ -519,140 +418,135 @@ export function measureAnnotationWorldBox(ann: FlowCanvasAnnotation, preferDom =
   }
 }
 
-/** 计算自由分组或展板框在世界坐标系中的精确外框（单一真源；bold_rule 将 Masthead 收纳进展板内部顶部） */
-export function computeGroupFrameRect(
-  nodeIds: string[],
+export interface GeometryLookupCache {
+  nodeById: Map<string, FlowCanvasNode>
+  annById: Map<string, FlowCanvasAnnotation>
+  expandedSet: Set<string>
+}
+
+function buildGeometryLookupCache(
   nodes: FlowCanvasNode[],
   expandedIds: string[],
   annotations?: FlowCanvasAnnotation[],
-  groupId?: string,
-  groupMeta?: GroupFrameMeta,
+): GeometryLookupCache {
+  const nodeById = new Map<string, FlowCanvasNode>()
+  for (const n of nodes) nodeById.set(n.id, n)
+  const annById = new Map<string, FlowCanvasAnnotation>()
+  if (annotations?.length) {
+    for (const a of annotations) annById.set(a.id, a)
+  }
+  return {
+    nodeById,
+    annById,
+    expandedSet: new Set(expandedIds),
+  }
+}
+
+/**
+ * 计算纯空间托盘单层分组在世界坐标系中的精确外框（严格 O(N) 预构建索引）：
+ * 平权纳入 memberIds 中所有节点与自由文本/分割线标注（只要有任意 1 名成员即成框）。
+ */
+export function computeGroupFrameRect(
+  memberIds: string[],
+  nodes: FlowCanvasNode[],
+  expandedIds: string[],
+  annotations?: FlowCanvasAnnotation[],
+  lookup?: GeometryLookupCache,
 ): GroupFrameRect | null {
-  const members = nodes.filter((n) => nodeIds.includes(n.id))
-  if (!members.length) return null
+  if (!memberIds.length) return null
+  const memberIdSet = new Set(memberIds)
+  const expandedSet = lookup ? lookup.expandedSet : expandedIds.length ? new Set(expandedIds) : null
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
-  for (const m of members) {
-    const box = measureNodeWorldBox(m, expandedIds.includes(m.id), true)
-    minX = Math.min(minX, box.minX)
-    minY = Math.min(minY, box.minY)
-    maxX = Math.max(maxX, box.maxX)
-    maxY = Math.max(maxY, box.maxY)
-  }
-  if (groupId && annotations?.length) {
-    for (const ann of annotations) {
-      if (ann.groupId !== groupId) continue
-      const aBox = measureAnnotationWorldBox(ann)
-      minX = Math.min(minX, aBox.minX)
-      minY = Math.min(minY, aBox.minY)
-      maxX = Math.max(maxX, aBox.maxX)
-      maxY = Math.max(maxY, aBox.maxY)
+  let count = 0
+
+  if (lookup) {
+    for (const id of memberIdSet) {
+      const m = lookup.nodeById.get(id)
+      if (m) {
+        const box = measureNodeWorldBox(m, Boolean(expandedSet?.has(m.id)), {
+          preferDom: true,
+          includeExternalHeader: false,
+        })
+        minX = Math.min(minX, box.minX)
+        minY = Math.min(minY, box.minY)
+        maxX = Math.max(maxX, box.maxX)
+        maxY = Math.max(maxY, box.maxY)
+        count++
+        continue
+      }
+      const ann = lookup.annById.get(id)
+      if (ann) {
+        const aBox = measureAnnotationWorldBox(ann)
+        minX = Math.min(minX, aBox.minX)
+        minY = Math.min(minY, aBox.minY)
+        maxX = Math.max(maxX, aBox.maxX)
+        maxY = Math.max(maxY, aBox.maxY)
+        count++
+      }
+    }
+  } else {
+    const nodeById = new Map<string, FlowCanvasNode>()
+    for (const m of nodes) nodeById.set(m.id, m)
+    const annById = annotations?.length ? new Map<string, FlowCanvasAnnotation>() : null
+    if (annById && annotations) {
+      for (const ann of annotations) annById.set(ann.id, ann)
+    }
+
+    for (const id of memberIdSet) {
+      const m = nodeById.get(id)
+      if (m) {
+        const box = measureNodeWorldBox(m, Boolean(expandedSet?.has(m.id)), {
+          preferDom: true,
+          includeExternalHeader: false,
+        })
+        minX = Math.min(minX, box.minX)
+        minY = Math.min(minY, box.minY)
+        maxX = Math.max(maxX, box.maxX)
+        maxY = Math.max(maxY, box.maxY)
+        count++
+        continue
+      }
+      const ann = annById?.get(id)
+      if (ann) {
+        const aBox = measureAnnotationWorldBox(ann)
+        minX = Math.min(minX, aBox.minX)
+        minY = Math.min(minY, aBox.minY)
+        maxX = Math.max(maxX, aBox.maxX)
+        maxY = Math.max(maxY, aBox.maxY)
+        count++
+      }
     }
   }
-  const isBoldMasthead = groupMeta?.headerStyle === 'bold_rule'
-  const padX = isBoldMasthead ? GROUP_BOLD_PAD_X : GROUP_PAD_X
-  const padBot = isBoldMasthead ? GROUP_BOLD_PAD_BOT : GROUP_PAD_BOT
-  const padTop = isBoldMasthead
-    ? groupMeta?.subtitle?.trim()
-      ? GROUP_BOLD_PAD_TOP_SUBTITLE
-      : GROUP_BOLD_PAD_TOP_BASE
-    : GROUP_PAD_TOP - NODE_EXTERNAL_HEAD_H
+
+  if (count === 0 || !Number.isFinite(minX)) return null
 
   return {
-    x: minX - padX,
-    y: minY - padTop,
-    w: maxX - minX + padX * 2,
-    h: maxY - minY + padTop + padBot,
-    count: members.length,
+    x: minX - GROUP_PAD_X,
+    y: minY - GROUP_PAD_TOP,
+    w: maxX - minX + GROUP_PAD_X * 2,
+    h: maxY - minY + GROUP_PAD_TOP + GROUP_PAD_BOT,
+    count,
   }
 }
 
-/** 计算分组聚焦包围盒（包含顶部外探标头及归属展板标注；bold_rule 标头已内置故 topOverhang=0） */
+/** 计算纯托盘分组聚焦包围盒（包含左上角极简外探框名条 20px） */
 export function measureGroupWorldBox(
   group: FlowCanvasGroup,
   nodes: FlowCanvasNode[],
   expandedIds: string[],
   annotations?: FlowCanvasAnnotation[],
+  lookup?: GeometryLookupCache,
 ): WorldBox | null {
-  const groupSubtitle = (group as FlowCanvasGroup & { subtitle?: string }).subtitle
-  const rect = computeGroupFrameRect(group.nodeIds, nodes, expandedIds, annotations, group.id, {
-    headerStyle: group.headerStyle,
-    subtitle: groupSubtitle,
-  })
+  const rect = computeGroupFrameRect(getGroupMemberIds(group), nodes, expandedIds, annotations, lookup)
   if (!rect) return null
-  const headerOverhang = getGroupHeaderOverhang(group.headerStyle)
   return {
     minX: rect.x,
-    minY: rect.y - headerOverhang,
+    minY: rect.y - GROUP_BAR_OVERHANG_H,
     maxX: rect.x + rect.w,
     maxY: rect.y + rect.h,
-  }
-}
-
-/**
- * 纯衍生展板内部分区细分割线与海报级大标题（零持久化坐标、零幽灵撑框）：
- * - 适配 148px 分区带（扣除 28px 下行节点顶栏后净走廊 120px）：
- *   仅当上方 DOCUMENT 带与下方视觉/媒体带纵向净空 >= 72px 时，输出 2px 纯白实线（Band 1 底 + 26px）
- *   与紧贴其下的左对齐 26px 粗体分区标题（ruleY + 24px），单带/重叠即刻返 `null`
- */
-export function computeBoardAutoDivider(
-  nodeIds: string[],
-  nodes: FlowCanvasNode[],
-  expandedIds: string[],
-): BoardAutoDivider | null {
-  const members = nodes.filter((n) => nodeIds.includes(n.id))
-  if (members.length < 2) return null
-
-  const docMembers = members.filter((n) => n.kind === 'DOCUMENT')
-  const visualMembers = members.filter((n) => n.kind !== 'DOCUMENT')
-  if (docMembers.length === 0 || visualMembers.length === 0) return null
-
-  let docMaxY = -Infinity
-  let visualMinY = Infinity
-  let allMinX = Infinity
-  let allMaxX = -Infinity
-
-  for (const d of docMembers) {
-    const b = measureNodeWorldBox(d, expandedIds.includes(d.id), true)
-    docMaxY = Math.max(docMaxY, b.maxY)
-    allMinX = Math.min(allMinX, b.minX)
-    allMaxX = Math.max(allMaxX, b.maxX)
-  }
-
-  for (const v of visualMembers) {
-    const b = measureNodeWorldBox(v, expandedIds.includes(v.id), true)
-    visualMinY = Math.min(visualMinY, b.minY)
-    allMinX = Math.min(allMinX, b.minX)
-    allMaxX = Math.max(allMaxX, b.maxX)
-  }
-
-  if (!Number.isFinite(docMaxY) || !Number.isFinite(visualMinY)) return null
-  const netGap = visualMinY - docMaxY
-  // 2px 实线 + 24px 间距 + 32px 大号标题 = 56px，至少需 72px 净空以保证上下呼吸留白且绝不压顶栏
-  if (netGap < 72) return null
-
-  const left = Math.round(allMinX)
-  const width = Math.max(200, Math.round(allMaxX - allMinX))
-  const blockH = 56
-  const topOffset = Math.min(26, Math.max(8, Math.round((netGap - blockH) * 0.45)))
-  const ruleY = Math.round(docMaxY + topOffset)
-  const headingY = ruleY + 24
-
-  const hasAudio = visualMembers.some((n) => n.kind === 'AUDIO')
-  const hasToolShot = visualMembers.some((n) => n.type === 'tool')
-  const emoji = hasAudio ? '🎧' : hasToolShot ? '🎬' : '🎞️'
-  const label = hasAudio ? '视听镜头' : hasToolShot ? '分镜画面' : '视觉参考'
-
-  return {
-    ruleY,
-    headingY,
-    y: ruleY,
-    left,
-    width,
-    label,
-    emoji,
   }
 }
 
@@ -663,17 +557,14 @@ function mergeBox(acc: WorldBox, next: WorldBox): void {
   acc.maxY = Math.max(acc.maxY, next.maxY)
 }
 
-function measureCollapsedGroupPillBox(
+export function measureCollapsedGroupPillBox(
   group: FlowCanvasGroup,
   allNodes: FlowCanvasNode[],
   expandedIds: string[],
   annotations?: FlowCanvasAnnotation[],
+  lookup?: GeometryLookupCache,
 ): WorldBox | null {
-  const groupSubtitle = (group as FlowCanvasGroup & { subtitle?: string }).subtitle
-  const rect = computeGroupFrameRect(group.nodeIds, allNodes, expandedIds, annotations, group.id, {
-    headerStyle: group.headerStyle,
-    subtitle: groupSubtitle,
-  })
+  const rect = computeGroupFrameRect(getGroupMemberIds(group), allNodes, expandedIds, annotations, lookup)
   if (!rect) return null
   let pillW = Math.max(220, (group.label || '').length * 14 + 68)
   let pillH = 46
@@ -692,10 +583,7 @@ function measureCollapsedGroupPillBox(
   }
 }
 
-/**
- * 全画布场景世界包围盒单一真源（用于 fit_all 全览与顶栏语义锚点）：
- * 完整纳入全部可见节点、已折叠分组胶囊、展开态展板外框及 bold_rule/inline_divider 标头、以及独立平面 annotations。
- */
+/** 全画布场景世界包围盒单一真源（严格 O(N) 索引扫掠，兼容折叠分组胶囊与平权标注） */
 export function measureSceneWorldBox(
   nodes: FlowCanvasNode[],
   groups: FlowCanvasGroup[],
@@ -704,31 +592,32 @@ export function measureSceneWorldBox(
   collapsedGroups?: Record<string, boolean>,
 ): WorldBox | null {
   const acc: WorldBox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
+  const lookup = buildGeometryLookupCache(nodes, expandedIds, annotations)
 
   const hiddenByCollapse = new Set<string>()
   for (const g of groups) {
     if (collapsedGroups?.[g.id]) {
-      for (const id of g.nodeIds) hiddenByCollapse.add(id)
+      for (const id of getGroupMemberIds(g)) hiddenByCollapse.add(id)
     }
   }
 
   for (const n of nodes) {
     if (hiddenByCollapse.has(n.id)) continue
-    mergeBox(acc, measureNodeWorldBox(n, expandedIds.includes(n.id), true))
+    mergeBox(acc, measureNodeWorldBox(n, lookup.expandedSet.has(n.id), true))
   }
 
   for (const g of groups) {
     if (collapsedGroups?.[g.id]) {
-      const pillBox = measureCollapsedGroupPillBox(g, nodes, expandedIds, annotations)
+      const pillBox = measureCollapsedGroupPillBox(g, nodes, expandedIds, annotations, lookup)
       if (pillBox) mergeBox(acc, pillBox)
     } else {
-      const gBox = measureGroupWorldBox(g, nodes, expandedIds, annotations)
+      const gBox = measureGroupWorldBox(g, nodes, expandedIds, annotations, lookup)
       if (gBox) mergeBox(acc, gBox)
     }
   }
 
   for (const ann of annotations) {
-    if (ann.groupId && collapsedGroups?.[ann.groupId]) continue
+    if (hiddenByCollapse.has(ann.id)) continue
     mergeBox(acc, measureAnnotationWorldBox(ann))
   }
 
@@ -736,9 +625,7 @@ export function measureSceneWorldBox(
   return acc
 }
 
-/**
- * 合并一组目标节点（及可选已折叠分组胶囊）的世界包围盒（纯函数，零 store 依赖，透传 annotations 避免折叠胶囊偏移）。
- */
+/** 合并一组目标节点（及可选已折叠分组胶囊）的世界包围盒 */
 export function measureNodesWorldBox(
   targets: FlowCanvasNode[],
   expandedIds: string[],
@@ -746,18 +633,26 @@ export function measureNodesWorldBox(
   annotations?: FlowCanvasAnnotation[],
 ): WorldBox | null {
   const acc: WorldBox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
+  const expandedSet = expandedIds.length ? new Set(expandedIds) : null
 
   for (const n of targets) {
-    mergeBox(acc, measureNodeWorldBox(n, expandedIds.includes(n.id), true))
+    mergeBox(acc, measureNodeWorldBox(n, Boolean(expandedSet?.has(n.id)), true))
   }
 
   if (collapsedGroups?.length) {
+    const lookupByNodesRef = new Map<FlowCanvasNode[], GeometryLookupCache>()
     for (const item of collapsedGroups) {
+      let lookup = lookupByNodesRef.get(item.allNodes)
+      if (!lookup) {
+        lookup = buildGeometryLookupCache(item.allNodes, expandedIds, annotations)
+        lookupByNodesRef.set(item.allNodes, lookup)
+      }
       const pillBox = measureCollapsedGroupPillBox(
         item.group,
         item.allNodes,
         expandedIds,
         annotations,
+        lookup,
       )
       if (pillBox) mergeBox(acc, pillBox)
     }

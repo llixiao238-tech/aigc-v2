@@ -10,10 +10,10 @@ export function normalizeTranscript(raw: string): string {
     .toLowerCase()
 }
 
-// 仅过滤纯无意义气声/咳嗽/单音犹豫词；严禁吞掉「这个/那个/然后呢/嗯/嗯嗯/嗯哼」等指代或肯定应答
+// 仅过滤纯无意义气声/咳嗽/单音犹豫词；严禁吞掉「这个/那个/然后呢/嗯/嗯嗯/嗯哼/就是」等指代或肯定应答
 const FILLER_SET = new Set([
   '啊', '啊啊', '呃', '额', '哦', '哦哦', '噢', '哎', '哎呀',
-  '嘶', '咳', '啧', '哈', '哈哈', '哼', '嘿', '就是', '就是说',
+  '嘶', '咳', '啧', '哈', '哈哈', '哼', '嘿', '就是说',
   'uh', 'um', 'er', 'ah', 'oh', 'hm', 'hmm',
 ])
 
@@ -26,7 +26,7 @@ export function isFillerOnly(raw: string): boolean {
 }
 
 const ABORT_COMMAND_SET = new Set([
-  '停', '停下', '停止', '别动', '取消执行', '算了别弄了', 'stop', 'abort',
+  '停', '停下', '停一下', '停止', '别动', '取消执行', '算了别弄了', 'stop', 'abort',
 ])
 
 /**

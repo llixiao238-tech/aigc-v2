@@ -8,6 +8,7 @@
 import React from 'react'
 import { resolveMediaUrl } from '../../lib/mediaUrl'
 import type { ModalityKind } from './atomicTools'
+import type { VideoGenMode } from './types'
 
 export type ModelVendor =
   | 'bytedance'
@@ -442,6 +443,42 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     samples: [IMG.fourSeasons, IMG.oilCat, IMG.filmstrip],
   },
   {
+    id: 'doubao-seedance-2-6-261215',
+    name: '即梦 Seedance 2.6',
+    shortName: 'Seedance 2.6',
+    vendor: 'bytedance',
+    vendorLabel: 'Tokengine 网关 · 字节跳动',
+    toolIds: ['video.generate'],
+    outputKind: 'VIDEO',
+    summary: '字节旗舰视频模型，画质与运镜物理感全面升级，支持文生、首尾帧与多模态参考，4-30 秒。',
+    eta: '约 50 秒',
+    cost: 52,
+    formatSpec: '16:9、9:16、1:1、21:9 · 4-30s',
+    qualitySpec: '480P、720P、1080P、4K',
+    multimodalSpec: '首尾帧 + 参考图/视频 + 文本',
+    badges: ['已接通', '旗舰'],
+    backendReady: true,
+    samples: [IMG.chongqing, IMG.filmstrip, IMG.fisheyeAnime],
+  },
+  {
+    id: 'doubao-seedance-2-6-flash-261215',
+    name: '即梦 Seedance 2.6 Flash',
+    shortName: 'Seedance 2.6 Flash',
+    vendor: 'bytedance',
+    vendorLabel: 'Tokengine 网关 · 字节跳动',
+    toolIds: ['video.generate'],
+    outputKind: 'VIDEO',
+    summary: 'Seedance 2.6 极速轻量版，出片更快、成本更低，适合分镜草稿与高频迭代，4-30 秒。',
+    eta: '约 30 秒',
+    cost: 34,
+    formatSpec: '16:9、9:16、1:1、21:9 · 4-30s',
+    qualitySpec: '480P、720P、1080P',
+    multimodalSpec: '首尾帧 + 参考图/视频 + 文本',
+    badges: ['已接通', '极速'],
+    backendReady: true,
+    samples: [IMG.filmstrip, IMG.chongqing, IMG.fisheyeAnime],
+  },
+  {
     id: 'doubao-seedance-2-5-260628',
     name: '即梦 Seedance 2.5',
     shortName: 'Seedance 2.5',
@@ -512,6 +549,24 @@ export const MODEL_CATALOG: ModelCatalogItem[] = [
     badges: ['已接通', '极速出片'],
     backendReady: true,
     samples: [IMG.filmstrip, IMG.portraitVinyl, IMG.chongqing],
+  },
+  {
+    id: 'kling/kling-video-4.5-preview',
+    name: '可灵 Kling 4.5 Preview',
+    shortName: '可灵 4.5',
+    vendor: 'kuaishou',
+    vendorLabel: 'Tokengine 网关 · 快手可灵',
+    toolIds: ['video.generate'],
+    outputKind: 'VIDEO',
+    summary: '快手最新可灵 4.5 预览版，支持 3-45 秒超长连贯镜头、物理真实运镜与原生立体声音频。',
+    eta: '约 50 秒',
+    cost: 50,
+    formatSpec: '16:9、9:16、1:1、4:3、3:4、21:9 · 3-45s',
+    qualitySpec: '480P、1080P',
+    multimodalSpec: '首尾帧 + 文本 + 原生声',
+    badges: ['已接通', '长时长', '原生音频'],
+    backendReady: true,
+    samples: [IMG.fisherman, IMG.filmstrip, IMG.wabi],
   },
   {
     id: 'kling-2.1-master',
@@ -1117,66 +1172,276 @@ const MODEL_BY_ID = new Map(MODEL_CATALOG.map((m) => [m.id, m]))
 export interface ModelParamSpec {
   /** 可选画幅；模型不接受画幅参数时为空数组 */
   aspects: string[]
+  /** 是否支持 Auto（跟随参考素材自适应画幅） */
+  allowAutoAspect?: boolean
+  /** 首帧 / 首尾帧模式是否必须省略 ratio（由首帧决定输出画幅） */
+  omitAspectInFrameMode?: boolean
   /** 可选清晰度档位；空数组表示该模型不开放清晰度，提交时不下发 */
   resolutions: string[]
+  /** 视频生成模式列表（单模式模型同样在摘要与规格浮层中明确展示当前模式） */
+  modes?: VideoGenMode[]
+  /** 默认视频生成模式 */
+  defaultMode?: VideoGenMode
   /** 视频时长下限（秒） */
   minSec?: number
   /** 视频时长上限（秒） */
   maxSec?: number
+  /** 是否支持自动时长（seconds = -1，仅 Seedance） */
+  supportsAutoDuration?: boolean
+  /** 是否真实支持「同步音频 / 静音」开关下发（仅优云 MiniMax H3 系列） */
+  supportsAudioToggle?: boolean
   /** 图像单次最多生成数量 */
   maxCount?: number
+  /** 允许接入的参考素材模态（驱动输入条与 @ 引用过滤） */
+  acceptedRefModalities?: ModalityKind[]
+  /** 最大参考图数量 */
+  maxRefImages?: number
 }
 
 const BASE_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
 const WIDE_ASPECTS = [...BASE_ASPECTS, '21:9']
+const FULL_VIDEO_MODES: VideoGenMode[] = ['reference', 'first-frame', 'first-last-frame']
+const FRAME_ONLY_MODES: VideoGenMode[] = ['first-frame']
 
 export const MODEL_PARAM_SPECS: Record<string, ModelParamSpec> = {
   /* ---------- 图像：Seedream 5.5（Tokengine 网关，/v1/images/generations） ---------- */
   'doubao-seedream-5-5-261028': {
     aspects: ['1:1', '4:3', '3:4', '16:9', '9:16', '21:9', '3:2', '2:3'],
+    allowAutoAspect: false,
     resolutions: ['1K', '2K'],
     maxCount: 4,
+    acceptedRefModalities: ['IMAGE'],
+    maxRefImages: 4,
   },
   'doubao-seedream-5-0-260128': {
     aspects: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'],
+    allowAutoAspect: false,
     resolutions: ['1K', '2K'],
     maxCount: 4,
+    acceptedRefModalities: ['IMAGE'],
+    maxRefImages: 6,
   },
   'doubao-seedream-5-0-pro-260628': {
     aspects: ['16:9', '9:16', '1:1', '4:3', '3:4', '4:5', '21:9'],
+    allowAutoAspect: false,
     resolutions: ['1K', '2K', '4K'],
     maxCount: 4,
+    acceptedRefModalities: ['IMAGE'],
+    maxRefImages: 8,
   },
   /* ---------- 图像：Qwen-Image（优云 /image/v1） ---------- */
   'qwen-image': {
     aspects: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'],
+    allowAutoAspect: false,
     resolutions: ['1K', '2K'],
     maxCount: 4,
+    acceptedRefModalities: ['IMAGE'],
+    maxRefImages: 10,
   },
 
-  /* ---------- 视频：优云智算 MiniMax 通道（480P-4K / 4-30 秒） ---------- */
-  'MiniMax-H3': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P', '2K', '4K'], minSec: 4, maxSec: 30 },
-  'doubao-seedance-2-0-260128': { aspects: WIDE_ASPECTS, resolutions: ['720P', '1080P', '2K'], minSec: 5, maxSec: 10 },
-  'minimax-h3-lite': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P', '2K', '4K'], minSec: 4, maxSec: 30 },
-  'magi-2': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 },
-  'seedance-2-5': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 },
-  'seedance-2-5-flash': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 },
-  'wan-3-0': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 },
+  /* ---------- 视频：优云智算 MiniMax H3 通道（480P-4K / 4-30 秒 / 真实静音开关） ---------- */
+  'MiniMax-H3': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: true,
+    omitAspectInFrameMode: true,
+    resolutions: ['480P', '768P', '1080P', '2K', '4K'],
+    modes: FULL_VIDEO_MODES,
+    defaultMode: 'reference',
+    minSec: 4,
+    maxSec: 30,
+    supportsAudioToggle: true,
+    acceptedRefModalities: ['IMAGE', 'VIDEO', 'AUDIO'],
+    maxRefImages: 9,
+  },
+  'minimax-h3-lite': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: true,
+    omitAspectInFrameMode: true,
+    resolutions: ['480P', '768P', '1080P', '2K', '4K'],
+    modes: FULL_VIDEO_MODES,
+    defaultMode: 'reference',
+    minSec: 4,
+    maxSec: 30,
+    supportsAudioToggle: true,
+    acceptedRefModalities: ['IMAGE', 'VIDEO', 'AUDIO'],
+    maxRefImages: 9,
+  },
+  'doubao-seedance-2-0-260128': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: true,
+    omitAspectInFrameMode: true,
+    resolutions: ['720P', '1080P', '2K'],
+    modes: FULL_VIDEO_MODES,
+    defaultMode: 'reference',
+    minSec: 5,
+    maxSec: 10,
+    supportsAudioToggle: false,
+    acceptedRefModalities: ['IMAGE', 'VIDEO'],
+  },
+  'magi-2': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: false,
+    resolutions: ['480P', '768P', '1080P'],
+    modes: FRAME_ONLY_MODES,
+    defaultMode: 'first-frame',
+    minSec: 4,
+    maxSec: 30,
+    acceptedRefModalities: ['IMAGE'],
+  },
+  'seedance-2-5': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: true,
+    omitAspectInFrameMode: true,
+    resolutions: ['480P', '768P', '1080P'],
+    modes: FULL_VIDEO_MODES,
+    defaultMode: 'reference',
+    minSec: 4,
+    maxSec: 30,
+    acceptedRefModalities: ['IMAGE', 'VIDEO'],
+  },
+  'seedance-2-5-flash': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: true,
+    omitAspectInFrameMode: true,
+    resolutions: ['480P', '768P', '1080P'],
+    modes: FULL_VIDEO_MODES,
+    defaultMode: 'reference',
+    minSec: 4,
+    maxSec: 30,
+    acceptedRefModalities: ['IMAGE', 'VIDEO'],
+  },
+  'wan-3-0': {
+    aspects: BASE_ASPECTS,
+    allowAutoAspect: false,
+    resolutions: ['480P', '720P', '1080P'],
+    modes: FRAME_ONLY_MODES,
+    defaultMode: 'first-frame',
+    minSec: 2,
+    maxSec: 30,
+    acceptedRefModalities: ['IMAGE'],
+  },
 
   /* ---------- 视频：Tokengine 网关 /v1/videos ---------- */
-  // 万相：size 仅三档、画幅不支持 21:9、2-30 秒
-  'wan3.0-video': { aspects: BASE_ASPECTS, resolutions: ['480P', '720P', '1080P'], minSec: 2, maxSec: 30 },
-  'wan3.0-video-prime': { aspects: BASE_ASPECTS, resolutions: ['480P', '720P', '1080P'], minSec: 2, maxSec: 30 },
-  // Seedance 2.5：上游只按 720P 出片（实测提交 1080p 仍返回 1280x720），size 不下发
-  'doubao-seedance-2-5-260628': { aspects: WIDE_ASPECTS, resolutions: ['720P'], minSec: 4, maxSec: 30 },
-  // MiniMax Highspeed：480P / 768P，4-15 秒
-  'minimax/minimax-h3-highspeed': { aspects: WIDE_ASPECTS, resolutions: ['480P', '768P'], minSec: 4, maxSec: 15 },
-  // HappyWan：480P-1080P，2-45 秒
-  'alibaba/happywan-prime': { aspects: BASE_ASPECTS, resolutions: ['480P', '720P', '1080P'], minSec: 2, maxSec: 45 },
-  'alibaba/happywan': { aspects: BASE_ASPECTS, resolutions: ['480P', '720P', '1080P'], minSec: 2, maxSec: 45 },
+  // 万相：size 仅三档、画幅不支持 21:9、2-30 秒、仅文生/首帧图生
+  'wan3.0-video': {
+    aspects: BASE_ASPECTS,
+    allowAutoAspect: false,
+    resolutions: ['480P', '720P', '1080P'],
+    modes: FRAME_ONLY_MODES,
+    defaultMode: 'first-frame',
+    minSec: 2,
+    maxSec: 30,
+    supportsAudioToggle: false,
+    acceptedRefModalities: ['IMAGE'],
+    maxRefImages: 1,
+  },
+  'wan3.0-video-prime': {
+    aspects: BASE_ASPECTS,
+    allowAutoAspect: false,
+    resolutions: ['480P', '720P', '1080P'],
+    modes: FRAME_ONLY_MODES,
+    defaultMode: 'first-frame',
+    minSec: 2,
+    maxSec: 30,
+    supportsAudioToggle: false,
+    acceptedRefModalities: ['IMAGE'],
+    maxRefImages: 1,
+  },
+  // Seedance 2.6 / 2.5：全能参考 + 首帧/首尾帧（首帧模式严禁传 ratio），支持自动时长 -1；实测不支持 480P
+  'doubao-seedance-2-6-261215': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: true,
+    omitAspectInFrameMode: true,
+    resolutions: ['720P', '1080P', '4K'],
+    modes: FULL_VIDEO_MODES,
+    defaultMode: 'reference',
+    minSec: 2,
+    maxSec: 30,
+    supportsAutoDuration: true,
+    supportsAudioToggle: false,
+    acceptedRefModalities: ['IMAGE', 'VIDEO'],
+  },
+  'doubao-seedance-2-6-flash-261215': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: true,
+    omitAspectInFrameMode: true,
+    resolutions: ['720P', '1080P'],
+    modes: FULL_VIDEO_MODES,
+    defaultMode: 'reference',
+    minSec: 2,
+    maxSec: 30,
+    supportsAutoDuration: true,
+    supportsAudioToggle: false,
+    acceptedRefModalities: ['IMAGE', 'VIDEO'],
+  },
+  'doubao-seedance-2-5-260628': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: true,
+    omitAspectInFrameMode: true,
+    resolutions: ['720P', '1080P', '4K'],
+    modes: FULL_VIDEO_MODES,
+    defaultMode: 'reference',
+    minSec: 2,
+    maxSec: 30,
+    supportsAutoDuration: true,
+    supportsAudioToggle: false,
+    acceptedRefModalities: ['IMAGE', 'VIDEO'],
+  },
+  // Kling 4.5 Preview：仅 480P / 1080P（无 720P），3-45 秒，21:9 宽画幅，支持文生/首帧/首尾帧（帧模式省略 aspect_ratio）
+  'kling/kling-video-4.5-preview': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: false,
+    omitAspectInFrameMode: true,
+    resolutions: ['480P', '1080P'],
+    modes: ['first-frame', 'first-last-frame'],
+    defaultMode: 'first-frame',
+    minSec: 3,
+    maxSec: 45,
+    supportsAudioToggle: false,
+    acceptedRefModalities: ['IMAGE'],
+    maxRefImages: 2,
+  },
+  // MiniMax Highspeed（Tokengine）：480P / 768P，4-15 秒，仅文生/首帧图生
+  'minimax/minimax-h3-highspeed': {
+    aspects: WIDE_ASPECTS,
+    allowAutoAspect: false,
+    resolutions: ['480P', '768P'],
+    modes: FRAME_ONLY_MODES,
+    defaultMode: 'first-frame',
+    minSec: 4,
+    maxSec: 15,
+    supportsAudioToggle: false,
+    acceptedRefModalities: ['IMAGE'],
+    maxRefImages: 1,
+  },
+  // HappyWan：480P-1080P，2-45 秒，仅文生/首帧图生
+  'alibaba/happywan-prime': {
+    aspects: BASE_ASPECTS,
+    allowAutoAspect: false,
+    resolutions: ['480P', '720P', '1080P'],
+    modes: FRAME_ONLY_MODES,
+    defaultMode: 'first-frame',
+    minSec: 2,
+    maxSec: 45,
+    supportsAudioToggle: false,
+    acceptedRefModalities: ['IMAGE'],
+    maxRefImages: 1,
+  },
+  'alibaba/happywan': {
+    aspects: BASE_ASPECTS,
+    allowAutoAspect: false,
+    resolutions: ['480P', '720P', '1080P'],
+    modes: FRAME_ONLY_MODES,
+    defaultMode: 'first-frame',
+    minSec: 2,
+    maxSec: 45,
+    supportsAudioToggle: false,
+    acceptedRefModalities: ['IMAGE'],
+    maxRefImages: 1,
+  },
 
   /* ---------- 音频：Seed Audio 1.5（TTS 不使用画面画幅与图像分辨率） ---------- */
-  'doubao-seed-audio-1-5-261128': { aspects: [], resolutions: [] },
+  'doubao-seed-audio-1-5-261128': { aspects: [], resolutions: [], acceptedRefModalities: [] },
 }
 
 /** 清晰度档位排序，用于切换模型时把旧值收敛到最近的合法档位 */
@@ -1189,7 +1454,7 @@ function resolutionRank(value: string): number {
 
 /**
  * 取某模型的合法参数；未登记模型按模态给出保守默认值。
- * 界面上的画幅 / 清晰度 / 时长选项与提交参数都必须经过这里。
+ * 界面上的生成模式 / 画幅 / 清晰度 / 时长 / 音频选项与提交参数都必须经过这里。
  */
 export function getModelParamSpec(modelId?: string | null, modality?: string | null): ModelParamSpec {
   if (modelId) {
@@ -1200,8 +1465,53 @@ export function getModelParamSpec(modelId?: string | null, modality?: string | n
     if (fuzzy) return MODEL_PARAM_SPECS[fuzzy]
   }
   return modality === 'VIDEO'
-    ? { aspects: [...BASE_ASPECTS], resolutions: ['480P', '768P', '1080P'], minSec: 4, maxSec: 30 }
-    : { aspects: [...BASE_ASPECTS], resolutions: ['1K', '2K'], maxCount: 4 }
+    ? {
+        aspects: [...BASE_ASPECTS],
+        allowAutoAspect: false,
+        resolutions: ['480P', '768P', '1080P'],
+        modes: FRAME_ONLY_MODES,
+        defaultMode: 'first-frame',
+        minSec: 4,
+        maxSec: 30,
+        supportsAudioToggle: false,
+        acceptedRefModalities: ['IMAGE'],
+      }
+    : {
+        aspects: [...BASE_ASPECTS],
+        allowAutoAspect: false,
+        resolutions: ['1K', '2K'],
+        maxCount: 4,
+        acceptedRefModalities: ['IMAGE'],
+      }
+}
+
+/** 解析当前模型生效的视频生成模式（非法/未设时自动收敛到模型默认模式） */
+export function resolveVideoModeForSpec(
+  rawMode: VideoGenMode | string | undefined,
+  spec: ModelParamSpec,
+): VideoGenMode {
+  const modes = spec.modes && spec.modes.length > 0 ? spec.modes : FRAME_ONLY_MODES
+  if (rawMode && modes.includes(rawMode as VideoGenMode)) {
+    return rawMode as VideoGenMode
+  }
+  return spec.defaultMode && modes.includes(spec.defaultMode) ? spec.defaultMode : modes[0]
+}
+
+/** 获取指定模型 + 模式下允许接入的参考素材模态 */
+export function getAcceptedRefModalitiesForModel(
+  modelId?: string | null,
+  modality?: string | null,
+  mode?: VideoGenMode | string,
+): ModalityKind[] {
+  const spec = getModelParamSpec(modelId, modality)
+  if (modality === 'VIDEO') {
+    const effectiveMode = resolveVideoModeForSpec(mode, spec)
+    if (effectiveMode === 'first-frame' || effectiveMode === 'first-last-frame') {
+      return ['IMAGE']
+    }
+    return spec.acceptedRefModalities ?? ['IMAGE']
+  }
+  return spec.acceptedRefModalities ?? ['IMAGE']
 }
 
 /** 把清晰度收敛到该模型最接近的合法档位（无合法档位时原样返回） */
@@ -1220,26 +1530,61 @@ export function clampResolutionToSpec(raw: string, spec: ModelParamSpec): string
  */
 export function alignMediaParamsForModel(
   modelId: string,
-  current: { ratio?: string; aspectRatio?: string; resolution?: string; durationSec?: number },
-): { ratio?: string; aspectRatio?: string; resolution?: string; durationSec?: number } {
+  current: {
+    ratio?: string
+    aspectRatio?: string
+    resolution?: string
+    durationSec?: number
+    mode?: VideoGenMode
+  },
+): {
+  ratio?: string
+  aspectRatio?: string
+  resolution?: string
+  durationSec?: number
+  mode?: VideoGenMode
+} {
   const registered = MODEL_PARAM_SPECS[modelId]
   const isVideo = registered ? registered.minSec !== undefined : current.durationSec !== undefined
   const spec = getModelParamSpec(modelId, isVideo ? 'VIDEO' : 'IMAGE')
-  const patch: { ratio?: string; aspectRatio?: string; resolution?: string; durationSec?: number } = {}
+  const patch: {
+    ratio?: string
+    aspectRatio?: string
+    resolution?: string
+    durationSec?: number
+    mode?: VideoGenMode
+  } = {}
+
+  if (isVideo) {
+    const nextMode = resolveVideoModeForSpec(current.mode, spec)
+    if (current.mode !== nextMode) {
+      patch.mode = nextMode
+    }
+  }
 
   const ratio = current.aspectRatio ?? current.ratio
-  // auto 由适配器解释为「跟随参考素材」，任何模型都允许
-  if (ratio && ratio !== 'auto' && spec.aspects.length > 0 && !spec.aspects.includes(ratio)) {
-    if (current.aspectRatio !== undefined) patch.aspectRatio = spec.aspects[0]
-    if (current.ratio !== undefined) patch.ratio = spec.aspects[0]
+  const ratioAllowed =
+    ratio === 'auto'
+      ? Boolean(spec.allowAutoAspect)
+      : Boolean(ratio && (spec.aspects.length === 0 || spec.aspects.includes(ratio)))
+  if (ratio && !ratioAllowed && spec.aspects.length > 0) {
+    const fallbackRatio = spec.aspects.includes('16:9') ? '16:9' : spec.aspects[0]
+    if (current.aspectRatio !== undefined) patch.aspectRatio = fallbackRatio
+    if (current.ratio !== undefined) patch.ratio = fallbackRatio
   }
   if (current.resolution && !spec.resolutions.includes(current.resolution)) {
     const next = clampResolutionToSpec(current.resolution, spec)
     if (next !== current.resolution) patch.resolution = next
   }
   if (isVideo && current.durationSec !== undefined) {
-    const next = Math.min(spec.maxSec ?? 30, Math.max(spec.minSec ?? 4, current.durationSec))
-    if (next !== current.durationSec) patch.durationSec = next
+    if (current.durationSec === -1) {
+      if (!spec.supportsAutoDuration) {
+        patch.durationSec = Math.min(spec.maxSec ?? 30, Math.max(spec.minSec ?? 4, 5))
+      }
+    } else {
+      const next = Math.min(spec.maxSec ?? 30, Math.max(spec.minSec ?? 4, current.durationSec))
+      if (next !== current.durationSec) patch.durationSec = next
+    }
   }
   return patch
 }

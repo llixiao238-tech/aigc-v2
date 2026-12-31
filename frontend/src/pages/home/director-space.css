@@ -1,0 +1,1482 @@
+/* ============================================================================
+   导演空间 (Director's Space) — 极简暗房画廊美学
+   - 0 冗余文案、0 装饰胶囊、纯图标流体放大 Dock、精确 3×3 卡片矩阵、沉浸灯箱 L3
+   ============================================================================ */
+
+/* 居中紧凑浮层容器（首页弹层与 /director-space 共用同一套暗房灯箱尺度） */
+.ds-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 340;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(5, 5, 8, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  animation: dsFadeIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ds-modal-backdrop.is-page {
+  background: #060608;
+  backdrop-filter: none;
+}
+
+.ds-shell {
+  /* 放大卡片尺度（312px 宽 × 16:9），且左侧 3:4 引导图与右侧单卡严格等宽、右侧精确锁定 3×2 零露头 */
+  --ds-card-w: min(312px, calc((100vw - 160px) / 4));
+  --ds-card-h: calc(var(--ds-card-w) * 9 / 16);
+  --ds-guide-h: calc(var(--ds-card-w) * 4 / 3);
+  --ds-top: 60px;
+  --ds-body-h: calc(var(--ds-guide-h) + 86px);
+  --ds-col-gap: 18px;
+  --ds-row-gap: 32px;
+  --ds-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  position: relative;
+  width: calc(var(--ds-card-w) * 4 + 118px);
+  max-width: calc(100vw - 28px);
+  height: calc(var(--ds-top) + var(--ds-body-h) + 2px);
+  max-height: calc(100vh - 32px);
+  border-radius: 22px;
+  background: #0a0a0d;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 36px 96px rgba(0, 0, 0, 0.78);
+  color: #f4f4f6;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'PingFang SC', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+@keyframes dsFadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* ==================== 1. 极简顶栏 + 流体放大图标 Dock ==================== */
+.ds-topbar {
+  position: relative;
+  height: var(--ds-top);
+  flex-shrink: 0;
+  padding: 0 18px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  background: rgba(10, 10, 13, 0.94);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  overflow: visible;
+  z-index: 20;
+}
+
+.ds-top-left {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.ds-top-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.ds-ghost-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.56);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 160ms ease, background-color 160ms ease;
+}
+
+.ds-ghost-icon:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* 流体放大图标 Dock（平时 0 文本、0 胶囊；鼠标经过高斯波浪放大并浮现名称与数量） */
+.ds-dock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 54px;
+  padding: 0 10px;
+}
+
+.ds-dock-slot {
+  display: flex;
+  align-items: center;
+}
+
+.ds-dock-sep {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.14);
+  margin: 0 12px 0 4px;
+}
+
+.ds-dock-btn {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.42);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: color 180ms ease;
+}
+
+.ds-dock-btn:hover,
+.ds-dock-btn.is-hovered {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.ds-dock-btn.is-active {
+  color: #ffffff;
+}
+
+.ds-dock-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.ds-dock-dot {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.72);
+}
+
+/* 悬停浮现的无框微光标签与数量 */
+.ds-dock-float-label {
+  position: absolute;
+  top: 44px;
+  left: 50%;
+  transform: translate(-50%, -4px);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.95);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease, transform 200ms var(--ds-ease);
+}
+
+.ds-dock-float-label i {
+  font-style: normal;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.ds-dock-float-label.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* 右侧极简细线搜索与缩略图组合 */
+.ds-search-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ds-search-inline input {
+  width: 148px;
+  height: 28px;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.22);
+  background: transparent;
+  color: #ffffff;
+  font-size: 12.5px;
+  outline: none;
+  padding: 0 2px;
+  transition: border-color 160ms ease;
+}
+
+.ds-search-inline input:focus {
+  border-bottom-color: rgba(255, 255, 255, 0.65);
+}
+
+.ds-search-inline input::placeholder {
+  color: rgba(255, 255, 255, 0.32);
+}
+
+.ds-top-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ds-top-thumbs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ds-top-thumb {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #141418;
+  cursor: pointer;
+  transition: transform 160ms ease, border-color 160ms ease;
+}
+
+.ds-top-thumb:hover {
+  transform: scale(1.08);
+  border-color: rgba(255, 255, 255, 0.52);
+}
+
+.ds-top-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ds-top-apply {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.94);
+  color: #070709;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.ds-top-apply:hover {
+  opacity: 0.9;
+  transform: translateY(-1px);
+}
+
+/* ==================== 2. 主体双栏（左侧 3:4 与右侧单卡严格等宽 + 右侧 16:9 精确 3×2） ==================== */
+.ds-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.ds-sidebar {
+  width: calc(var(--ds-card-w) + 36px);
+  flex-shrink: 0;
+  background: #0a0a0d;
+  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+/* 铺满左栏底层的暗调引导素材背景（不与纯黑主画廊割裂，同时保住筛选文字清晰度） */
+.ds-guide-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: #0a0a0d;
+  animation: dsGuideBgIn 260ms var(--ds-ease);
+}
+
+.ds-guide-bg .ds-guide-img,
+.ds-guide-bg .ds-paint-stage,
+.ds-guide-bg .ds-paint-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ds-guide-bg .ds-guide-img,
+.ds-guide-bg .ds-paint-stage {
+  opacity: 0.92;
+  filter: none;
+}
+
+.ds-guide-bg-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(
+      90deg,
+      rgba(10, 10, 13, 0.52) 0%,
+      rgba(10, 10, 13, 0.2) 66%,
+      rgba(10, 10, 13, 0.34) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(10, 10, 13, 0.52) 0%,
+      rgba(10, 10, 13, 0.12) 36%,
+      rgba(10, 10, 13, 0.2) 72%,
+      rgba(10, 10, 13, 0.48) 100%
+    );
+}
+
+@keyframes dsGuideBgIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* ---------- 左侧状态 1：加粗标签大名称 + 与右侧卡片严格等宽的 3:4 画面（零留白） ---------- */
+.ds-guide-wrap {
+  flex: 1;
+  min-height: 0;
+  padding: 18px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.ds-guide-head-row {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ds-guide-big-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: #ffffff;
+}
+
+.ds-guide-collapse-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.42);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 160ms ease, filter 180ms ease, transform 160ms var(--ds-ease);
+}
+
+.ds-guide-collapse-btn:hover {
+  color: #ffffff;
+  filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.55));
+  transform: scale(1.06);
+}
+
+.ds-guide-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #111114;
+  flex-shrink: 0;
+}
+
+.ds-guide-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* 精巧液态玻璃收起引导圆钮（零文本） */
+.ds-guide-collapse-fab {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 6;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: linear-gradient(135deg, rgba(16, 16, 20, 0.56), rgba(16, 16, 20, 0.3));
+  color: rgba(255, 255, 255, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.24), 0 8px 24px rgba(0, 0, 0, 0.36);
+  transition: transform 200ms var(--ds-ease), border-color 160ms ease, background 160ms ease, color 160ms ease;
+}
+
+.ds-guide-collapse-fab:hover {
+  transform: scale(1.07);
+  border-color: rgba(255, 255, 255, 0.48);
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+/* 05 画风纯画布画笔涂抹（0 进度点、0 文字） */
+.ds-paint-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #111114;
+}
+
+.ds-paint-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.ds-paint-brush {
+  position: absolute;
+  width: 54px;
+  height: 54px;
+  transform: translate(-6px, -50px) rotate(-6deg);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease, transform 90ms linear;
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.55));
+  z-index: 3;
+}
+
+.ds-paint-brush.is-visible {
+  opacity: 1;
+}
+
+.ds-paint-brush.is-flip {
+  transform: translate(-6px, -50px) rotate(12deg);
+}
+
+/* ---------- 左侧状态 2：与引导模式统一左上角大标题 + 舒展筛选控制区 ---------- */
+.ds-controller-wrap {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 18px;
+}
+
+.ds-sidebar.is-guide .ds-controller-wrap {
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.95), 0 0 18px rgba(0, 0, 0, 0.82);
+}
+
+.ds-sidebar.is-guide .ds-ed-item:not(.is-active),
+.ds-sidebar.is-guide .ds-ed-subitem:not(.is-active) {
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.ds-controller-inner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.ds-controller-inner > * {
+  margin-top: auto;
+  margin-bottom: auto;
+}
+
+.ds-controller-inner::-webkit-scrollbar {
+  display: none;
+}
+
+/* 大字号无框筛选目录 */
+.ds-editorial-nav {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 6px 4px 12px 2px;
+}
+
+.ds-ed-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ds-ed-item {
+  position: relative;
+  height: 42px;
+  padding: 0 12px 0 18px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 16.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  cursor: pointer;
+  transition: color 180ms ease, transform 200ms var(--ds-ease);
+}
+
+.ds-ed-item:hover {
+  color: rgba(255, 255, 255, 0.82);
+  transform: translateX(4px);
+}
+
+.ds-ed-item.is-active {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.ds-ed-rail {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 2.5px;
+  height: 20px;
+  margin-top: -10px;
+  border-radius: 99px;
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.55);
+}
+
+.ds-ed-rail.is-sub {
+  height: 14px;
+  margin-top: -7px;
+  width: 2px;
+}
+
+.ds-ed-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 8px 20px;
+}
+
+.ds-ed-subitem {
+  position: relative;
+  height: 36px;
+  padding: 0 12px 0 16px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 14px;
+  font-weight: 450;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  cursor: pointer;
+  transition: color 160ms ease, transform 180ms var(--ds-ease);
+}
+
+.ds-ed-subitem:hover {
+  color: rgba(255, 255, 255, 0.82);
+  transform: translateX(3px);
+}
+
+.ds-ed-subitem.is-active {
+  color: #ffffff;
+  font-weight: 550;
+}
+
+/* 左下角极轻图标重新唤出引导 */
+.ds-reopen-icon {
+  position: absolute;
+  left: 16px;
+  bottom: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.28);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 160ms ease, background-color 160ms ease;
+}
+
+.ds-reopen-icon:hover {
+  color: rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* ==================== 3. 加粗整轨暗房滑块（02 色彩 & 03 光影共用，参考画布媒体处理节点） ==================== */
+.ds-bold-slider {
+  position: relative;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+  cursor: ew-resize;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  outline: none;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ds-bold-slider:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.ds-bold-slider.is-dragging,
+.ds-bold-slider:focus-visible {
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.ds-bold-slider-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.14);
+  pointer-events: none;
+  transition: background-color 130ms ease;
+}
+
+.ds-bold-slider:hover .ds-bold-slider-bar,
+.ds-bold-slider.is-dragging .ds-bold-slider-bar,
+.ds-bold-slider.is-active .ds-bold-slider-bar {
+  background: rgba(255, 255, 255, 0.21);
+}
+
+.ds-bold-slider-knob {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 18px;
+  border-radius: 99px;
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.6);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.ds-bold-slider-bar.is-tiny .ds-bold-slider-knob {
+  opacity: 0;
+}
+
+.ds-bold-slider.is-dragging .ds-bold-slider-knob {
+  transform: translateY(-50%) scaleY(1.16);
+}
+
+.ds-bold-slider-mid {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+}
+
+.ds-bold-slider-label,
+.ds-bold-slider-val {
+  position: relative;
+  z-index: 1;
+  font-size: 13.5px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.ds-bold-slider-label {
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.ds-bold-slider-val {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+}
+
+/* 02 色彩四维调控面板 */
+.ds-color-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  padding: 0 4px 36px;
+}
+
+.ds-color-top-reset {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ds-color-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ds-bold-slider.is-color-bar {
+  height: 54px;
+}
+
+/* ==================== 4. 03 光影实景 3D 打光台（紧凑适配浮层高度 + 加粗滑块填满留白） ==================== */
+.ds-relight-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 24px;
+}
+
+.ds-relight-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  padding: 0 2px;
+}
+
+.ds-text-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ds-text-seg button {
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  color: rgba(255, 255, 255, 0.36);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.ds-text-seg button:hover {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.ds-text-seg button.is-active {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.ds-relight-viewport {
+  position: relative;
+  width: min(100%, calc((var(--ds-body-h) - 178px) * 0.75));
+  margin: 0 auto;
+  aspect-ratio: 3 / 4;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0b0b0e;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  flex-shrink: 0;
+}
+
+.ds-relight-viewport.is-dragging {
+  cursor: grabbing;
+}
+
+.ds-relight-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+/* 静止时 0 遮挡，悬停或拖动时才轻柔浮现光球与角度微字 */
+.ds-relight-live-layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+.ds-relight-live-layer.is-visible {
+  opacity: 1;
+}
+
+.ds-relight-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.ds-relight-orb {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 0 22px rgba(255, 255, 255, 0.75);
+}
+
+.ds-relight-orb.is-behind {
+  background: rgba(12, 12, 16, 0.45);
+  border: 1.5px dashed rgba(255, 255, 255, 0.8);
+  box-shadow: 0 0 16px rgba(255, 255, 255, 0.3);
+}
+
+.ds-relight-coord {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.82);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.85);
+}
+
+/* 加粗滑块区自动撑满 3:4 画面下方留白 */
+.ds-relight-sliders {
+  flex: 1;
+  min-height: 82px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ds-relight-sliders .ds-bold-slider {
+  flex: 1;
+  min-height: 38px;
+  max-height: 48px;
+  border-radius: 11px;
+  padding: 0 13px;
+}
+
+.ds-relight-foot {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.ds-relight-act {
+  flex: 1;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.ds-relight-act:hover {
+  background: rgba(255, 255, 255, 0.11);
+  color: #ffffff;
+}
+
+.ds-relight-act.is-primary {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: transparent;
+  color: #070709;
+  font-weight: 600;
+}
+
+.ds-relight-act.is-primary:hover {
+  background: #ffffff;
+}
+
+.ds-relight-act.is-applied {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #ffffff;
+}
+
+.ds-relight-reset {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.56);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ds-relight-reset:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* ==================== 5. 右侧 16:9 精确 3×2 卡片矩阵（0 顶栏文字、片名居中、绝对零第 3 行露头） ==================== */
+.ds-main {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 22px 22px 24px 22px;
+  scrollbar-width: none;
+}
+
+.ds-main::-webkit-scrollbar {
+  display: none;
+}
+
+.ds-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: var(--ds-col-gap);
+  row-gap: var(--ds-row-gap);
+  width: 100%;
+}
+
+.ds-card {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  cursor: pointer;
+}
+
+.ds-card-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #121216;
+  transition: transform 240ms var(--ds-ease), box-shadow 220ms ease;
+}
+
+.ds-card:hover .ds-card-media {
+  transform: translateY(-2px);
+}
+
+.ds-card.is-selected .ds-card-media {
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.88);
+}
+
+.ds-card.is-light-synced .ds-card-media {
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.55);
+}
+
+.ds-thumb-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.ds-thumb-wrap.is-mono .ds-thumb-media {
+  filter: grayscale(1) contrast(1.14);
+}
+
+.ds-thumb-media {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ds-thumb-video {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.ds-thumb-video.is-live {
+  opacity: 1;
+}
+
+.ds-card-media .fh-arm-vf-svg,
+.ds-lb-hero .fh-arm-vf-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0.9;
+}
+
+/* 光影匹配无框微光数字 */
+.ds-match-num {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 3;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.72);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+
+.ds-match-num.is-high {
+  color: #ffffff;
+  font-weight: 650;
+}
+
+.ds-card-pick {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(8, 8, 10, 0.54);
+  color: rgba(255, 255, 255, 0.9);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  backdrop-filter: blur(10px);
+  transition: opacity 150ms ease, background-color 150ms ease, transform 150ms ease;
+}
+
+.ds-card:hover .ds-card-pick,
+.ds-card-pick.is-selected {
+  opacity: 1;
+}
+
+.ds-card-pick.is-selected {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #070709;
+}
+
+.ds-swatch-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+}
+
+/* 居中片名（15.5px 大一号字号 + 24px 行高配合 16:9 精确 3×2 视口锁） */
+.ds-card-title {
+  height: 24px;
+  line-height: 24px;
+  text-align: center;
+  font-size: 15.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.84);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+  transition: color 160ms ease;
+}
+
+.ds-card:hover .ds-card-title,
+.ds-card.is-selected .ds-card-title {
+  color: #ffffff;
+}
+
+.ds-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ds-empty-reset {
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+/* ==================== 6. 模态框内切换式 L3 沉浸详情（不再叠套独立浮层） ==================== */
+.ds-l3-inline {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #0e0e11;
+}
+
+.ds-l3-head {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  right: 16px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.ds-l3-head button {
+  pointer-events: auto;
+}
+
+.ds-l3-back {
+  height: 34px;
+  padding: 0 15px 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(8, 8, 10, 0.48);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.ds-l3-back:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.ds-lb-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(8, 8, 10, 0.48);
+  color: rgba(255, 255, 255, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.ds-lb-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.ds-lb-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.ds-lb-body::-webkit-scrollbar {
+  display: none;
+}
+
+/* 1. 全幅电影 Hero（精确复刻 fh-arm-ed-hero） */
+.ds-lb-hero {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 46px 48px 34px;
+  overflow: hidden;
+  background: #101014;
+}
+
+.ds-lb-hero-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.ds-lb-hero-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 68% 58% at 50% 50%, rgba(6, 6, 9, 0.36) 0%, rgba(6, 6, 9, 0.08) 65%, rgba(6, 6, 9, 0.18) 100%),
+    linear-gradient(180deg, rgba(6, 6, 9, 0.16) 0%, rgba(6, 6, 9, 0.06) 42%, rgba(8, 8, 10, 0.22) 80%, rgba(10, 10, 12, 0.48) 100%);
+}
+
+.ds-lb-hero-content {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  max-width: 640px;
+}
+
+.ds-lb-title {
+  margin: 0;
+  font-size: clamp(34px, 3.6vw, 42px);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.16;
+  color: #ffffff;
+  text-shadow: 0 2px 24px rgba(0, 0, 0, 0.68);
+}
+
+.ds-lb-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14.5px;
+  color: rgba(255, 255, 255, 0.78);
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.72);
+}
+
+.ds-lb-meta i {
+  font-style: normal;
+  opacity: 0.45;
+}
+
+.ds-lb-swatch {
+  display: flex;
+  width: 164px;
+  height: 6px;
+  border-radius: 99px;
+  overflow: hidden;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
+}
+
+.ds-lb-swatch span {
+  flex: 1;
+}
+
+.ds-lb-desc {
+  margin: 0;
+  max-width: 620px;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 450;
+  line-height: 1.82;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 14px rgba(0, 0, 0, 0.74);
+}
+
+/* 液态玻璃主操作按钮 */
+.ds-lb-apply {
+  position: relative;
+  margin-top: 24px;
+  height: 48px;
+  padding: 0 32px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: 0.015em;
+  color: #ffffff;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.34);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05));
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  backdrop-filter: blur(18px) saturate(185%);
+  -webkit-backdrop-filter: blur(18px) saturate(185%);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.44),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.24),
+    0 18px 40px rgba(0, 0, 0, 0.34);
+  cursor: pointer;
+  transition: transform 220ms var(--ds-ease), background 200ms ease, border-color 200ms ease, color 160ms ease;
+}
+
+.ds-lb-apply:hover {
+  transform: translateY(-1.5px) scale(1.02);
+  border-color: rgba(255, 255, 255, 0.44);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.09));
+}
+
+.ds-lb-apply.is-selected {
+  color: #08080a;
+  text-shadow: none;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.94), rgba(236, 240, 246, 0.86));
+  border-color: rgba(255, 255, 255, 0.95);
+}
+
+.ds-lb-scroll-cue {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  z-index: 4;
+  transform: translateX(-50%);
+  border: none;
+  background: transparent;
+  padding: 8px 14px;
+  cursor: pointer;
+  transition: opacity 240ms var(--ds-ease), transform 240ms var(--ds-ease);
+}
+
+.ds-lb-scroll-cue.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(6px);
+}
+
+.ds-lb-scroll-bar {
+  display: block;
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.64);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.42);
+  transition: width 200ms var(--ds-ease), background-color 180ms ease;
+}
+
+.ds-lb-scroll-cue:hover .ds-lb-scroll-bar {
+  width: 46px;
+  background: #ffffff;
+}
+
+/* 2. 下方无框纯粹参考图集 */
+.ds-lb-gallery {
+  padding: 28px 26px 32px;
+  background: #0e0e11;
+}
+
+.ds-lb-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ds-lb-demo {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #151519;
+}
+
+.ds-lb-demo-ref {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(8, 8, 10, 0.64);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  backdrop-filter: blur(8px);
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+.ds-lb-demo:hover .ds-lb-demo-ref,
+.ds-lb-demo-ref.is-active {
+  opacity: 1;
+}
+
+.ds-lb-demo-ref.is-active {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #070709;
+}
+
+/* ==================== 7. 响应式适配 ==================== */
+@media (max-width: 960px) {
+  .ds-sidebar {
+    width: 290px;
+  }
+  .ds-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .ds-lb-gallery-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .ds-body {
+    flex-direction: column;
+  }
+  .ds-sidebar {
+    width: 100%;
+    max-height: 44vh;
+  }
+  .ds-main {
+    padding: 14px;
+  }
+}

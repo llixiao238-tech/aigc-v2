@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { AnimatePresence, animate, motion, useMotionValue } from 'motion/react'
 import { api } from '../../../api/client'
@@ -6,8 +7,7 @@ import { deleteMemoryItem } from '../../../api/personalization'
 import { usePersonalizationStore } from '../../../stores/personalizationStore'
 import { attachFlowAudioConsumer, type FlowAudioEngine } from '../../workspace/flow/flowAudioEngine'
 import { buildAsrHotwordCorpus } from '../../workspace/flow/flowTurnDetector'
-import { FLOW_LLM_PRESETS } from '../../workspace/flow/flowTypes'
-import { findToolById } from '../../workspace/atomicTools'
+import { FLOW_LLM_PRESETS, type FlowAutonomyMode } from '../../workspace/flow/flowTypes'
 import { useCanvasFlowStore } from '../stores/canvasFlowStore'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
@@ -18,16 +18,22 @@ import {
   type FlowOrbMood,
   SculptCheckIcon,
   SculptCloseIcon,
-  SculptMicIcon,
   SculptSendIcon,
-  SculptSparkIcon,
   SculptStopIcon,
   SculptTrashIcon,
 } from './FlowSculptIcons'
 
+const COLLAB_MODE_META: Record<
+  FlowAutonomyMode,
+  { label: string; whisper: string; order: number }
+> = {
+  sync: { label: '默契', whisper: '适应你的关注点提问', order: 0 },
+  director: { label: '导演', whisper: '每步先与你对齐', order: 1 },
+  ok: { label: 'OK', whisper: '放手交给我自主推进', order: 2 },
+}
+const COLLAB_MODE_ORDER: FlowAutonomyMode[] = ['sync', 'director', 'ok']
+
 const AUTO_COLLAPSE_MS = 3200
-const DROWSY_AFTER_MS = 16000
-const SLEEP_AFTER_MS = 24000
 const DRAG_THRESHOLD_PX = 6
 const CENTER_MAGNET_PX = 14
 const EXPANDED_SHEET_W = 560
@@ -71,21 +77,30 @@ function PersonalizationGlyph({ active = true, size = 14 }: { active?: boolean; 
   )
 }
 
-interface Props {
-  projectId: number | null
+/** 极简雕塑对话展开图标（替代原自由麦切换位） */
+function SheetToggleGlyph({ open = false, size = 16 }: { open?: boolean; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M5.5 7.2A3.2 3.2 0 0 1 8.7 4h6.6a3.2 3.2 0 0 1 3.2 3.2v5.4a3.2 3.2 0 0 1-3.2 3.2h-4.4l-3.4 2.8c-.45.37-1.12.05-1.12-.53v-2.27H8.7A3.2 3.2 0 0 1 5.5 12.6V7.2Z"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+        fill={open ? 'currentColor' : 'none'}
+        fillOpacity={open ? 0.14 : 0}
+      />
+      <path
+        d="M9.4 9.1h5.2M9.4 12h3.4"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
 }
 
-/** 独立订阅 20Hz 声压的叶子组件，彻底隔离高频重渲染 */
-function MicLevelHalo() {
-  const micLevel = useCanvasFlowStore((s) => s.micLevel)
-  const scale = 1 + Math.min(0.45, micLevel * 0.9)
-  return (
-    <span
-      className="fc-mic-halo"
-      aria-hidden="true"
-      style={{ transform: `scale(${scale.toFixed(2)})` }}
-    />
-  )
+interface Props {
+  projectId: number | null
 }
 
 /**
@@ -96,6 +111,7 @@ function MicLevelHalo() {
  */
 export default function FlowVoiceStage({ projectId }: Props) {
   const llmPresetId = useCanvasFlowStore((s) => s.llmPresetId)
+  const autonomyMode = useCanvasFlowStore((s) => s.autonomyMode)
   const asrEngine = useCanvasFlowStore((s) => s.asrEngine)
   const wsStatus = useCanvasFlowStore((s) => s.wsStatus)
   const debugOpen = useCanvasFlowStore((s) => s.debugOpen)
@@ -114,6 +130,7 @@ export default function FlowVoiceStage({ projectId }: Props) {
 
   const setConfig = useCanvasFlowStore((s) => s.setConfig)
   const setLlmPresetId = useCanvasFlowStore((s) => s.setLlmPresetId)
+  const cycleAutonomyMode = useCanvasFlowStore((s) => s.cycleAutonomyMode)
   const setWsStatus = useCanvasFlowStore((s) => s.setWsStatus)
   const setStatus = useCanvasFlowStore((s) => s.setStatus)
   const setMicLevel = useCanvasFlowStore((s) => s.setMicLevel)
@@ -133,6 +150,10 @@ export default function FlowVoiceStage({ projectId }: Props) {
   const refreshPersonalAll = usePersonalizationStore((s) => s.refreshAll)
 
   const [tastePopOpen, setTastePopOpen] = useState(false)
+  const [modeHovered, setModeHovered] = useState(false)
+  const [modeWhisperVisible, setModeWhisperVisible] = useState(false)
+  const [modeSwitchTick, setModeSwitchTick] = useState(0)
+  const modeWhisperTimerRef = useRef<number | null>(null)
   const [captureRowId, setCaptureRowId] = useState<string | null>(null)
   const [captureDraft, setCaptureDraft] = useState('')
   const [captureSaving, setCaptureSaving] = useState(false)
@@ -145,11 +166,10 @@ export default function FlowVoiceStage({ projectId }: Props) {
   const savedMemTimersRef = useRef<Record<string, number>>({})
   const tasteEnabled = projectId != null ? !Boolean(mutedByProject[projectId]) : true
 
-  const [micActive, setMicActive] = useState(false)
   const [textInput, setTextInput] = useState('')
   const [pttDown, setPttDown] = useState(false)
+  const [liveInputSource, setLiveInputSource] = useState<'voice' | 'text'>('voice')
   const [confirmBusy, setConfirmBusy] = useState(false)
-  const [sleepPhase, setSleepPhase] = useState<'awake' | 'drowsy' | 'sleeping' | 'waking'>('awake')
   const [isDraggingDock, setIsDraggingDock] = useState(false)
   const [dragLook, setDragLook] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
   const [lockShellW, setLockShellW] = useState(false)
@@ -160,8 +180,6 @@ export default function FlowVoiceStage({ projectId }: Props) {
 
   const projectIdRef = useRef<number | null>(projectId)
   projectIdRef.current = projectId
-  const micActiveRef = useRef(micActive)
-  micActiveRef.current = micActive
   const hoveredNodeIdRef = useRef<string | null>(useCanvasUiStore.getState().hoveredNodeId)
   const confirmBusyRef = useRef(false)
   const pttHeldRef = useRef(false)
@@ -171,36 +189,17 @@ export default function FlowVoiceStage({ projectId }: Props) {
   const agentBarRef = useRef<HTMLDivElement>(null)
   const shellRef = useRef<HTMLDivElement>(null)
   const barInnerRef = useRef<HTMLDivElement>(null)
-  const collapsedWRef = useRef<number>(198)
+  const collapsedWRef = useRef<number>(154)
   const prevOpenRef = useRef(transcriptOpen)
   const shellAnimRef = useRef<ReturnType<typeof animate> | null>(null)
   const lockSafetyTimerRef = useRef<number | null>(null)
   const pttSafetyTimerRef = useRef<number | null>(null)
-  const wakeTimerRef = useRef<number | null>(null)
+  const dockDragCleanupRef = useRef<(() => void) | null>(null)
   const didDragRef = useRef(false)
   const savedDockXRef = useRef(0)
-  const sleepPhaseRef = useRef(sleepPhase)
-  sleepPhaseRef.current = sleepPhase
   const dockX = useMotionValue(0)
   const dockY = useMotionValue(0)
-  const shellW = useMotionValue(198)
-
-  const wakeFlow = useCallback((withBounce = true) => {
-    const cur = sleepPhaseRef.current
-    if (wakeTimerRef.current != null) {
-      window.clearTimeout(wakeTimerRef.current)
-      wakeTimerRef.current = null
-    }
-    if (withBounce && (cur === 'sleeping' || cur === 'drowsy')) {
-      setSleepPhase('waking')
-      wakeTimerRef.current = window.setTimeout(() => {
-        setSleepPhase('awake')
-        wakeTimerRef.current = null
-      }, 520)
-    } else if (cur !== 'awake') {
-      setSleepPhase('awake')
-    }
-  }, [])
+  const shellW = useMotionValue(154)
 
   useEffect(() => {
     hoveredNodeIdRef.current = useCanvasUiStore.getState().hoveredNodeId
@@ -244,9 +243,18 @@ export default function FlowVoiceStage({ projectId }: Props) {
     const coord = coordRef.current!
     coord.bindClearSessionHook()
     const { engine, detach } = attachFlowAudioConsumer({
-      onSpeechStart: () => coord.handleSpeechStart(),
-      onInterim: (full, onset, stable, stash) => coord.handleInterim(full, onset, stable, stash),
-      onFinal: (text, onset, release) => coord.handleFinal(text, onset, release, 'voice'),
+      onSpeechStart: () => {
+        setLiveInputSource('voice')
+        coord.handleSpeechStart()
+      },
+      onInterim: (full, onset, stable, stash) => {
+        setLiveInputSource('voice')
+        coord.handleInterim(full, onset, stable, stash)
+      },
+      onFinal: (text, onset, release) => {
+        setLiveInputSource('voice')
+        coord.handleFinal(text, onset, release, 'voice')
+      },
       onLevel: (lvl) => setMicLevel(lvl),
       getCorpusText: () => {
         const nodeTitles = useCanvasGraphStore.getState().nodes.map((n) => n.title)
@@ -254,9 +262,8 @@ export default function FlowVoiceStage({ projectId }: Props) {
         return buildAsrHotwordCorpus(nodeTitles, materialTitles)
       },
       onError: (msg) => {
-        const wasUsingMic = micActiveRef.current || pttHeldRef.current
-        if (micActiveRef.current) setMicActive(false)
-        // 仅在用户主动开麦/按住说且非文本指令执行期展示语音错误，杜绝后台预热 ASR 1007 断连误劫持 Flow 字幕
+        const wasUsingMic = pttHeldRef.current
+        // 仅在用户主动按住说且非文本指令执行期展示语音错误，杜绝后台预热 ASR 断连误弹提示
         if (!wasUsingMic || coord.isTextTurnActive()) return
         setErrorText(msg)
       },
@@ -271,34 +278,47 @@ export default function FlowVoiceStage({ projectId }: Props) {
     }
   }, [setErrorText, setMicLevel, setWsStatus])
 
+  // 项目切换或画布节点/素材标题变化时，防抖同步热词词表到已就绪的 ASR 会话（零重渲染）
+  useEffect(() => {
+    let timer: number | null = null
+    let lastSig = ''
+    let prevNodes = useCanvasGraphStore.getState().nodes
+    let prevMaterials = useCanvasVaultStore.getState().materials
+
+    const checkAndSync = (force = false) => {
+      const nodes = useCanvasGraphStore.getState().nodes
+      const materials = useCanvasVaultStore.getState().materials
+      if (!force && nodes === prevNodes && materials === prevMaterials) return
+      prevNodes = nodes
+      prevMaterials = materials
+      let sig = `${projectId ?? ''}|`
+      for (let i = 0; i < nodes.length; i++) sig += `${nodes[i].title}\x1f`
+      sig += '|'
+      for (let i = 0; i < materials.length; i++) sig += `${materials[i].title}\x1f`
+      if (sig === lastSig) return
+      lastSig = sig
+      if (timer != null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        timer = null
+        audioRef.current?.syncHotwordCorpus()
+      }, 500)
+    }
+
+    checkAndSync(true)
+    const unsubGraph = useCanvasGraphStore.subscribe(() => checkAndSync(false))
+    const unsubVault = useCanvasVaultStore.subscribe(() => checkAndSync(false))
+    return () => {
+      unsubGraph()
+      unsubVault()
+      if (timer != null) window.clearTimeout(timer)
+    }
+  }, [projectId])
+
   useEffect(() => {
     if (transcriptOpen) {
       listEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
   }, [history.length, transcriptOpen])
-
-  const toggleHandsFree = useCallback(async () => {
-    const engine = audioRef.current
-    if (!engine) return
-    wakeFlow(true)
-    setErrorText(null)
-    if (micActive) {
-      engine.stopHandsFree()
-      engine.setSoftMuted(true)
-      setMicActive(false)
-      setStatus('idle')
-      return
-    }
-    try {
-      engine.setSoftMuted(false)
-      await engine.startHandsFree()
-      setMicActive(true)
-      setStatus('listening')
-    } catch (e: any) {
-      setErrorText(e?.message || '无法启动麦克风')
-      setMicActive(false)
-    }
-  }, [micActive, setErrorText, setStatus, wakeFlow])
 
   const handlePttDown = useCallback(async () => {
     const engine = audioRef.current
@@ -307,8 +327,8 @@ export default function FlowVoiceStage({ projectId }: Props) {
       window.clearTimeout(pttSafetyTimerRef.current)
       pttSafetyTimerRef.current = null
     }
-    wakeFlow(true)
     setErrorText(null)
+    setLiveInputSource('voice')
     pttHeldRef.current = true
     setPttDown(true)
     try {
@@ -322,7 +342,7 @@ export default function FlowVoiceStage({ projectId }: Props) {
       pttHeldRef.current = false
       setPttDown(false)
     }
-  }, [setErrorText, setStatus, wakeFlow])
+  }, [setErrorText, setStatus])
 
   const handlePttUp = useCallback(() => {
     if (!pttHeldRef.current && !pttDown) return
@@ -333,19 +353,18 @@ export default function FlowVoiceStage({ projectId }: Props) {
     if (pttSafetyTimerRef.current != null) window.clearTimeout(pttSafetyTimerRef.current)
     pttSafetyTimerRef.current = window.setTimeout(() => {
       const f = useCanvasFlowStore.getState()
-      if (f.status === 'listening' && !micActiveRef.current) {
+      if (f.status === 'listening') {
         f.setStatus('idle')
       }
       pttSafetyTimerRef.current = null
     }, 1400)
   }, [pttDown])
 
-  // T 键按住说话快捷键（自动避开文本输入与自由麦态）
+  // T 键按住说话快捷键 + 窗口失焦释放（同时兜底鼠标按住 PTT 与键盘长按 T）
   const pttKeyHeldRef = useRef(false)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'KeyT' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
-      if (micActive) return
       const target = e.target as HTMLElement | null
       if (target?.closest('input, textarea, select, [contenteditable]')) return
       e.preventDefault()
@@ -354,28 +373,44 @@ export default function FlowVoiceStage({ projectId }: Props) {
         void handlePttDown()
       }
     }
-    const releaseKey = () => {
-      if (!pttKeyHeldRef.current) return
+    const releasePtt = () => {
       pttKeyHeldRef.current = false
-      handlePttUp()
+      if (pttHeldRef.current) {
+        handlePttUp()
+      }
     }
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'KeyT') releaseKey()
+      if (e.code === 'KeyT' && pttKeyHeldRef.current) {
+        pttKeyHeldRef.current = false
+        handlePttUp()
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
-    window.addEventListener('blur', releaseKey)
+    window.addEventListener('blur', releasePtt)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
-      window.removeEventListener('blur', releaseKey)
+      window.removeEventListener('blur', releasePtt)
     }
-  }, [micActive, handlePttDown, handlePttUp])
+  }, [handlePttDown, handlePttUp])
+
+  // 标签页隐藏时自动释放按住说（隐私保护 + 零静音计费）
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden && pttHeldRef.current) {
+        pttKeyHeldRef.current = false
+        handlePttUp()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [handlePttUp])
 
   const sendCommand = (text: string) => {
     const clean = text.trim()
     if (!clean) return
-    wakeFlow(true)
+    setLiveInputSource('text')
     coordRef.current?.handleFinal(clean, performance.now(), performance.now(), 'text')
   }
 
@@ -394,7 +429,7 @@ export default function FlowVoiceStage({ projectId }: Props) {
     f.setPendingConfirm(null)
     f.setDangerPreviewIds([])
     f.setReadyRunIds([])
-    f.setStatus(micActiveRef.current ? 'listening' : 'idle')
+    f.setStatus('idle')
     pc.onCancel?.()
     return true
   }, [])
@@ -409,7 +444,7 @@ export default function FlowVoiceStage({ projectId }: Props) {
     f.setPendingConfirm(null)
     f.setDangerPreviewIds([])
     f.setReadyRunIds([])
-    f.setStatus(micActiveRef.current ? 'listening' : 'idle')
+    f.setStatus('idle')
     try {
       const result = expectedPc.onConfirm() as unknown
       if (result && typeof (result as Promise<unknown>).finally === 'function') {
@@ -437,6 +472,9 @@ export default function FlowVoiceStage({ projectId }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
+      const ui = useCanvasUiStore.getState()
+      // 上层全屏审看/对比/空间精修弹窗打开时，Esc 仅用于关弹窗，绝不误刹停进行中的 Flow 回合
+      if (ui.heroPreviewNodeId || ui.heroCompareNodeIds.length >= 2 || ui.spatialEditorNodeId) return
       const f = useCanvasFlowStore.getState()
       if (f.pendingConfirm) {
         e.preventDefault()
@@ -465,7 +503,7 @@ export default function FlowVoiceStage({ projectId }: Props) {
         e.preventDefault()
         f.setAgentReply('')
         f.setCandidateBadges({})
-        f.setStatus(micActiveRef.current ? 'listening' : 'idle')
+        f.setStatus('idle')
       }
     }
     window.addEventListener('keydown', onKey)
@@ -473,8 +511,12 @@ export default function FlowVoiceStage({ projectId }: Props) {
   }, [cancelActiveConfirm])
 
   const hasUserText = Boolean(userLiveText)
-  const showFloatingUserRibbon = !transcriptOpen && (status === 'listening' || pttDown) && hasUserText
-  const isConversing = showFloatingUserRibbon || Boolean(displayAgentText)
+  const showInlineUserTranscript =
+    !transcriptOpen &&
+    hasUserText &&
+    liveInputSource !== 'text' &&
+    (status === 'listening' || pttDown)
+  const isConversing = showInlineUserTranscript || Boolean(displayAgentText)
 
   // 展开/收起同步首帧驱动 shellW（useLayoutEffect 仅监听 transcriptOpen，彻底根除中途切麦/缩放卡死 lockShellW）
   const openSheetW = Math.min(EXPANDED_SHEET_W, viewportSize.w - 116)
@@ -501,7 +543,7 @@ export default function FlowVoiceStage({ projectId }: Props) {
     }
 
     if (transcriptOpen) {
-      const startW = barInnerRef.current?.offsetWidth || collapsedWRef.current || 198
+      const startW = barInnerRef.current?.offsetWidth || collapsedWRef.current || 154
       if (startW >= 100 && startW <= 360) collapsedWRef.current = startW
       shellW.set(startW)
       setLockShellW(true)
@@ -517,14 +559,7 @@ export default function FlowVoiceStage({ projectId }: Props) {
     } else {
       const curOpenW = openSheetWRef.current
       const startW = shellRef.current?.offsetWidth || curOpenW
-      const baseCollapsedW = micActiveRef.current
-        ? Math.max(114, collapsedWRef.current)
-        : Math.max(204, collapsedWRef.current)
-      const fs = useCanvasFlowStore.getState()
-      const activeText =
-        fs.errorText || fs.agentReply || (fs.status === 'thinking' ? fs.workStage || '思考中' : '')
-      const textExtraW = activeText ? Math.min(264, Math.max(76, activeText.length * 14 + 34)) : 0
-      const safeCollapsedW = Math.min(curOpenW, baseCollapsedW + textExtraW)
+      const safeCollapsedW = Math.min(curOpenW, Math.max(146, collapsedWRef.current))
       shellW.set(startW)
       setLockShellW(true)
       let finished = false
@@ -566,42 +601,37 @@ export default function FlowVoiceStage({ projectId }: Props) {
   }, [transcriptOpen, openSheetW, shellW])
 
   useEffect(() => {
-    if (transcriptOpen || lockShellW || displayAgentText) return
+    if (transcriptOpen || lockShellW || showInlineUserTranscript) return
     const w = barInnerRef.current?.offsetWidth
     if (w && w >= 100 && w <= 340) {
       collapsedWRef.current = w
     }
-  }, [transcriptOpen, lockShellW, micActive, status, queuedCount, displayAgentText])
+  }, [transcriptOpen, lockShellW, status, queuedCount, showInlineUserTranscript])
 
-  // 计算当前视口允许的水平拖拽安全边界（收起态左右直抵 20px 屏幕边距，展开态避开左工具轨）
+  // 计算当前视口允许的水平拖拽安全边界（默认锚点位于右下角 right: 24px，向左最大可拖至避开左侧工具轨）
   const getDockBoundsX = useCallback(
     (forExpanded = transcriptOpen) => {
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1440
       const barW = forExpanded
         ? Math.min(EXPANDED_SHEET_W, vw - 116)
-        : collapsedWRef.current || 198
+        : collapsedWRef.current || 154
       const leftPad = forExpanded ? 84 : 20
-      const rightPad = 20
-      const minX = Math.min(0, -(vw / 2 - leftPad - barW / 2))
-      const maxX = Math.max(0, vw / 2 - rightPad - barW / 2)
+      const rightPad = 24
+      const minX = Math.min(0, -(vw - leftPad - rightPad - barW))
+      const maxX = 0
       return { minX, maxX }
     },
     [transcriptOpen],
   )
 
-  // 对话态时自动归位标准阴阳排布；展开浮层时优雅内收不越界；收起后丝滑回到用户停靠位
+  // 展开浮层时优雅内收不越界；收起后稳稳回到用户停靠位（默认右下角 x = 0）
   useEffect(() => {
     if (isDraggingDock) return
-    let targetX = savedDockXRef.current
-    if (isConversing && !transcriptOpen) {
-      targetX = 0
-    } else if (transcriptOpen) {
-      const { minX, maxX } = getDockBoundsX(true)
-      targetX = Math.max(minX, Math.min(maxX, savedDockXRef.current))
-    }
+    const { minX, maxX } = getDockBoundsX(transcriptOpen)
+    const targetX = Math.max(minX, Math.min(maxX, savedDockXRef.current))
     const ctrl = animate(dockX, targetX, MORPH_SPRING)
     return () => ctrl.stop()
-  }, [isConversing, transcriptOpen, isDraggingDock, dockX, getDockBoundsX])
+  }, [transcriptOpen, isDraggingDock, dockX, getDockBoundsX])
 
   // 展开时自动聚焦输入框；收起时重置子浮层态
   useEffect(() => {
@@ -718,7 +748,7 @@ export default function FlowVoiceStage({ projectId }: Props) {
       setAgentReply('')
       setErrorText(null)
       setShowIndexBadges(false)
-      if (!micActive) setStatus('idle')
+      setStatus('idle')
     }, collapseMs)
     return () => window.clearTimeout(timer)
   }, [
@@ -726,7 +756,6 @@ export default function FlowVoiceStage({ projectId }: Props) {
     displayAgentText,
     status,
     pttDown,
-    micActive,
     pendingConfirm,
     userLiveText,
     userStableText,
@@ -740,47 +769,33 @@ export default function FlowVoiceStage({ projectId }: Props) {
     setStatus,
   ])
 
-  // 活体休眠状态机：静默 16s 进入犯困半阖眼，24s 歪头呼吸深度休眠；任意互动瞬间苏醒弹跳
-  const isFlowBusy =
-    isConversing ||
-    transcriptOpen ||
-    micActive ||
-    pttDown ||
-    isDraggingDock ||
-    Boolean(pendingConfirm) ||
-    status === 'thinking' ||
-    status === 'listening'
-
-  useEffect(() => {
-    if (isFlowBusy) {
-      wakeFlow(true)
-      return
-    }
-    if (sleepPhase === 'waking') return
-    if (sleepPhase === 'awake') {
-      const t = window.setTimeout(() => setSleepPhase('drowsy'), DROWSY_AFTER_MS)
-      return () => window.clearTimeout(t)
-    }
-    if (sleepPhase === 'drowsy') {
-      const t = window.setTimeout(
-        () => setSleepPhase('sleeping'),
-        Math.max(2000, SLEEP_AFTER_MS - DROWSY_AFTER_MS),
-      )
-      return () => window.clearTimeout(t)
-    }
-  }, [isFlowBusy, sleepPhase, wakeFlow])
-
   useEffect(() => {
     return () => {
+      dockDragCleanupRef.current?.()
       if (lockSafetyTimerRef.current != null) window.clearTimeout(lockSafetyTimerRef.current)
       if (shellAnimRef.current) {
         shellAnimRef.current.stop()
         shellAnimRef.current = null
       }
       if (pttSafetyTimerRef.current != null) window.clearTimeout(pttSafetyTimerRef.current)
-      if (wakeTimerRef.current != null) window.clearTimeout(wakeTimerRef.current)
+      if (modeWhisperTimerRef.current != null) window.clearTimeout(modeWhisperTimerRef.current)
     }
   }, [])
+
+  const handleCycleAutonomyMode = useCallback(() => {
+    if (didDragRef.current) {
+      didDragRef.current = false
+      return
+    }
+    cycleAutonomyMode()
+    setModeSwitchTick((n) => n + 1)
+    setModeWhisperVisible(true)
+    if (modeWhisperTimerRef.current != null) window.clearTimeout(modeWhisperTimerRef.current)
+    modeWhisperTimerRef.current = window.setTimeout(() => {
+      setModeWhisperVisible(false)
+      modeWhisperTimerRef.current = null
+    }, 1800)
+  }, [cycleAutonomyMode])
 
   // 拖拽调整 Flow 水平位置 + 垂直双曲阻尼橡皮筋弹性回弹
   const handleDockMouseDown = useCallback(
@@ -823,7 +838,6 @@ export default function FlowVoiceStage({ projectId }: Props) {
           started = true
           didDragRef.current = true
           setIsDraggingDock(true)
-          wakeFlow(true)
         }
         const { minX, maxX } = bounds
         const rawX = baseX + dx
@@ -847,10 +861,17 @@ export default function FlowVoiceStage({ projectId }: Props) {
         })
       }
 
-      const onUp = () => {
+      const cleanupDragListeners = () => {
         window.removeEventListener('mousemove', onMove)
         window.removeEventListener('mouseup', onUp)
         window.removeEventListener('blur', onUp)
+        if (dockDragCleanupRef.current === cleanupDragListeners) {
+          dockDragCleanupRef.current = null
+        }
+      }
+
+      const onUp = () => {
+        cleanupDragListeners()
         if (!started) return
 
         setIsDraggingDock(false)
@@ -858,12 +879,12 @@ export default function FlowVoiceStage({ projectId }: Props) {
 
         const { minX, maxX } = bounds
         let finalX = Math.max(minX, Math.min(maxX, dockX.get()))
-        // 接近画面中心 ±14px 时轻度磁吸归中
+        // 接近右下角默认位 ±14px 时轻度磁吸归位
         if (Math.abs(finalX) <= CENTER_MAGNET_PX) finalX = 0
 
         savedDockXRef.current = finalX
 
-        animate(dockX, isConversing && !transcriptOpen ? 0 : finalX, {
+        animate(dockX, finalX, {
           type: 'spring',
           stiffness: 420,
           damping: 30,
@@ -883,31 +904,62 @@ export default function FlowVoiceStage({ projectId }: Props) {
         }, 40)
       }
 
+      dockDragCleanupRef.current?.()
+      dockDragCleanupRef.current = cleanupDragListeners
       window.addEventListener('mousemove', onMove)
       window.addEventListener('mouseup', onUp)
       window.addEventListener('blur', onUp)
     },
-    [dockX, dockY, getDockBoundsX, isConversing, transcriptOpen, wakeFlow],
+    [dockX, dockY, getDockBoundsX, isConversing, transcriptOpen],
   )
 
-  // 计算当前 Flow 活体雕塑情绪态
+  // 计算当前 Flow 活体雕塑情绪态（取消休眠态，改由三种协作模式驱动专属待机律动）
   const orbMood: FlowOrbMood = isDraggingDock
     ? 'dragging'
     : status === 'thinking'
       ? 'thinking'
-      : status === 'listening' || pttDown || micActive
+      : status === 'listening' || pttDown
         ? 'listening'
-        : sleepPhase
+        : 'awake'
 
   // 展开态上部对话腔体尺寸与同态可逆变形状态
   const expandedUpperH = Math.max(420, Math.min(540, Math.round(viewportSize.h * 0.62)))
   const isClosingMorph = !transcriptOpen && lockShellW
   const isMorphActive = transcriptOpen || lockShellW
-  const showFloatingTalk = !transcriptOpen && !lockShellW && isConversing
-  const showOrbText = !transcriptOpen && !lockShellW && Boolean(displayAgentText)
+  const showTopIsland = !transcriptOpen && Boolean(displayAgentText)
+
+  const topIslandPortal =
+    typeof document !== 'undefined'
+      ? createPortal(
+          <div className="fc-top-flow-anchor">
+            <AnimatePresence>
+              {showTopIsland && (
+                <motion.button
+                  key="fc-top-flow-island"
+                  type="button"
+                  className={`fc-top-flow-island ${status === 'thinking' ? 'is-thinking' : ''} ${errorText ? 'is-error' : ''}`}
+                  initial={{ opacity: 0, y: -32, scale: 0.82 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -24, scale: 0.88 }}
+                  transition={{ type: 'spring', stiffness: 460, damping: 24, mass: 0.72 }}
+                  onClick={() => setTranscriptOpen(true)}
+                  title="点击展开对话"
+                >
+                  {(status === 'thinking' || Boolean(errorText)) && (
+                    <span className="fc-top-flow-dot" aria-hidden="true" />
+                  )}
+                  <span className="fc-top-flow-text">{displayAgentText}</span>
+                </motion.button>
+              )}
+            </AnimatePresence>
+          </div>,
+          document.body,
+        )
+      : null
 
   return (
     <div className={`fc-voice-stage ${brightVideoUnderDock ? 'is-bright-bg' : ''}`}>
+      {topIslandPortal}
       {/* 1. 安全确认闸门浮动条 */}
       <AnimatePresence>
         {pendingConfirm && (
@@ -969,34 +1021,8 @@ export default function FlowVoiceStage({ projectId }: Props) {
         </div>
       )}
 
-      {/* 3. 一体化液态变形 Flow 底栏与展开浮层（从 Flow 自身向上拓展，底栏无缝拉长成输入槽） */}
-      <div className={`fc-voice-stack ${showFloatingTalk ? 'is-conversing' : ''}`}>
-        <AnimatePresence>
-          {!transcriptOpen && (status === 'listening' || pttDown) && hasUserText && (
-            <motion.div
-              key="fc-user-live"
-              className="fc-voice-row is-user"
-              initial={{ opacity: 0, y: 8, scale: 0.97 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 6, scale: 0.97 }}
-              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <div className="fc-user-ribbon">
-                <span className={`fc-wave ${status !== 'listening' ? 'is-settled' : ''}`} aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                <span>
-                  <span className="fc-speech-stable">{userStableText}</span>
-                  {userStashText && <span className="fc-speech-stash">{userStashText}</span>}
-                </span>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
+      {/* 3. 极简暗房底栏与展开浮层：收起态无常驻白球，用户字幕内联麦控胶囊，Flow 形象仅现身于展开栏顶部 */}
+      <div className="fc-voice-stack">
         <div className="fc-voice-row is-agent">
           <motion.div
             layout
@@ -1008,11 +1034,10 @@ export default function FlowVoiceStage({ projectId }: Props) {
               className={`fc-dock-anchor ${isDraggingDock ? 'is-dragging' : ''} is-mood-${orbMood}`}
               style={{ x: dockX, y: dockY }}
               onMouseDown={handleDockMouseDown}
-              onMouseEnter={() => wakeFlow(true)}
             >
               <motion.div
                 ref={shellRef}
-                className={`fc-dock-shell ${transcriptOpen ? 'is-open' : ''} ${isClosingMorph ? 'is-closing' : ''}`}
+                className={`fc-dock-shell ${transcriptOpen ? 'is-open' : ''} ${isClosingMorph ? 'is-closing' : ''} is-mode-${autonomyMode}`}
                 role={transcriptOpen ? 'region' : undefined}
                 aria-label={transcriptOpen ? 'Flow 助手' : undefined}
                 style={lockShellW || transcriptOpen ? { width: shellW } : undefined}
@@ -1036,27 +1061,24 @@ export default function FlowVoiceStage({ projectId }: Props) {
                         style={{ height: expandedUpperH, width: openSheetW }}
                       >
                         <div className="fc-transcript-head">
-                          <div className="fc-agent-sheet-left">
-                            <span className="fc-agent-wordmark">flow</span>
-                          </div>
-
-                          <div className="fc-agent-sheet-right">
+                          {/* 左侧：个性化与清空记录合二为一 */}
+                          <div className="fc-sheet-head-side is-left">
                             <div ref={tastePopWrapRef} className="fc-taste-pop-wrap">
                               <button
                                 type="button"
-                                className={`fc-drawer-icon-btn ${!tasteEnabled ? 'is-taste-muted' : ''} ${tastePopOpen ? 'is-taste-open' : ''}`}
-                                title={tasteEnabled ? '本画布已启用品味' : '本画布已暂停品味'}
-                                aria-label="画布品味设置"
+                                className={`fc-drawer-icon-btn is-ghost ${!tasteEnabled ? 'is-taste-muted' : ''} ${tastePopOpen ? 'is-taste-open' : ''}`}
+                                title="个性化与对话管理"
+                                aria-label="个性化与对话管理"
                                 aria-expanded={tastePopOpen}
                                 onClick={() => setTastePopOpen((v) => !v)}
                               >
-                                <PersonalizationGlyph active={tasteEnabled} size={14} />
+                                <PersonalizationGlyph active={tasteEnabled} size={15} />
                               </button>
 
                               <AnimatePresence>
                                 {tastePopOpen && (
                                   <motion.div
-                                    className="fc-taste-pop"
+                                    className="fc-taste-pop is-align-left"
                                     initial={{ opacity: 0, y: -6, scale: 0.96 }}
                                     animate={{ opacity: 1, y: 0, scale: 1 }}
                                     exit={{ opacity: 0, y: -4, scale: 0.96 }}
@@ -1085,70 +1107,153 @@ export default function FlowVoiceStage({ projectId }: Props) {
                                       <span>管理个性化</span>
                                       <span aria-hidden="true">↗</span>
                                     </Link>
+                                    {history.length > 0 && (
+                                      <>
+                                        <div className="fc-taste-sep" />
+                                        <button
+                                          type="button"
+                                          className="fc-taste-action is-danger"
+                                          onClick={() => {
+                                            clearHistory()
+                                            setTastePopOpen(false)
+                                          }}
+                                        >
+                                          <span>清空对话记录</span>
+                                          <SculptTrashIcon size={12} />
+                                        </button>
+                                      </>
+                                    )}
                                   </motion.div>
                                 )}
                               </AnimatePresence>
                             </div>
+                          </div>
 
-                            {history.length > 0 && (
-                              <button
-                                type="button"
-                                className="fc-drawer-icon-btn"
-                                onClick={clearHistory}
-                                title="清空记录"
-                                aria-label="清空记录"
-                              >
-                                <SculptTrashIcon size={13} />
-                              </button>
-                            )}
+                          {/* 正中：纯白无外框 Flow 形象 + 当前协作模式，垂直居中于顶栏 */}
+                          <button
+                            type="button"
+                            className={`fc-mode-stage-btn is-mode-${autonomyMode}`}
+                            onClick={handleCycleAutonomyMode}
+                            onMouseEnter={() => setModeHovered(true)}
+                            onMouseLeave={() => setModeHovered(false)}
+                            title={`当前：${COLLAB_MODE_META[autonomyMode].label}模式（点击切换）`}
+                            aria-label={`协作模式：${COLLAB_MODE_META[autonomyMode].label}，点击切换`}
+                          >
+                            <motion.span
+                              key={`orb-bump-${modeSwitchTick}`}
+                              className={`fc-sheet-orb-wrap is-mood-${orbMood} is-mode-${autonomyMode}`}
+                              initial={modeSwitchTick > 0 ? { scale: 0.82, rotate: -12 } : false}
+                              animate={{ scale: 1, rotate: 0 }}
+                              transition={{ type: 'spring', stiffness: 480, damping: 20, mass: 0.65 }}
+                            >
+                              <FlowOrbMark
+                                size={30}
+                                variant="light"
+                                mood={orbMood}
+                                autonomyMode={autonomyMode}
+                                lookOffset={isDraggingDock ? dragLook : undefined}
+                              />
+                            </motion.span>
+
+                            <span className="fc-mode-stage-name-slot">
+                              <AnimatePresence mode="popLayout" initial={false}>
+                                <motion.span
+                                  key={autonomyMode}
+                                  className="fc-mode-stage-name"
+                                  initial={{ opacity: 0, y: 8, filter: 'blur(3px)' }}
+                                  animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                                  exit={{ opacity: 0, y: -8, filter: 'blur(3px)' }}
+                                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                                >
+                                  {COLLAB_MODE_META[autonomyMode].label}
+                                </motion.span>
+                              </AnimatePresence>
+                            </span>
+                          </button>
+
+                          {/* 右侧：极简关闭按钮 */}
+                          <div className="fc-sheet-head-side is-right">
                             <button
                               type="button"
-                              className="fc-drawer-icon-btn"
+                              className="fc-drawer-icon-btn is-ghost"
                               aria-label="收起"
                               onClick={() => setTranscriptOpen(false)}
                             >
-                              <SculptCloseIcon size={13} />
+                              <SculptCloseIcon size={14} />
                             </button>
+                          </div>
+
+                          {/* 往下探入对话区顶部的悬浮提示层：悬停 Flow 或切换模式后短暂浮现三点指示 + 居中微光文案 */}
+                          <div className="fc-mode-reveal-anchor" aria-live="polite">
+                            <AnimatePresence>
+                              {(modeHovered || modeWhisperVisible) && (
+                                <motion.span
+                                  key="fc-mode-dots-float"
+                                  className="fc-mode-dots"
+                                  aria-hidden="true"
+                                  initial={{ opacity: 0, y: -4 }}
+                                  animate={{ opacity: 1, y: 0 }}
+                                  exit={{ opacity: 0, y: -3 }}
+                                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                                >
+                                  {COLLAB_MODE_ORDER.map((m) => (
+                                    <span
+                                      key={m}
+                                      className={`fc-mode-dot ${m === autonomyMode ? 'is-active' : ''}`}
+                                    />
+                                  ))}
+                                </motion.span>
+                              )}
+                            </AnimatePresence>
+
+                            <AnimatePresence>
+                              {modeWhisperVisible && (history.length > 0 || hasUserText || displayAgentText) && (
+                                <motion.div
+                                  key={`whisper-${autonomyMode}`}
+                                  className="fc-mode-whisper"
+                                  initial={{ opacity: 0, y: -4 }}
+                                  animate={{ opacity: 1, y: 0 }}
+                                  exit={{ opacity: 0, y: -3 }}
+                                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                                >
+                                  {COLLAB_MODE_META[autonomyMode].whisper}
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
                           </div>
                         </div>
 
                         <div className="fc-transcript-list">
                           {history.length === 0 && !hasUserText && !displayAgentText ? (
-                            <div className="fc-agent-starters">
-                              <button
-                                type="button"
-                                className="fc-starter-chip"
-                                onClick={() => sendCommand('给我点灵感')}
-                              >
-                                <SculptSparkIcon size={12} />
-                                <span>灵感</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="fc-starter-chip"
-                                onClick={() => {
-                                  const t = findToolById('image.generate')
-                                  if (t) useCanvasGraphStore.getState().addToolNode(t, { openPanel: true })
-                                }}
-                              >
-                                <span>新建生图</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="fc-starter-chip"
-                                onClick={() => {
-                                  const t = findToolById('video.generate')
-                                  if (t) useCanvasGraphStore.getState().addToolNode(t, { openPanel: true })
-                                }}
-                              >
-                                <span>新建生视频</span>
-                              </button>
+                            <div className="fc-agent-empty">
+                              <AnimatePresence mode="wait">
+                                <motion.div
+                                  key={autonomyMode}
+                                  className="fc-agent-empty-inner"
+                                  initial={{ opacity: 0, y: 6 }}
+                                  animate={{ opacity: 1, y: 0 }}
+                                  exit={{ opacity: 0, y: -6 }}
+                                  transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                                >
+                                  <span className="fc-agent-empty-kicker">
+                                    {COLLAB_MODE_META[autonomyMode].label}模式
+                                  </span>
+                                  <p className="fc-agent-empty-whisper">
+                                    {COLLAB_MODE_META[autonomyMode].whisper}
+                                  </p>
+                                </motion.div>
+                              </AnimatePresence>
                             </div>
                           ) : (
                             <>
-                              {history.map((item) => {
+                              {history.map((item, idx) => {
                                 const isCapturing = captureRowId === item.id
                                 const savedEntry = savedMemByRow[item.id]
+                                const isLatest = idx === history.length - 1
+                                const isQuestion =
+                                  Boolean(item.reply) &&
+                                  isLatest &&
+                                  (status === 'clarifying' || /[？?]\s*$/.test(item.reply.trim()))
                                 return (
                                   <div key={item.id} className="fc-transcript-item">
                                     <div className="fc-transcript-u-row">
@@ -1221,8 +1326,13 @@ export default function FlowVoiceStage({ projectId }: Props) {
                                       </div>
                                     )}
 
-                                    {item.reply && <div className="fc-transcript-a">{item.reply}</div>}
-                                    <div className="fc-transcript-meta tabular">{item.time}</div>
+                                    {item.reply && (
+                                      <div
+                                        className={`fc-transcript-a ${isQuestion ? 'is-question' : ''}`}
+                                      >
+                                        {item.reply}
+                                      </div>
+                                    )}
                                   </div>
                                 )
                               })}
@@ -1236,7 +1346,11 @@ export default function FlowVoiceStage({ projectId }: Props) {
                                     </div>
                                   )}
                                   {displayAgentText && (
-                                    <div className="fc-transcript-a">{displayAgentText}</div>
+                                    <div
+                                      className={`fc-transcript-a is-live ${status === 'error' ? 'is-error' : ''}`}
+                                    >
+                                      {displayAgentText}
+                                    </div>
                                   )}
                                 </div>
                               )}
@@ -1261,41 +1375,7 @@ export default function FlowVoiceStage({ projectId }: Props) {
                   }}
                   transition={{ type: 'spring', stiffness: 360, damping: 34, mass: 0.78 }}
                 >
-                  {/* 左下角：纯白雕塑 Flow 活体球（常态黑球更大更饱满，字幕输出时自动微缩让纯白字幕框更醒目） */}
-                  <button
-                    type="button"
-                    className={`fc-agent-capsule ${showOrbText ? 'has-text' : ''} ${transcriptOpen ? 'is-open' : ''} is-mood-${orbMood}`}
-                    data-state={status}
-                    data-mood={orbMood}
-                    aria-expanded={transcriptOpen}
-                    aria-label={transcriptOpen ? '收起 Flow 助手' : '展开 Flow 助手'}
-                    onClick={() => {
-                      if (didDragRef.current) {
-                        didDragRef.current = false
-                        return
-                      }
-                      wakeFlow(true)
-                      toggleTranscriptOpen()
-                    }}
-                  >
-                    <span className="fc-mascot-ring">
-                      <FlowOrbMark
-                        size={44}
-                        variant="dark"
-                        mood={orbMood}
-                        lookOffset={isDraggingDock ? dragLook : undefined}
-                      />
-                      {orbMood === 'sleeping' && (
-                        <span className="fc-sleep-zzz" aria-hidden="true">
-                          <span className="fc-z-1">z</span>
-                          <span className="fc-z-2">Z</span>
-                        </span>
-                      )}
-                    </span>
-                    {showOrbText && <span className="fc-agent-text">{displayAgentText}</span>}
-                  </button>
-
-                  {/* 右侧：同一枚麦控浮岛顺势拉长成纯黑输入框，自由麦 & 按住说顺滑右移至发送钮左侧 */}
+                  {/* 极简一体化胶囊：原自由麦位置改为展开栏入口，按住说胶囊内联实时用户语音字幕 */}
                   <form
                     className={`fc-voice-ctrl-island ${transcriptOpen ? 'is-expanded' : ''} ${isMorphActive ? 'is-morphing' : ''}`}
                     onSubmit={(e) => {
@@ -1303,6 +1383,23 @@ export default function FlowVoiceStage({ projectId }: Props) {
                       submitText()
                     }}
                   >
+                    <button
+                      type="button"
+                      className={`fc-mic-orb is-sheet-toggle ${transcriptOpen ? 'is-active' : ''}`}
+                      onClick={() => {
+                        if (didDragRef.current) {
+                          didDragRef.current = false
+                          return
+                        }
+                        toggleTranscriptOpen()
+                      }}
+                      title={transcriptOpen ? '收起对话' : '展开对话'}
+                      aria-label={transcriptOpen ? '收起 Flow 对话' : '展开 Flow 对话'}
+                      aria-expanded={transcriptOpen}
+                    >
+                      <SheetToggleGlyph open={transcriptOpen} size={16} />
+                    </button>
+
                     <AnimatePresence initial={false}>
                       {transcriptOpen && (
                         <motion.div
@@ -1327,44 +1424,37 @@ export default function FlowVoiceStage({ projectId }: Props) {
                     <div className="fc-voice-ctrl-cluster">
                       <button
                         type="button"
-                        className={`fc-mic-orb ${micActive ? 'is-live' : ''}`}
-                        onClick={() => void toggleHandsFree()}
-                        title={micActive ? '关闭自由麦' : '开启自由麦'}
-                        aria-label={micActive ? '关闭自由麦' : '开启自由麦'}
-                        aria-pressed={micActive}
+                        className={`fc-ptt-pill ${pttDown ? 'is-live' : ''} ${transcriptOpen ? 'is-key-only' : ''} ${showInlineUserTranscript ? 'has-transcript' : ''}`}
+                        title="按住说 (长按 T)"
+                        aria-label={pttDown ? '松开发送' : '按住说 (长按 T)'}
+                        onMouseDown={() => void handlePttDown()}
+                        onMouseUp={handlePttUp}
+                        onMouseLeave={handlePttUp}
                       >
-                        {micActive && <MicLevelHalo />}
-                        {micActive ? (
-                          <span className="fc-wave is-compact" aria-hidden="true">
-                            <span />
-                            <span />
-                            <span />
+                        {transcriptOpen ? (
+                          <kbd className="fc-ptt-key is-solo" aria-hidden="true">T</kbd>
+                        ) : showInlineUserTranscript ? (
+                          <span className="fc-ptt-live-wrap">
+                            <span
+                              className={`fc-wave is-compact ${status !== 'listening' ? 'is-settled' : ''}`}
+                              aria-hidden="true"
+                            >
+                              <span />
+                              <span />
+                              <span />
+                            </span>
+                            <span className="fc-ptt-live-text">
+                              <span className="fc-speech-stable">{userStableText}</span>
+                              {userStashText && <span className="fc-speech-stash">{userStashText}</span>}
+                            </span>
                           </span>
                         ) : (
-                          <SculptMicIcon size={16} muted={false} />
+                          <>
+                            <span>{pttDown ? '松开发送' : '按住说'}</span>
+                            <kbd className="fc-ptt-key" aria-hidden="true">T</kbd>
+                          </>
                         )}
                       </button>
-
-                      {!micActive && (
-                        <button
-                          type="button"
-                          className={`fc-ptt-pill ${pttDown ? 'is-live' : ''} ${transcriptOpen ? 'is-key-only' : ''}`}
-                          title="按住说 (长按 T)"
-                          aria-label={pttDown ? '松开发送' : '按住说 (长按 T)'}
-                          onMouseDown={() => void handlePttDown()}
-                          onMouseUp={handlePttUp}
-                          onMouseLeave={handlePttUp}
-                        >
-                          {transcriptOpen ? (
-                            <kbd className="fc-ptt-key is-solo" aria-hidden="true">T</kbd>
-                          ) : (
-                            <>
-                              <span>{pttDown ? '松开发送' : '按住说'}</span>
-                              <kbd className="fc-ptt-key" aria-hidden="true">T</kbd>
-                            </>
-                          )}
-                        </button>
-                      )}
 
                       {(status === 'thinking' || queuedCount > 0) && (
                         <button

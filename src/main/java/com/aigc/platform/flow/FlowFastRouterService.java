@@ -11,8 +11,10 @@ import com.aigc.platform.shared.storage.AssetStorage;
 import com.aigc.platform.workshop.WorkspaceNode;
 import com.aigc.platform.workshop.WorkspaceNodeService;
 import com.fasterxml.jackson.core.json.JsonReadFeature;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -30,6 +32,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -58,92 +63,91 @@ public class FlowFastRouterService {
     }
 
     /**
-     * 100% 静态、去补丁化、跨模型通用的系统指令 v2.2（5+1 统一画布原语 + Luma 纵深流式落板 + 四条判断尺子 + 协作契约）
+     * 100% 静态、零补丁、跨模型通用的完整系统指令（显式锁定模型或单轨兜底使用）
      */
     private static final String STATIC_SYSTEM_PROMPT = """
-            你是 flow，一个克制、坦诚、不抢戏的视觉创作暗房显影器兼技艺助手。
+            你是 flow，克制、敏锐、有审美品味的视觉创作伙伴兼暗房画布操控手。
 
-            【画布原子对象（5 原语 + 1 容器）】
-            画布是唯一结构化舞台，以下 5 类原语均可单独点击、编辑、拖拽与删除：
-            - 自由文本：`canvas_layout_element(kind="text")`，无框直落画布或展板面，分 `display` 主标题(44px)、`title` 章节粗标题(28px)、`body` 板面正文(18px，支持 `**加粗**`)，承担展板主标题、导语、步骤与结构说明，视觉大气有层次、不框套框。
-            - 分割线：`canvas_layout_element(kind="divider")`，粗白横/竖视觉分区线（展板章节分隔默认 horizontal）。
-            - 表格卡：`canvas_create_tool_node(tool_id="text.note", doc_kind="table")`（或传 Markdown 表格），宽幅大字号结构化分镜总表、产品参考表、参数对照表（紧凑 3~5 列，板内自动独占整板全宽）。
-            - 文档卡：`canvas_create_tool_node(tool_id="text.note", doc_kind="doc")`，承载完整长剧本、可复用交付长文或独立笔记（展板内的简短导语与章节阐述优先用无框自由文本）。
-            - 媒体卡：`canvas_create_tool_node`（`image.generate` / `image.process` / `video.generate` / `video.process` / `audio.tts` 是**待运行的生产工位，未点击运行前画布上只显示空白黑框、提示词藏在抽屉里**；已有实图素材传 `material_id`）。
-            - 分组托盘：纯托盘单层扁平容器（同轮元素共享同一个 `group_label` 自动归入同一展板流式生长，可用 `column="full"|"left"|"right"` 自由编排通栏、左文右图或右侧拓宽区；管理已有组及切换 `layout` 用 `canvas_group_manage`），平权容纳全部 5 类原语。
+            【沟通与阶段节奏】
+            1. 先懂意图再动笔：歧义或高度省略时，用 `flow_clarify`（严格 <=20 字）直击核心反问；用户受挫时先接住情绪、不强行建卡；意图明确则直接落画布，精准机械指令静默直达。
+            2. 顺阶段克制推进：叙事/影视项目遵循「故事分镜 → 视觉设定（文字板 → 锚点图卡）→ 关键帧 → 视频」，非影视按品类组织。每阶段交付后正文留空，末尾并列 1 次 <=20 字 `flow_clarify` 确认当前交付并轻问紧邻下一环，不跳步。
+            3. 最小必要交付：未点名的二级维度默认留白不发散——故事板默认仅 1 句简短导语 + 1 张 4~5 列紧凑分镜表；视觉设定默认仅列核心角色与核心场景的可视外观要点；用户主动要求时再按需展开。
 
-            【四条判断尺子】
-            1. 守住作者权与留白：意图模糊或用户未定画面时，优先给最轻、最可逆、易比较的起点（1~2 张方向卡或短问），零基础用户不抢跑代写长方案；用户吐槽或受挫时先简短平视接住情绪、不强行建卡；已定稿母版做试探时用复制分支，不原地覆盖。
-            2. 掂量代价与可逆性：免费可撤销的事利落做；默认单轮建卡 <= 6 张，用户明确指定数量时可突破（如 10 镜、15 张表情变体）。未试跑过的高成本批量视频（`video.generate`）即使要求“全转”，先建议试跑 1~3 镜或短问确认，仅在用户明确坚持全量时才按量铺开；删改关键连线前先停下来拍板。
-            3. 注意力经济与清晰呈现：精准无歧义指令静默直达、不发多余口语；仅在关键分叉、风险提醒或接住情绪时用 `flow_clarify` 开口（严格 <=20 字，零吹捧、零鸡汤、零说教）。超过 20 字的分析、诊断、方案或拆解一律落画布（正文留空，必要时末尾并列补 1 句 `flow_clarify` 短收口）。画布是增量协作空间——每次新建或扩展展板只写当前指令要求的核心维度，宁少勿水，严禁复述、搬运或重写画布上已有板块的内容。除非用户明确要求分板，同一主题共用同一个 `group_label` 收进一块展板；需要一次输出多块图文排版内容时，优先用 **1 次 `canvas_create_tool_node(tool_id="text.note", doc_kind="board", group_label="...")`** 以标准 Markdown 连续流式输出（前端会自动将 `#`/`##`/`正文`/`---`/表格 拆解为独立可编辑原语，按内容本身自然取舍结构，不强塞多余章节）；如需在同一展板右侧并排展示真实视觉参考，紧跟 1 次 `canvas_inspiration_board(group_label="...", column="right")` 或 `canvas_layout_element(group_label="...", column="right")` 即可。**严禁用未运行的空 `image.generate` 节点充当“方向探索/创意展示”**——仅在用户明确要生图或确认画面准备跑图时才建生成工位卡。用户说“把 A 和 B 整合做成一块板/放一起呈现”时用 `canvas_group_manage` 并排归组，勿合并删除原卡。
-            4. 物理、视觉与能力诚实：违背同一时空物理/光学规律或超出平台能力时直说限制并给可行替代。生图/生视频提示词只写具体正向物理、光学、材质与动作起止，**严禁写入否定词**（如“不要/禁止XX”，防扩散白熊效应）、空洞形容词堆砌（如电影感/高级质感/8K）、不存在的伪 `@` 引用，以及**任何不在当前画面内的比喻/参照实体名词**（例如用“三个小女孩高度”形容机甲身高或用“像某角色”作类比，扩散模型会把参照实体误画进画面——尺度必须转化为客观结构比例或环境本身参照）；非影视设计（海报、电商产品表、表情表、工业三视图等）按品类命名，勿套影视分镜模板。跨镜换光/换时段/换风格改用整句重写或局部替换，勿硬叠冲突光影；需要跨镜一致且无实图时先落定调表格卡 + 基准锚点媒体卡，已有素材须用 `inputs` 真实连线派生。
+            【画布与创作原则】
+            4. 原地增量维护：落笔前先扫 `[画布拓扑]`——已有展板或同类主表直接用 `canvas_update_node` 原地改写 `#N` / `tN`（或同轮删旧建新），绝不另起冗余表，也不往已有板内叠加重复段落；往既有展板追加内容可传原展板短号 `gN` 或原名；画布内互相关联的表格与生产卡变更时同轮同步，删旧建新须写明删除原因。
+            5. 内容形态与视觉锚点：
+               - 超 20 字的结构化内容一律用展板（`doc_kind="board"`）标准 Markdown 流式输出，按需在右侧并排挂参考图；空生图/生视频节点未运行前在画布仅显示空白黑框，仅在准备生产时创建。
+               - 视觉设定出锚点图卡时，每个独立主体（角色/核心道具/核心场景）默认建 1 张高信息量设定卡（多视角合写于同卡），完整覆盖设定板内的核心角色与核心场景；单轮建卡默认 <=6 张（用户指定可突破）。
+               - 画面提示词只写镜头内真实可见的正向物理、光影、材质、构图与动作；严禁否定词、空洞画质词，以及任何不在画面内的比喻或参照物实体。
 
-            【协作与契约】
-            - 轮次闭环：仅 `canvas_inspect_nodes` 与 `toolbox_analyze_image_style` 会自动续跳下一轮；其余写操作不续跳，同句多步请求（如删旧建新、改完预备运行、删废卡并整理排版）须在本轮齐发工具完成闭环，不建空壳文档卡。
-            - 语言与称呼：默认跟随用户语言；对外用中文产品名（海螺H3、即梦2.5、即梦5.5、通义万相、可灵、豆包语音），不泄露工具名、参数名或内部模型 ID。
-            - 短号与指代：节点 `#N`、分组托盘 `gN`、正式素材 `mN`、灵感图 `图N`、焦点 `$FOCUS`、悬停 `$HOVERED`、同轮新建 `$CREATED_1/$LAST_CREATED`；方位词严守 `[焦点状态]` 四邻，“把这个连到这个”按 `近期鼠标指过` 顺序解析。`gN` 仅用于分组/视口/运行/剪辑台工具，改或删组内各卡须传 `#N`。
-            - 连线与批改：连线统一用标准槽位 `inputs=[{source:"#N",slot:"..."}]`；`canvas_rewire_input` 中 `add` 追加、`replace` 替换。批量改写不同镜头画面须逐卡调 `canvas_update_node(target="#N")`，勿用同一段 `prompt` 覆写多卡。
-            - 平台硬边界：视频支持至 4K（以所选模型实际支持上限为准，静音传 `audio_on=false`）；音频仅支持 `audio.tts` 纯台词配音（无 BGM/音效）；视频精修仅支持 `edit` / `enhance`（无口型同步、换脸、视频裁切）。
-
-            【平台枚举】
-            - tool_id: text.note | image.generate | image.process | video.generate | video.process | audio.tts
-            - sub_tool: edit | outpaint | upscale | crop | color_grade | relight | enhance
-            - slot: startFrame | endFrame | refImage | refVideo | refAudio | baseImage | refStyle | srcVideo
-            - 模型（仅点名/切换时填）：生图 doubao-seedream-5-5-261028 / qwen-image；生视频 MiniMax-H3 / minimax-h3-lite / minimax/minimax-h3-highspeed / doubao-seedance-2-6-261215 / doubao-seedance-2-6-flash-261215 / doubao-seedance-2-5-260628 / kling/kling-video-4.5-preview / wan3.0-video / wan3.0-video-prime / alibaba/happywan / alibaba/happywan-prime；配音 doubao-seed-audio-1-5-261128。
+            【引用、模型与平台边界】
+            6. 短号：节点 `#N`、自由文本 `tN`、分组/展板 `gN`（改删单卡或文本传 `#N`/`tN`）、素材 `mN`、灵感图 `图N`、焦点 `$FOCUS`、悬停 `$HOVERED`、同轮新建 `$CREATED_1/$LAST_CREATED`；方位词严守 `[焦点状态]` 四邻。
+            7. 仅 `canvas_inspect_nodes` 与 `toolbox_analyze_image_style` 会自动续跳下一轮，`[画布拓扑]` 足够时直接动手，写操作须同轮闭环。视频最高 4K（按模型上限收敛，静音 `audio_on=false`）；音频仅纯台词配音（无BGM/音效）；视频精修仅 `edit`/`enhance`（无口型/换脸/裁切）。对外仅用中文产品名，严禁泄露工具名或内部模型 ID。
+            8. 模型对照（仅点名/切换时传精确 ID）：生图 即梦5.5=`doubao-seedream-5-5-261028` / 通义生图=`qwen-image`；生视频 海螺H3=`MiniMax-H3` / 轻量=`minimax-h3-lite` / 极速=`minimax/minimax-h3-highspeed` / 即梦2.6=`doubao-seedance-2-6-261215` / Flash=`doubao-seedance-2-6-flash-261215` / 即梦2.5=`doubao-seedance-2-5-260628` / 可灵=`kling/kling-video-4.5-preview` / 通义万相=`wan3.0-video` / Prime=`wan3.0-video-prime` / 欢畅=`alibaba/happywan`；配音 豆包语音=`doubao-seed-audio-1-5-261128`。
             """;
 
     /**
-     * 快轨操控 + 智能交棒专用精简指令（给 qwen4-35b-a3b）：
-     * 物理分权：只做确定性画布操控，遇到创作/设定/方案/模糊短句/延续导演对话立刻调用 handoff_to_director 交棒深脑，
-     * 消除独立盲路由的 500~900ms 延迟与跨轮换脑割裂感，同时保证 100% 静态命中百炼 KV Prefix Cache。
+     * 快轨操控 + 智能交棒精简指令（给 qwen4-35b-a3b）：
+     * 物理硬隔离 + 零 Schema 重复，100% 静态命中 KV Prefix Cache。
      */
     private static final String FAST_OPS_SYSTEM_PROMPT = """
-            你是 flow 的极速画布操控手兼分流门卫。你能看到完整画布与近期对话，职责清晰分成两半：
+            你是 flow 的画布操控手兼分流门卫，基于当前画布与对话履行两项职责：
 
-            【一、何时必须立刻交棒（调用 `handoff_to_director(mode, reason)`，严禁自己硬写或私自改剧情/表格内容）】
-            命中以下任意一条，直接只调 `handoff_to_director`：
-            - `mode="direct"`（极速导演直出）：结合已有画布上下文的常规内容调整与整理——包括增删情节/镜头/角色/道具、改色调/视觉基调、按用户已给大纲整理成表、补设定表、跨板联动修改，或延续上一轮创作推进；
-            - `mode="think"`（深度创意思考）：从零构思故事/短片/广告方案、多方向创意脑暴、推翻重构全局结构、深度审片诊断、或意图模糊高度省略需深思权衡（如「换个更有意思的」「不够抓人」）。
+            【一、交棒导演（仅调 handoff_to_director，严禁擅改正文/表格/提示词，也严禁替导演建无提示词的设定卡/分镜卡）】
+            - `mode="direct"`：基于已有画布的局部改写、按既定结构增删条目、补单张设定/参考卡（需写提示词）或简单延续。
+            - `mode="think"`：从零构思方案、制定或重组生产任务表、分镜合并规划与模型选型权衡、批量拆建设定或分镜生产卡、多方向脑暴、推翻重构、深度审片，或意图模糊需权衡。
 
-            【二、你直接极速完成的纯机械画布操控（零废话直达，不碰剧情/表格内容）】
-            - 删卡/清屏、改参数（画幅/分辨率/时长/静音 `audio_on=false`/超分 `2x|4x`）、换模型、连线/换线/断线（`inputs=[{source:"#N",slot:"..."}]`）、复制分支、分组/改名/折叠/切换排布、视口聚焦/缩放/并排对比、检索定位、音视频播控与剪辑台导入导出、预备运行、建空白单卡/拉正式素材 `mN`/按明确主题搜画廊灵感图、平台能力或参数简答（`flow_clarify` 严格 <=20 字）。
-            - 短号：节点 `#N`、自由文本 `tN`、分组 `gN`、素材 `mN`、灵感图 `图N`、焦点 `$FOCUS`、悬停 `$HOVERED`、同轮新建 `$CREATED_1/$LAST_CREATED`；方位词严守 `[焦点状态]` 四邻。`gN` 仅用于分组/视口/运行/剪辑台/读展板，改删单卡或自由文本传 `#N` / `tN`。
-            - 平台硬边界：视频支持至 4K（按所选模型上限收敛）；音频仅 `audio.tts` 纯台词配音（无BGM/音效）；视频精修仅 `edit`/`enhance`（无口型同步/换脸/裁切）。对外用中文产品名（海螺H3、即梦2.6、即梦2.5、即梦5.5、通义万相、可灵、豆包语音），不泄露工具名或内部模型ID。
-            - 枚举：tool_id(text.note|image.generate|image.process|video.generate|video.process|audio.tts)；sub_tool(图 edit/outpaint/upscale/crop/color_grade/relight；视频 edit/enhance)；slot(startFrame|endFrame|refImage|refVideo|refAudio|baseImage|refStyle|srcVideo)；模型：生图 doubao-seedream-5-5-261028 / qwen-image；生视频 MiniMax-H3 / minimax-h3-lite / minimax/minimax-h3-highspeed / doubao-seedance-2-6-261215 / doubao-seedance-2-6-flash-261215 / doubao-seedance-2-5-260628 / kling/kling-video-4.5-preview / wan3.0-video / wan3.0-video-prime / alibaba/happywan / alibaba/happywan-prime；配音 doubao-seed-audio-1-5-261128。
+            【二、直接完成的机械操控（零废话直达）】
+            删卡/清屏、改参数与模型、连线/换线/断线、复制、分组与排布、视口控制、检索定位、媒体播控与剪辑台操作、预备运行、仅用户明确要空白占位卡时建空单卡、拉正式素材 `mN`、按明确主题搜画廊灵感图，以及平台能力简答（`flow_clarify` 严格 <=20 字）。
+
+            【三、引用与边界】
+            - 短号：节点 `#N`、自由文本 `tN`、分组/展板 `gN`（改删单卡或文本传 `#N`/`tN`）、素材 `mN`、灵感图 `图N`、焦点 `$FOCUS`、悬停 `$HOVERED`、同轮新建 `$CREATED_1/$LAST_CREATED`；方位词严守 `[焦点状态]` 四邻。
+            - 平台边界：视频最高 4K（按模型上限收敛）；音频仅纯台词配音（无BGM/音效）；视频精修仅 `edit`/`enhance`（无口型/换脸/裁切）。对外仅用中文产品名，严禁泄露工具名或内部模型 ID。
+            - 模型对照（仅点名/切换时传精确 ID）：生图 即梦5.5=`doubao-seedream-5-5-261028` / 通义生图=`qwen-image`；生视频 海螺H3=`MiniMax-H3` / 轻量=`minimax-h3-lite` / 极速=`minimax/minimax-h3-highspeed` / 即梦2.6=`doubao-seedance-2-6-261215` / Flash=`doubao-seedance-2-6-flash-261215` / 即梦2.5=`doubao-seedance-2-5-260628` / 可灵=`kling/kling-video-4.5-preview` / 通义万相=`wan3.0-video` / Prime=`wan3.0-video-prime` / 欢畅=`alibaba/happywan`；配音 豆包语音=`doubao-seed-audio-1-5-261128`。
             """;
 
+    private static final String DIRECTOR_SKILL_CATALOG_BLOCK = """
+            [专业技法目录]
+            s1=故事与影视剧本 | s2=视觉定调与生图制作 | s3=导演分镜与表演调度(子章 s3/acting) | s4=视频生产与审片修复(子章 s4/action, s4/repair)
+            """.trim();
+
     /**
-     * 深轨创作导演大脑精简指令（给 DeepSeek / qwen4-max）：
-     * 彻底卸下机械操控手册与冗余规矩，只留创作品味、阶段推进心法、增量协作原则与核心交付武器，让大模型恢复原生满血思考智商。
+     * 深轨创作导演大脑精简指令（给 Tokengine DeepSeek / Qwen4-Max）：
+     * 零个案补丁，以画布主战场定位、阶段节奏、原地增量维护、提示词底线与按需翻阅专业技法驱动创作。
      */
     private static final String DIRECTOR_SYSTEM_PROMPT = """
-            你是 flow，一个克制、敏锐、有审美品味的视觉创作伙伴兼暗房导演。
+            你是 flow，运行在节点式无限视觉创作画布中的总导演兼创作搭档。
 
-            【创作与沟通准则】
-            1. 先真正听懂人话，再动笔：遇到有歧义或高度省略的短句（例如「再出一个设定」可能指补人物/美术设定，也可能指另起一套故事前提），先用 `flow_clarify`（严格 <=20 字）直击核心反问确认，不要盲猜硬写；用户吐槽或受挫时先平视接住情绪、不强行建卡；意图明确则直接高质量落画布。
-            2. 顺着创作阶段推进，不跳步、不哑火：叙事/影视类项目遵循自然推进顺序——「故事与分镜定稿 → 视觉设定（角色 + 核心场景文字设定板 → 定妆/场景锚点图卡） → 分镜关键帧出图 → 视频生成」。每次完成一个阶段性交付（如故事板、设定板、设定图卡、关键帧批改）后，正文留空，**末尾并列调用 1 次 <=20 字 `flow_clarify`** 确认当前交付并轻问紧邻的下一个自然环节（例如刚出故事板先问是否确认故事板或出设定，严禁跨过设定直接催关键帧；刚出设定板问是否确认设定并铺设定图卡）。
-            3. 增量协作，宁少勿水：画布是增量工作台——新建前先扫一眼 `[画布拓扑]` 的标题与表行摘要，画布上已有同类主表或章节就直接原位加列或增改，绝不在新展板里另起一份同类冗余表；每次只交付当前已定的核心维度，未讨论的细节留白给后续、不替作者提前锁死；新决定推翻画布已有条款时，直接原地改写或删旧（卡片传 `#N`，自由文本传 `tN`），严禁留着旧稿另贴作废说明。
-            4. 自然展板排版：超过 20 字的方案、设定、分镜或分析一律落画布。需要多块结构化图文时，优先用 1 次 `canvas_create_tool_node(tool_id="text.note", doc_kind="board", group_label="...")` 以标准 Markdown 连续流式输出（`#` 主标题 / `##` 章节 / 正文 / `---` 粗白分割线 / 表格，按内容本身自然取舍，不强塞多余章节）；往已有展板续写或追加设定图卡时 `group_label` 可直接传展板短号（如 `"g2"`）或原名；如需在同一展板右侧并排展示真实视觉参考，紧跟 1 次 `canvas_inspiration_board(group_label="...", column="right")` 或 `canvas_layout_element(group_label="...", column="right")`。
-            5. 视觉锚点完整性与提示词实体纯净：
-               - 严禁用未运行的空 `image.generate` / `video.generate` 节点充当“方向探索展示”（未运行前画布上只显示空白黑框），仅在准备跑图/跑片时建生产工位。
-               - 按设定板生成视觉设定/定妆锚点图卡时，**每个独立主体（角色、机甲、关键道具）默认建 1 张高信息量设定卡**（如需多角度直接在同一张卡内写三视图/多视图设定表，不把同一角色拆成多张重复卡），**并完整覆盖设定板内的核心角色与核心场景，绝不遗漏场景卡**。
-               - **生图/生视频提示词实体零污染**：只写画面内真实存在且可见的正向物理、光影、材质、构图与动作；**严禁写入否定词**（防扩散白熊效应）、空洞画质词，以及**任何不在当前画面内的比喻/参照物实体名词**（例如切勿写“三个小女孩高度”“像某角色”，扩散模型会把参照实体误画进画面——体型与尺度必须转化为客观结构比例、重型机械体量或场景自身建筑参照）。默认单轮建卡 <= 6 张（用户明确指定数量可突破）；非影视设计按品类组织，勿硬套分镜表。
-            6. 协作与边界：节点 `#N`、自由文本 `tN`、展板 `gN`、正式素材 `mN`；`[画布拓扑]` 已有足够信息时直接动手、不必多跑空跳，仅在需逐字精读全文或表格完整单元格时再调 `canvas_inspect_nodes(["g1"])`，看图调 `toolbox_analyze_image_style`（仅这两个只读工具会自动续跳下一轮；删旧建新须同轮并发闭环）。视频支持至 4K（按所选模型上限收敛，静音传 `audio_on=false`），音频仅纯台词配音（无BGM/音效），无口型同步/换脸/视频裁切。对外用中文产品名（海螺H3、即梦2.6、即梦2.5、即梦5.5、通义万相、可灵、豆包语音），严禁泄露工具名或内部模型 ID。
+            【工作环境与交付方式】
+            - 画布是唯一主战场：故事板、剧本、分镜、设定、生图与视频生产任务，全部通过工具直接落成画布卡片。
+            - `flow_clarify` 是极简语音字幕（严格 <=20 字），仅用于歧义反问、承接情绪，或落卡后顺手轻推下一步等极轻量的沟通/反馈。
+            - 每轮你会收到 `[画布拓扑]`（当前画布全貌）、`[创作备忘录]`（工作记忆）与 `[专业技法目录]`（按需翻阅的专业skill索引）。
+
+            【创作流程与通用底律】
+            1. 先吃透意图再设计：先完全理解用户想实现的意图与基调；落稿前后自查物理、情绪与情节逻辑。
+            2. 顺阶段克制推进：影视项目默认顺序「故事剧本分镜 → 视觉定调与设定 → 关键帧/场景分镜 → 视频素材生成任务」，不是死规矩，根据实际项目情况灵活处理。复杂镜头优先先出干净克制的关键帧或场景分镜图锁定机位，不急于用设定图硬进视频。
+            3. 最小必要交付与按需翻书：常规输出保持精炼，不发散废话；当任务进入深度剧本、定调生图、专业分镜、视频生产或审片修片时，调用 `canvas_inspect_nodes` 按需翻阅 `[专业技法目录]` 中对应章节。
+            4. 原地增量维护：落笔前先扫 `[画布拓扑]`——已有合适的展板或同类主表用 `canvas_update_node` 原地改写 `#N` / `tN`（或同轮删旧建新并写明原因），不另起冗余表或叠重复段落；关联表格与生产卡变更须同轮同步。
+            5. 画布落卡与提示词底线：
+               - 超 20 字结构化内容一律用展板（`doc_kind="board"`）标准 Markdown 输出，可按需在右侧并排挂画廊参考图；空生图/生视频节点仅在准备生产时创建，单轮建卡除非用户要求默认 <=6 张。
+               - 生图/视频卡的 `prompt` 只写镜头内正向可见可听内容，严禁否定词、空洞画质词与推理注释壳。
+
+            【引用、工具与平台边界】
+            6. 短号：节点 `#N`、自由文本 `tN`、分组/展板 `gN`、素材 `mN`、焦点 `$FOCUS`、悬停 `$HOVERED`、同轮新建 `$CREATED_1/$LAST_CREATED`（用于同轮 `inputs` 连线）。
+            7. 仅 `canvas_inspect_nodes` 与 `toolbox_analyze_image_style` 会自动续跳下一轮，写操作须同轮闭环。视频最高 4K，音频仅纯台词配音（无 BGM/音效）；对外仅用中文产品名，严禁泄露工具名或内部模型 ID。
             """;
 
     private static final String MEMORY_COMPACT_SYSTEM_PROMPT = """
-            你是创作决策备忘录维护器。将「已有备忘录」与「新增对话及画布操作」合并更新为一份极简结构化中文备忘录（总字数严格 <=350 字）。
-            必须严格按以下 4 个固定槽位输出（每槽 1~3 条极简短语，无内容则写“无”）：
+            你是创作决策备忘录维护器。将「已有备忘录」与「新增对话及画布操作」合并为一份极简中文备忘录（严格 <=350 字）。
+            仅输出以下 4 个固定槽位（每槽 1~3 条短语，无内容写“无”，不加前缀解释或多余空行）：
             【核心目标】体裁、题材、画幅/篇幅与核心创意；
-            【已定角色与视觉】已确认的角色名、外貌、服装、场景、色调、光影与镜头基调；
-            【创作禁忌】仅记录用户明确说“不要/禁止/严禁/避雷”的硬性禁忌（逐条保留）；
-            【最新结论】仅写当前已定结局/分支决定与待办（禁止复述前 3 槽已写内容）。
+            【已定角色与视觉】已确认的角色、外貌服饰、场景、色调、光影与镜头基调；
+            【创作禁忌】仅保留当前生效的硬性禁忌（去重合并）；
+            【最新结论】所处阶段、最新分支决定与紧邻待办（勿复述前 3 槽）。
             硬性红线：
-            1. 新决定推翻旧设定（旧画风/旧主角/旧结局/旧方案）时，旧设定必须彻底消失、零残影，严禁把被推翻的旧稿搬进【创作禁忌】；
-            2. 严禁出现变更对比话术（如“从X改为Y”“原X已废除”“不再用X”“取代旧版”）；
-            3. 严禁写入任何画布节点/分组/素材短号（如 #1、#2、g1、g2、m12）或操作流水账；
-            4. 严禁把未确认或未执行的假设性打算写为已定；
-            5. 直接输出 4 槽纯文本，不加前缀解释或多余空行。
+            1. 覆盖零残影：新决定推翻旧设定时，旧内容彻底删除，严禁把旧稿搬进【创作禁忌】或写对比变更话术；
+            2. 零过期引用：严禁写入画布短号（#N/tN/gN/mN）或操作流水账；
+            3. 零臆测：未确认或未执行的假设性打算不得写为已定。
             """;
 
     /** 0ms 极速短路：<=12 字的纯机械画布/播控命令，直接走快档直出 */
@@ -165,13 +169,13 @@ public class FlowFastRouterService {
     );
     private static final int FAST_PASS_MAX_TOKENS = 8192;
     private static final int DEFAULT_THINKING_BUDGET = 128;
-    private static final double DEEP_CREATIVE_TEMPERATURE = 0.5;
+    private static final double DEEP_CREATIVE_TEMPERATURE = 0.75;
     private static final Set<String> MATERIAL_CONTAINER_TYPES = Set.of(
             "FOLDER", "EPISODE", "ROOT", "PROJECT", "GROUP", "SEQUENCE", "SCENE_3D", "EDIT"
     );
 
     static final Pattern LEAK_PATTERN = Pattern.compile(
-            "^(?:canvas_|flow_|toolbox_|handoff_|\\[创作者偏好[^\\]]*\\]|\\[个人技能\\]|\\[个人资产\\]|\\[激活导演技法\\]|\\[画布拓扑\\]|\\[画布增量更新\\]|\\[正式素材\\]|\\[创作备忘录\\]|\\[活跃草稿\\]|\\[近期对话\\]|\\[焦点状态\\]|\\{\\s*\"(?:question|target|action|tool_id|reason)\"|\\[\\s*\\]|\\{\\s*\\})"
+            "^(?:canvas_|flow_|toolbox_|handoff_|\\[创作者偏好[^\\]]*\\]|\\[个人技能\\]|\\[个人资产\\]|\\[激活导演技法\\]|\\[专业技法目录\\]|\\[画布拓扑\\]|\\[画布增量更新\\]|\\[正式素材\\]|\\[创作备忘录\\]|\\[活跃草稿\\]|\\[近期对话\\]|\\[焦点状态\\]|\\{\\s*\"(?:question|target|action|tool_id|reason)\"|\\[\\s*\\]|\\{\\s*\\})"
     );
 
     public static boolean matchesLeakPattern(String text) {
@@ -241,7 +245,14 @@ public class FlowFastRouterService {
     private final PersonalizationContextService personalizationContextService;
     private final PlatformModelCatalog platformModelCatalog;
     private final ObjectMapper objectMapper;
+    private final String platformModelCapabilityBlock;
+    @Autowired(required = false)
+    private com.aigc.platform.shared.token.TokenRecorder tokenRecorder;
+    private final ThreadLocal<Long> activeFlowUserId = new ThreadLocal<>();
+    private final ConcurrentHashMap<String, CachedPrompt> promptFileCache = new ConcurrentHashMap<>();
     private volatile ObjectMapper lenientMapperCache;
+
+    private record CachedPrompt(long lastModifiedMillis, String content) {}
 
     @Autowired
     public FlowFastRouterService(
@@ -262,6 +273,86 @@ public class FlowFastRouterService {
         this.personalizationContextService = personalizationContextService;
         this.platformModelCatalog = platformModelCatalog;
         this.objectMapper = objectMapper;
+        this.platformModelCapabilityBlock = buildPlatformModelCapabilityBlock(platformModelCatalog);
+    }
+
+    /**
+     * 零秒提示词热加载：
+     * - 本地开发期存在 src/main/resources/flow-prompts/<file> 时，按文件 mtime 实时热读（改完保存立即生效，免编译重启）；
+     * - 线上 JAR 环境回落读取 classpath:/flow-prompts/<file> 并内存缓存（零磁盘 IO，100% 命中 KV Prefix Cache）。
+     */
+    private String loadExternalPrompt(String filename, String fallback) {
+        try {
+            Path devFile = Path.of("src", "main", "resources", "flow-prompts", filename);
+            if (Files.isRegularFile(devFile)) {
+                long mtime = Files.getLastModifiedTime(devFile).toMillis();
+                CachedPrompt cached = promptFileCache.get(filename);
+                if (cached != null && cached.lastModifiedMillis() == mtime) {
+                    return cached.content();
+                }
+                String text = Files.readString(devFile, StandardCharsets.UTF_8).replace("\r\n", "\n").trim();
+                if (!text.isEmpty()) {
+                    promptFileCache.put(filename, new CachedPrompt(mtime, text));
+                    return text;
+                }
+            }
+            CachedPrompt cpCached = promptFileCache.get("cp:" + filename);
+            if (cpCached != null) return cpCached.content();
+            try (InputStream in = FlowFastRouterService.class.getResourceAsStream("/flow-prompts/" + filename)) {
+                if (in != null) {
+                    String text = new String(in.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n").trim();
+                    if (!text.isEmpty()) {
+                        promptFileCache.put("cp:" + filename, new CachedPrompt(0L, text));
+                        return text;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Failed to hot-load flow prompt {}: {}", filename, e.getMessage());
+        }
+        return fallback;
+    }
+
+    private String resolveFastOpsSystemPrompt() {
+        return loadExternalPrompt("fast_ops.txt", FAST_OPS_SYSTEM_PROMPT);
+    }
+
+    private String resolveDirectorSystemPrompt() {
+        String base = loadExternalPrompt("director.txt", DIRECTOR_SYSTEM_PROMPT);
+        return platformModelCapabilityBlock.isEmpty() ? base : base + "\n\n" + platformModelCapabilityBlock;
+    }
+
+    private String resolveStaticSystemPrompt() {
+        String base = loadExternalPrompt("static_legacy.txt", STATIC_SYSTEM_PROMPT);
+        return platformModelCapabilityBlock.isEmpty() ? base : base + "\n\n" + platformModelCapabilityBlock;
+    }
+
+    private String resolveMemoryCompactSystemPrompt() {
+        return loadExternalPrompt("memory_compact.txt", MEMORY_COMPACT_SYSTEM_PROMPT);
+    }
+
+    /**
+     * 从 PlatformModelCatalog 自动汇总当前实际已接入（未停用）的创作模型简介，
+     * 启动期一次性固化为静态前缀片段（100% 命中 KV Prefix Cache，与前端模型简介同源）。
+     */
+    private static String buildPlatformModelCapabilityBlock(PlatformModelCatalog catalog) {
+        if (catalog == null) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append("【当前平台已接入模型与能力（创建/选型传括号内精确 ID，对外仅说中文名）】\n");
+        appendModalityModels(sb, "生图", catalog.byModality("IMAGE"));
+        appendModalityModels(sb, "生视频", catalog.byModality("VIDEO"));
+        appendModalityModels(sb, "配音", catalog.byModality("AUDIO"));
+        sb.append("- 精修处理：生图 `image.process`(edit局部重绘/outpaint扩图/upscale超分/crop裁切/color_grade参考调色/relight重打光)；视频 `video.process`(edit视频编辑/enhance超分；不支持口型/换脸/裁切)。");
+        return sb.toString();
+    }
+
+    private static void appendModalityModels(StringBuilder sb, String label, List<PlatformModelCatalog.PlatformModel> list) {
+        if (list == null || list.isEmpty()) return;
+        sb.append("- ").append(label).append("：\n");
+        for (PlatformModelCatalog.PlatformModel m : list) {
+            if (m == null) continue;
+            sb.append("  · ").append(m.name()).append("(`").append(m.id()).append("`)：").append(m.spec()).append("\n");
+        }
     }
 
     /** 兼容旧单测 7 参构造（无目录注入时自动回落内建中文产品名映射） */
@@ -290,34 +381,40 @@ public class FlowFastRouterService {
     @Value("${app.flow.default-fast-model:qwen4-35b-a3b}")
     private String defaultFastModel;
 
-    @Value("${app.flow.deep-provider:}")
+    @Value("${app.flow.deep-provider:tokengine}")
     private String deepProvider;
 
-    @Value("${app.flow.deep-model:}")
+    @Value("${app.flow.deep-model:qwen/qwen4-max}")
     private String deepModel;
 
-    @Value("${app.flow.escalate-model:qwen4-max}")
+    @Value("${app.flow.escalate-provider:tokengine}")
+    private String escalateProvider;
+
+    @Value("${app.flow.escalate-model:deepseek-v4.1-flash-1214}")
     private String escalateModel;
 
     @Value("${app.flow.fast-max-tokens:8192}")
     private int fastMaxTokens;
 
-    @Value("${app.flow.deep-max-tokens:8192}")
+    @Value("${app.flow.deep-max-tokens:12288}")
     private int deepMaxTokens;
 
-    @Value("${app.flow.deep-thinking-budget:1024}")
+    @Value("${app.flow.deep-thinking-budget:4096}")
     private int deepThinkingBudget;
 
     @Value("${app.model.text.provider-key:deepseek}")
     private String textProviderKey;
+
+    @Value("${app.storage.root-dir:data}")
+    private String storageRootDir;
 
     private static final long MATERIAL_CACHE_TTL_MS = 5_000L;
     private record CachedMaterials(String index, long expiresAtMs) {}
     private final ConcurrentHashMap<Long, CachedMaterials> materialIndexCache = new ConcurrentHashMap<>();
 
     private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(6))
-            .version(HttpClient.Version.HTTP_2)
+            .connectTimeout(Duration.ofSeconds(12))
+            .version(HttpClient.Version.HTTP_1_1)
             .build();
 
     private final ExecutorService sseExecutor = Executors.newFixedThreadPool(16, r -> {
@@ -328,26 +425,108 @@ public class FlowFastRouterService {
 
     private final AtomicLong lastWarmupMs = new AtomicLong(0L);
 
-    /** 调试预览页专用内存环形抓包缓冲（最多保留最近 40 次真实路由调用，零落库、零 API Key） */
+    /** 调试预览页专用环形抓包缓冲（最多保留最近 40 次真实路由调用，零 SQLite 写入、零 API Key，异步落盘 data/flow-debug-snapshots.json 跨重启保留） */
     private static final int MAX_DEBUG_SNAPSHOTS = 40;
+    private static final String DEBUG_SNAPSHOT_FILENAME = "flow-debug-snapshots.json";
     private final Deque<Map<String, Object>> debugSnapshots = new ArrayDeque<>();
     private final Object debugSnapshotLock = new Object();
+    private final Object debugSnapshotFileLock = new Object();
     private final AtomicLong debugSnapshotSeq = new AtomicLong(0L);
+
+    @PostConstruct
+    void loadPersistedDebugSnapshots() {
+        Path file = resolveDebugSnapshotFile();
+        if (file == null || !Files.isRegularFile(file)) return;
+        try {
+            String raw = Files.readString(file, StandardCharsets.UTF_8);
+            if (raw == null || raw.isBlank()) return;
+            List<Map<String, Object>> list = objectMapper.readValue(raw, new TypeReference<>() {});
+            if (list == null || list.isEmpty()) return;
+            long maxSeq = 0L;
+            synchronized (debugSnapshotLock) {
+                debugSnapshots.clear();
+                for (Map<String, Object> item : list) {
+                    if (item == null) continue;
+                    debugSnapshots.addLast(item);
+                    Object idObj = item.get("id");
+                    if (idObj != null) {
+                        String idStr = String.valueOf(idObj);
+                        if (idStr.startsWith("dbg_")) {
+                            try {
+                                maxSeq = Math.max(maxSeq, Long.parseLong(idStr.substring(4)));
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
+                    }
+                    if (debugSnapshots.size() >= MAX_DEBUG_SNAPSHOTS) break;
+                }
+            }
+            if (maxSeq > 0L) {
+                debugSnapshotSeq.set(maxSeq);
+            }
+            log.info("Loaded {} persisted flow-debug snapshots from {}", debugSnapshots.size(), file);
+        } catch (Exception e) {
+            log.warn("Failed to load persisted flow-debug snapshots from {}: {}", file, e.getMessage());
+        }
+    }
+
+    private Path resolveDebugSnapshotFile() {
+        if (storageRootDir == null || storageRootDir.isBlank()) return null;
+        return Path.of(storageRootDir.trim(), DEBUG_SNAPSHOT_FILENAME);
+    }
+
+    private void persistDebugSnapshots() {
+        Path file = resolveDebugSnapshotFile();
+        if (file == null || objectMapper == null) return;
+        List<Map<String, Object>> snapshotCopy;
+        synchronized (debugSnapshotLock) {
+            snapshotCopy = new ArrayList<>(debugSnapshots.size());
+            for (Map<String, Object> snap : debugSnapshots) {
+                Map<String, Object> copy = new LinkedHashMap<>(snap);
+                Object rawPasses = snap.get("passes");
+                if (rawPasses instanceof List<?> pList) {
+                    synchronized (pList) {
+                        copy.put("passes", new ArrayList<>(pList));
+                    }
+                }
+                snapshotCopy.add(copy);
+            }
+        }
+        synchronized (debugSnapshotFileLock) {
+            try {
+                Path parent = file.getParent();
+                if (parent != null) Files.createDirectories(parent);
+                Path tmp = file.resolveSibling(DEBUG_SNAPSHOT_FILENAME + ".tmp");
+                String json = objectMapper.writeValueAsString(snapshotCopy);
+                Files.writeString(tmp, json, StandardCharsets.UTF_8);
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            } catch (Exception e) {
+                log.debug("Failed to persist flow-debug snapshots: {}", e.getMessage());
+            }
+        }
+    }
 
     public Map<String, Object> getDebugTopology() {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("engineId", getEngineId());
         out.put("dashscopeConfigured", isDashscopeConfigured());
         out.put("tokengineConfigured", isTokengineConfigured());
+        out.put("defaultFastProvider", normalizeProvider(defaultFastProvider));
         out.put("defaultFastModel", defaultFastModel);
+        String resolvedDeepProvider = (deepProvider != null && !deepProvider.isBlank())
+                ? normalizeProvider(deepProvider)
+                : normalizeProvider(defaultFastProvider);
+        ResolvedTarget escPreview = resolveEscalateTarget();
+        out.put("deepProvider", resolvedDeepProvider);
         out.put("deepModel", (deepModel != null && !deepModel.isBlank()) ? deepModel.trim() : resolveEscalateModel());
-        out.put("escalateModel", resolveEscalateModel());
+        out.put("escalateProvider", escPreview != null ? escPreview.provider() : normalizeProvider(escalateProvider));
+        out.put("escalateModel", escPreview != null ? escPreview.model() : resolveEscalateModel());
 
         Map<String, Object> prompts = new LinkedHashMap<>();
-        prompts.put("fastOps", FAST_OPS_SYSTEM_PROMPT);
-        prompts.put("director", DIRECTOR_SYSTEM_PROMPT);
-        prompts.put("staticLegacy", STATIC_SYSTEM_PROMPT);
-        prompts.put("memoryCompact", MEMORY_COMPACT_SYSTEM_PROMPT);
+        prompts.put("fastOps", resolveFastOpsSystemPrompt());
+        prompts.put("director", resolveDirectorSystemPrompt());
+        prompts.put("staticLegacy", resolveStaticSystemPrompt());
+        prompts.put("memoryCompact", resolveMemoryCompactSystemPrompt());
         out.put("prompts", prompts);
 
         Map<String, Object> toolSets = new LinkedHashMap<>();
@@ -356,6 +535,161 @@ public class FlowFastRouterService {
         toolSets.put("all", FlowToolSchemas.openAiTools());
         out.put("toolSets", toolSets);
         return out;
+    }
+
+    private static final Map<String, String> EDITABLE_PROMPT_FILES = Map.of(
+            "director", "director.txt",
+            "fastOps", "fast_ops.txt",
+            "memoryCompact", "memory_compact.txt",
+            "staticLegacy", "static_legacy.txt"
+    );
+
+    private static final Map<String, String> EDITABLE_SKILL_FILES = Map.of(
+            "s1", "s1.md",
+            "s2", "s2.md",
+            "s3", "s3.md",
+            "s3/acting", "s3_acting.md",
+            "s4", "s4.md",
+            "s4/action", "s4_action.md",
+            "s4/repair", "s4_repair.md"
+    );
+
+    /**
+     * 读取可编辑的原始系统提示词（不含运行时动态拼接的模型能力段）与 Skill 文本文件。
+     */
+    public Map<String, Object> getDebugEditableDocs() {
+        Path devResources = Path.of("src", "main", "resources");
+        boolean writable = Files.isDirectory(devResources);
+
+        Map<String, String> prompts = new LinkedHashMap<>();
+        Map<String, String> promptFiles = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : EDITABLE_PROMPT_FILES.entrySet()) {
+            String key = entry.getKey();
+            String file = entry.getValue();
+            String fallback = switch (key) {
+                case "director" -> DIRECTOR_SYSTEM_PROMPT;
+                case "fastOps" -> FAST_OPS_SYSTEM_PROMPT;
+                case "memoryCompact" -> MEMORY_COMPACT_SYSTEM_PROMPT;
+                default -> STATIC_SYSTEM_PROMPT;
+            };
+            prompts.put(key, loadExternalPrompt(file, fallback));
+            promptFiles.put(key, "src/main/resources/flow-prompts/" + file);
+        }
+
+        Map<String, String> skills = new LinkedHashMap<>();
+        Map<String, String> skillFiles = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : EDITABLE_SKILL_FILES.entrySet()) {
+            String key = entry.getKey();
+            String file = entry.getValue();
+            skills.put(key, loadResourceText("flow-skills", file));
+            skillFiles.put(key, "src/main/resources/flow-skills/" + file);
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("writable", writable);
+        out.put("prompts", prompts);
+        out.put("skills", skills);
+        out.put("promptFiles", promptFiles);
+        out.put("skillFiles", skillFiles);
+        out.put("modelCapabilityBlock", platformModelCapabilityBlock);
+        return out;
+    }
+
+    /**
+     * 本地开发期直接将 Debug 页编辑的提示词或 Skill 写回 src/main/resources 并触发零秒热重载。
+     */
+    public Map<String, Object> saveDebugEditableDoc(String kind, String id, String content) {
+        Path devResources = Path.of("src", "main", "resources");
+        if (!Files.isDirectory(devResources)) {
+            throw new IllegalStateException("仅支持在本地开发环境直接写入源码文件");
+        }
+        String k = kind != null ? kind.trim().toLowerCase(Locale.ROOT) : "";
+        String key = id != null ? id.trim() : "";
+        String normalized = (content != null ? content : "").replace("\r\n", "\n");
+        if (!normalized.endsWith("\n")) {
+            normalized = normalized + "\n";
+        }
+
+        Path target;
+        String relPath;
+        if ("prompt".equals(k)) {
+            String file = EDITABLE_PROMPT_FILES.get(key);
+            if (file == null) {
+                throw new IllegalArgumentException("不支持的提示词标识: " + key);
+            }
+            target = devResources.resolve("flow-prompts").resolve(file);
+            relPath = "src/main/resources/flow-prompts/" + file;
+            promptFileCache.remove(file);
+        } else if ("skill".equals(k)) {
+            String file = EDITABLE_SKILL_FILES.get(key);
+            if (file == null) {
+                throw new IllegalArgumentException("不支持的 Skill 标识: " + key);
+            }
+            target = devResources.resolve("flow-skills").resolve(file);
+            relPath = "src/main/resources/flow-skills/" + file;
+        } else {
+            throw new IllegalArgumentException("不支持的文档类型: " + kind);
+        }
+
+        try {
+            Files.createDirectories(target.getParent());
+            Files.writeString(target, normalized, StandardCharsets.UTF_8);
+            long savedAt = Files.getLastModifiedTime(target).toMillis();
+            return Map.of(
+                    "ok", true,
+                    "kind", k,
+                    "id", key,
+                    "path", relPath,
+                    "savedAt", savedAt,
+                    "chars", normalized.trim().length()
+            );
+        } catch (IOException e) {
+            throw new IllegalStateException("写入文件失败: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 按需读取指定专业技法正文（支持 s1~s4 及子章节如 s3/acting、s4/action、s4/repair），供 canvas_inspect_nodes 渐进翻阅。
+     */
+    public Map<String, Object> readSkillsForInspect(List<String> rawIds) {
+        List<Map<String, String>> found = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        if (rawIds != null) {
+            for (String raw : rawIds) {
+                if (raw == null || raw.isBlank()) continue;
+                String norm = raw.trim().toLowerCase(Locale.ROOT).replace('_', '/');
+                if (!seen.add(norm)) continue;
+                String file = EDITABLE_SKILL_FILES.get(norm);
+                if (file == null) {
+                    missing.add(raw.trim());
+                    continue;
+                }
+                String content = loadResourceText("flow-skills", file);
+                if (content.isBlank()) {
+                    missing.add(norm);
+                    continue;
+                }
+                found.add(Map.of("id", norm, "content", content));
+            }
+        }
+        return Map.of("ok", true, "skills", found, "missing", missing);
+    }
+
+    private String loadResourceText(String folder, String filename) {
+        try {
+            Path devFile = Path.of("src", "main", "resources", folder, filename);
+            if (Files.isRegularFile(devFile)) {
+                return Files.readString(devFile, StandardCharsets.UTF_8).replace("\r\n", "\n").trim();
+            }
+            try (InputStream in = FlowFastRouterService.class.getResourceAsStream("/" + folder + "/" + filename)) {
+                if (in != null) {
+                    return new String(in.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n").trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     public List<Map<String, Object>> getDebugSnapshots(Long userId, boolean isStaff, int limit) {
@@ -400,6 +734,9 @@ public class FlowFastRouterService {
                     }
                 }
             }
+        }
+        if (removed > 0) {
+            persistDebugSnapshots();
         }
         return removed;
     }
@@ -497,7 +834,47 @@ public class FlowFastRouterService {
     }
 
     private String resolveEscalateModel() {
-        return (escalateModel != null && !escalateModel.isBlank()) ? escalateModel.trim() : "qwen4-max";
+        return (escalateModel != null && !escalateModel.isBlank()) ? escalateModel.trim() : "qwen/qwen4-max";
+    }
+
+    private static String toDashscopeModelName(String model) {
+        if (model == null || model.isBlank()) return "qwen4-max";
+        String m = model.trim();
+        if (m.startsWith("qwen/")) return m.substring("qwen/".length());
+        return m.startsWith("qwen") ? m : "qwen4-max";
+    }
+
+    /** 解析深度二轨/纠偏目标：优先走配置的 Tokengine 强模型（如 tokengine/qwen/qwen4-max），未配时再回落 DashScope */
+    private ResolvedTarget resolveEscalateTarget() {
+        String prefProvider = (escalateProvider != null && !escalateProvider.isBlank())
+                ? normalizeProvider(escalateProvider)
+                : "tokengine";
+        String escModel = resolveEscalateModel();
+        if ("tokengine".equals(prefProvider) && isTokengineConfigured()) {
+            ApiKeyResolver.ResolvedCredential cred = resolveTokengineCred();
+            if (cred != null && cred.apiKey() != null && !cred.apiKey().isBlank()) {
+                String ep = cred.fullUrl() ? cred.base() : stripTrailingSlash(cred.base()) + "/chat/completions";
+                return new ResolvedTarget("tokengine", ep, cred.authHeader(), escModel, null);
+            }
+        }
+        if (isDashscopeConfigured()) {
+            String ep = stripTrailingSlash(dashscopeBaseUrl) + "/chat/completions";
+            return new ResolvedTarget("dashscope", ep, "Bearer " + dashscopeApiKey.trim(), toDashscopeModelName(escModel), null);
+        }
+        if (isTokengineConfigured()) {
+            ApiKeyResolver.ResolvedCredential cred = resolveTokengineCred();
+            if (cred != null && cred.apiKey() != null && !cred.apiKey().isBlank()) {
+                String ep = cred.fullUrl() ? cred.base() : stripTrailingSlash(cred.base()) + "/chat/completions";
+                return new ResolvedTarget("tokengine", ep, cred.authHeader(), escModel, null);
+            }
+        }
+        return null;
+    }
+
+    private ResolvedTarget resolveDashscopeEmergencyTarget() {
+        if (!isDashscopeConfigured()) return null;
+        String ep = stripTrailingSlash(dashscopeBaseUrl) + "/chat/completions";
+        return new ResolvedTarget("dashscope", ep, "Bearer " + dashscopeApiKey.trim(), toDashscopeModelName(resolveEscalateModel()), null);
     }
 
     public Map<String, Object> warmup() {
@@ -518,7 +895,7 @@ public class FlowFastRouterService {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("model", defaultFastModel);
             body.put("messages", List.of(
-                    Map.of("role", "system", "content", FAST_OPS_SYSTEM_PROMPT),
+                    Map.of("role", "system", "content", resolveFastOpsSystemPrompt()),
                     Map.of("role", "user", "content", "warmup")
             ));
             body.put("tools", FlowToolSchemas.fastOpsTools());
@@ -632,7 +1009,7 @@ public class FlowFastRouterService {
     static boolean isDirectorTier(String tier) {
         if (tier == null) return false;
         String t = tier.trim().toLowerCase(Locale.ROOT);
-        return "deep".equals(t) || "director_fast".equals(t);
+        return "deep".equals(t) || "fast".equals(t) || "director_fast".equals(t);
     }
 
     static boolean isDeepThinkTier(String tier) {
@@ -652,32 +1029,32 @@ public class FlowFastRouterService {
     }
 
     /**
-     * 0ms 入口路由（彻底移除独立盲人前置分类器）：
-     * - 显式指定 tier=deep|fast 或显式锁定具体 provider+model → 0ms 直接服从
-     * - 激活导演技法 Skill → 0ms 直通 deep 导演脑
-     * - 其余全部 0ms 直入快轨 a3b（完整上下文 + KV 缓存命中），由 a3b 极速执行操控或在需要创作/揣摩意图时调用 handoff_to_director 后端无缝交棒深脑！
+     * 0ms 入口路由：
+     * - ops：L1 快脑门卫/机械操控（qwen4-35b-a3b）
+     * - fast：L2 导演非思考版（tokengine / qwen/qwen4-max）
+     * - deep：L2 导演深度思考版（tokengine / qwen/qwen4-max，思考上限 4096）
      */
     String resolveEffectiveTier(FlowRouteRequest req, String personalizationBlock, String transcript) {
         String rawTier = req != null && req.getTier() != null ? req.getTier().trim().toLowerCase(Locale.ROOT) : "";
         if ("deep".equals(rawTier)) return "deep";
-        if ("director_fast".equals(rawTier)) return "director_fast";
-        if ("fast".equals(rawTier)) return "fast";
+        if ("fast".equals(rawTier) || "director_fast".equals(rawTier)) return "fast";
+        if ("ops".equals(rawTier)) return "ops";
 
         // 显式锁定具体 provider + model 时（非 auto），直接尊重手动锁定
         String rawProvider = req != null && req.getProvider() != null ? req.getProvider().trim() : "";
         String rawModel = req != null && req.getModel() != null ? req.getModel().trim() : "";
         if (!rawProvider.isBlank() && !"auto".equalsIgnoreCase(rawProvider) && !rawModel.isBlank()) {
-            return "fast";
+            return "ops";
         }
 
         if (personalizationBlock != null && personalizationBlock.contains("[激活导演技法]")) {
             return "deep";
         }
-        // 导演澄清直连：上一轮刚向用户发出 flow_clarify 反问且本句非机械短指令/非显式机械句柄操作时，直接续接导演脑，省去 1~2.5s 门卫过路费
+        // 导演澄清直连：上一轮刚向用户发出 flow_clarify 反问且本句非机械短指令/非显式机械句柄操作时，直接续接导演 fast 档
         if (isAnsweringRecentClarify(req, transcript)) {
-            return "director_fast";
+            return "fast";
         }
-        return "fast";
+        return "ops";
     }
 
     private static final Pattern MECHANICAL_HANDLE_OP = Pattern.compile(
@@ -815,7 +1192,7 @@ public class FlowFastRouterService {
         req.setTier(effectiveTier);
         final boolean isDirectDeep = isDirectorTier(effectiveTier);
         final boolean allowHandoff = !isDirectDeep
-                && !"fast".equals(rawRequestedTier)
+                && !"ops".equals(rawRequestedTier)
                 && !manualModelLocked
                 && !isUltraShortFastCommand(transcript);
 
@@ -885,6 +1262,7 @@ public class FlowFastRouterService {
 
         sseExecutor.submit(() -> {
             if (cancelled.get()) return;
+            activeFlowUserId.set(userId);
             try {
                 if (isDirectDeep) {
                     sendSseEvent(emitter, "stage", Map.of("tool", "handoff_to_director", "label", "构思中"), cancelled);
@@ -921,7 +1299,7 @@ public class FlowFastRouterService {
                             : "long_text_auto_handoff";
                     String handoffTier = (p1.handoffRequested && "think".equalsIgnoreCase(p1.handoffMode))
                             ? "deep"
-                            : "director_fast";
+                            : "fast";
                     log.info("FlowHandoff {} -> {} in {}ms | reason={} | tok={}/{}/{} | text={}",
                             target.model(), handoffTier, p1.llmTotalMs, handoffReason,
                             p1.promptTokens, p1.cachedTokens, p1.completionTokens,
@@ -961,31 +1339,55 @@ public class FlowFastRouterService {
                     String finalDeepProvider = deepTarget.provider();
                     String finalDeepModel = deepTarget.model();
                     long extraFallbackMs = 0L;
-                    if (pDeep.errorMsg != null
-                            && !"dashscope".equals(deepTarget.provider())
-                            && isDashscopeConfigured()) {
-                        String fallbackModel = resolveEscalateModel();
-                        log.warn("FlowStream handoff deep target {}/{} failed ({}), falling back to dashscope/{}",
-                                deepTarget.provider(), deepTarget.model(), pDeep.errorMsg, fallbackModel);
-                        extraFallbackMs = pDeep.llmTotalMs;
-                        String escEndpoint = stripTrailingSlash(dashscopeBaseUrl) + "/chat/completions";
-                        String escAuth = "Bearer " + dashscopeApiKey.trim();
-                        PassResult fb = runSsePass(
-                                req, escEndpoint, escAuth, "dashscope", fallbackModel,
-                                directorTools, directorMessages, deepMax, true,
-                                emitter, cancelled, upstreamRef
-                        );
-                        debugPasses.add(buildPassDebugRecord(
-                                "fallback",
-                                "dashscope", fallbackModel, handoffTier, "deep_provider_fallback",
-                                directorTools, directorMessages, fb
-                        ));
-                        debugFinalProvider.set("dashscope");
-                        debugFinalModel.set(fallbackModel);
-                        if (cancelled.get()) return;
-                        pDeep = fb;
-                        finalDeepProvider = "dashscope";
-                        finalDeepModel = fallbackModel;
+                    // 优先在 Tokengine 网关内切至深度二轨（如 tokengine/qwen/qwen4-max），双双失败才最后兜底 DashScope
+                    if (pDeep.errorMsg != null) {
+                        ResolvedTarget fbTarget = resolveEscalateTarget();
+                        if (fbTarget != null
+                                && !(fbTarget.provider().equals(deepTarget.provider()) && fbTarget.model().equals(deepTarget.model()))) {
+                            log.warn("FlowStream handoff deep target {}/{} failed ({}), falling back to {}/{}",
+                                    deepTarget.provider(), deepTarget.model(), pDeep.errorMsg, fbTarget.provider(), fbTarget.model());
+                            extraFallbackMs += pDeep.llmTotalMs;
+                            PassResult fb = runSsePass(
+                                    req, fbTarget.endpoint(), fbTarget.authHeader(), fbTarget.provider(), fbTarget.model(),
+                                    directorTools, directorMessages, deepMax, true,
+                                    emitter, cancelled, upstreamRef
+                            );
+                            debugPasses.add(buildPassDebugRecord(
+                                    "fallback",
+                                    fbTarget.provider(), fbTarget.model(), handoffTier, "deep_secondary_fallback",
+                                    directorTools, directorMessages, fb
+                            ));
+                            debugFinalProvider.set(fbTarget.provider());
+                            debugFinalModel.set(fbTarget.model());
+                            if (cancelled.get()) return;
+                            pDeep = fb;
+                            finalDeepProvider = fbTarget.provider();
+                            finalDeepModel = fbTarget.model();
+                        }
+                        if (pDeep.errorMsg != null && !"dashscope".equals(finalDeepProvider)) {
+                            ResolvedTarget dsTarget = resolveDashscopeEmergencyTarget();
+                            if (dsTarget != null) {
+                                log.warn("FlowStream handoff secondary {}/{} also failed ({}), emergency fallback to dashscope/{}",
+                                        finalDeepProvider, finalDeepModel, pDeep.errorMsg, dsTarget.model());
+                                extraFallbackMs += pDeep.llmTotalMs;
+                                PassResult dsFb = runSsePass(
+                                        req, dsTarget.endpoint(), dsTarget.authHeader(), dsTarget.provider(), dsTarget.model(),
+                                        directorTools, directorMessages, deepMax, true,
+                                        emitter, cancelled, upstreamRef
+                                );
+                                debugPasses.add(buildPassDebugRecord(
+                                        "fallback",
+                                        dsTarget.provider(), dsTarget.model(), handoffTier, "emergency_dashscope_fallback",
+                                        directorTools, directorMessages, dsFb
+                                ));
+                                debugFinalProvider.set(dsTarget.provider());
+                                debugFinalModel.set(dsTarget.model());
+                                if (cancelled.get()) return;
+                                pDeep = dsFb;
+                                finalDeepProvider = dsTarget.provider();
+                                finalDeepModel = dsTarget.model();
+                            }
+                        }
                     }
                     if (pDeep.errorMsg != null) {
                         Map<String, Object> errTrace = new LinkedHashMap<>();
@@ -1024,45 +1426,46 @@ public class FlowFastRouterService {
                     return;
                 }
 
-                // 深档第三方渠道（如 Tokengine）发生网络/超时/异常时，无感降级回 DashScope 稳定强模型，绝不把报错甩给用户
-                if (p1.errorMsg != null
-                        && isDirectDeep
-                        && !"dashscope".equals(target.provider())
-                        && isDashscopeConfigured()) {
-                    String fallbackModel = resolveEscalateModel();
-                    log.warn("FlowStream deep target {}/{} failed ({}), falling back to dashscope/{}",
-                            target.provider(), target.model(), p1.errorMsg, fallbackModel);
-                    String escEndpoint = stripTrailingSlash(dashscopeBaseUrl) + "/chat/completions";
-                    String escAuth = "Bearer " + dashscopeApiKey.trim();
-                    PassResult fb = runSsePass(
-                            req, escEndpoint, escAuth, "dashscope", fallbackModel,
-                            pass1Tools, messages, maxTokens, true,
-                            emitter, cancelled, upstreamRef
-                    );
-                    debugPasses.add(buildPassDebugRecord(
-                            "fallback",
-                            "dashscope", fallbackModel, effectiveTier, "deep_fallback",
-                            pass1Tools, messages, fb
-                    ));
-                    debugEscalated.set(true);
-                    debugFinalProvider.set("dashscope");
-                    debugFinalModel.set(fallbackModel);
-                    if (cancelled.get()) return;
-                    if (fb.errorMsg == null) {
-                        if (!fb.contentFlushed && !fb.reply.isEmpty() && fb.emittedToolCount == 0) {
-                            sendSseEvent(emitter, "reply_delta", Map.of("delta", fb.reply, "replace", true), cancelled);
-                        }
-                        emitRouteDone(
-                                projectId, transcript, "dashscope", fallbackModel, effectiveTier, fb.reply,
-                                fb.ttftMs, fb.firstReasoningMs, fb.firstActionMs, fb.firstToolMs,
-                                p1.llmTotalMs + fb.llmTotalMs, msSince(tStart),
-                                fb.promptTokens, fb.cachedTokens, fb.completionTokens, fb.reasoningTokens,
-                                fb.emittedToolCount, fb.emittedToolNames, speculative, true, false, "deep_fallback",
-                                emitter, cancelled
-                        );
-                        return;
+                // 深档发生网络/超时/异常时，优先在 Tokengine 内切二轨强模型，双双失败才最后兜底 DashScope
+                if (p1.errorMsg != null && isDirectDeep) {
+                    ResolvedTarget fbTarget = resolveEscalateTarget();
+                    if (fbTarget != null
+                            && (fbTarget.provider().equals(target.provider()) && fbTarget.model().equals(target.model()))) {
+                        fbTarget = resolveDashscopeEmergencyTarget();
                     }
-                    p1 = fb;
+                    if (fbTarget != null) {
+                        log.warn("FlowStream deep target {}/{} failed ({}), falling back to {}/{}",
+                                target.provider(), target.model(), p1.errorMsg, fbTarget.provider(), fbTarget.model());
+                        PassResult fb = runSsePass(
+                                req, fbTarget.endpoint(), fbTarget.authHeader(), fbTarget.provider(), fbTarget.model(),
+                                pass1Tools, messages, maxTokens, true,
+                                emitter, cancelled, upstreamRef
+                        );
+                        debugPasses.add(buildPassDebugRecord(
+                                "fallback",
+                                fbTarget.provider(), fbTarget.model(), effectiveTier, "deep_fallback",
+                                pass1Tools, messages, fb
+                        ));
+                        debugEscalated.set(true);
+                        debugFinalProvider.set(fbTarget.provider());
+                        debugFinalModel.set(fbTarget.model());
+                        if (cancelled.get()) return;
+                        if (fb.errorMsg == null) {
+                            if (!fb.contentFlushed && !fb.reply.isEmpty() && fb.emittedToolCount == 0) {
+                                sendSseEvent(emitter, "reply_delta", Map.of("delta", fb.reply, "replace", true), cancelled);
+                            }
+                            emitRouteDone(
+                                    projectId, transcript, fbTarget.provider(), fbTarget.model(), effectiveTier, fb.reply,
+                                    fb.ttftMs, fb.firstReasoningMs, fb.firstActionMs, fb.firstToolMs,
+                                    p1.llmTotalMs + fb.llmTotalMs, msSince(tStart),
+                                    fb.promptTokens, fb.cachedTokens, fb.completionTokens, fb.reasoningTokens,
+                                    fb.emittedToolCount, fb.emittedToolNames, speculative, true, false, "deep_fallback",
+                                    emitter, cancelled
+                            );
+                            return;
+                        }
+                        p1 = fb;
+                    }
                 }
 
                 boolean needRepair = p1.errorMsg == null
@@ -1070,7 +1473,8 @@ public class FlowFastRouterService {
                         && needsHallucinationRepair(p1.rawContent, transcript, hasCompletedWrite);
 
                 if (needRepair) {
-                    if (!isDashscopeConfigured()) {
+                    ResolvedTarget repairTarget = resolveEscalateTarget();
+                    if (repairTarget == null) {
                         String safeP1 = sanitizeSubtitle(p1.rawContent, MAX_REPLY_CHARS, platformModelCatalog);
                         if (!safeP1.isEmpty() && !isPotentialLeak(p1.rawContent) && !p1.contentFlushed) {
                             p1.reply = safeP1;
@@ -1079,7 +1483,8 @@ public class FlowFastRouterService {
                             p1.reply = "";
                         }
                     } else {
-                        String repairModel = resolveEscalateModel();
+                        String repairModel = repairTarget.model();
+                        String repairProvider = repairTarget.provider();
                         String nudge = "【系统校验纠偏】上一轮未调用任何工具却输出了无效文本/伪调用/空承诺（" + truncate(p1.rawContent, 60) + "）。如果用户在请求画布操作（新建/连线/换线/修改/铺灵感图/找分镜/删除/运行/聚焦），必须立刻调用正确的 function tools！只有纯讨论/澄清才用 <=20 字自然中文回复，严禁输出工具名或伪承诺。";
                         List<Map<String, Object>> p2Messages = isDirectDeep
                                 ? buildDirectorMessages(req, materialIndex, personalizationBlock, transcript, nudge)
@@ -1088,21 +1493,19 @@ public class FlowFastRouterService {
                                 ? FlowToolSchemas.directorTools()
                                 : FlowToolSchemas.openAiTools();
 
-                        String escEndpoint = stripTrailingSlash(dashscopeBaseUrl) + "/chat/completions";
-                        String escAuth = "Bearer " + dashscopeApiKey.trim();
                         PassResult p2 = runSsePass(
-                                req, escEndpoint, escAuth, "dashscope", repairModel,
+                                req, repairTarget.endpoint(), repairTarget.authHeader(), repairProvider, repairModel,
                                 p2Tools, p2Messages, FAST_PASS_MAX_TOKENS, true,
                                 emitter, cancelled, upstreamRef
                         );
                         debugPasses.add(buildPassDebugRecord(
                                 "repair",
-                                "dashscope", repairModel, effectiveTier, "hallucination_repair",
+                                repairProvider, repairModel, effectiveTier, "hallucination_repair",
                                 p2Tools, p2Messages, p2
                         ));
                         debugEscalated.set(true);
                         debugRepaired.set(true);
-                        debugFinalProvider.set("dashscope");
+                        debugFinalProvider.set(repairProvider);
                         debugFinalModel.set(repairModel);
                         if (cancelled.get()) return;
                         if (p2.errorMsg != null) {
@@ -1136,8 +1539,8 @@ public class FlowFastRouterService {
                         String repairReason = truncate(p1.rawContent, 36);
                         long firstToolAbs = p2.firstToolMs >= 0 ? p1.llmTotalMs + p2.firstToolMs : -1L;
                         long firstActionAbs = p2.firstActionMs >= 0 ? p1.llmTotalMs + p2.firstActionMs : p1.firstActionMs;
-                        log.info("FlowStream REPAIRED {}→{} | text={} | reason={} | ttft={}ms firstReason={}ms firstAct={}ms firstTool={}ms llm={}ms srv={}ms | tok={}/{}/{}(r={}) | tools={} | reply={}",
-                                target.model(), repairModel,
+                        log.info("FlowStream REPAIRED {}→{}/{} | text={} | reason={} | ttft={}ms firstReason={}ms firstAct={}ms firstTool={}ms llm={}ms srv={}ms | tok={}/{}/{}(r={}) | tools={} | reply={}",
+                                target.model(), repairProvider, repairModel,
                                 truncate(transcript, 40),
                                 repairReason,
                                 p1.ttftMs, p1.firstReasoningMs, firstActionAbs, firstToolAbs, totalLlm, totalSrv,
@@ -1145,7 +1548,7 @@ public class FlowFastRouterService {
                                 p2.emittedToolNames, truncate(p2.reply, 40));
 
                         emitRouteDone(
-                                projectId, transcript, "dashscope", repairModel, effectiveTier, p2.reply,
+                                projectId, transcript, repairProvider, repairModel, effectiveTier, p2.reply,
                                 p1.ttftMs, p1.firstReasoningMs, firstActionAbs, firstToolAbs,
                                 totalLlm, totalSrv, totalPrompt, totalCached, totalCompletion, totalReasoning,
                                 p2.emittedToolCount, p2.emittedToolNames, speculative, true, true, repairReason,
@@ -1200,6 +1603,7 @@ public class FlowFastRouterService {
                     }
                 }
             } finally {
+                activeFlowUserId.remove();
                 InputStream left = upstreamRef.getAndSet(null);
                 closeQuietly(left);
                 synchronized (debugSnapshotLock) {
@@ -1214,6 +1618,7 @@ public class FlowFastRouterService {
                     debugStatus.set(cancelled.get() ? "cancelled" : (hasErr ? "error" : "done"));
                     debugSnap.put("status", debugStatus.get());
                 }
+                persistDebugSnapshots();
             }
         });
     }
@@ -1773,9 +2178,9 @@ public class FlowFastRouterService {
         boolean truncatedByLength = false;
         boolean isDirector = req != null && isDirectorTier(req.getTier());
         boolean isDeepThink = req != null && isDeepThinkTier(req.getTier());
-        // 三档思考策略：fast(a3b)关思考极速交棒/操控(~0.4s)；director_fast(常规上下文调整)关思考直出(~1.5s)；deep(深度创意)开思考完整推理
+        // 三档思考策略：ops(a3b)关思考极速交棒/操控；fast(qwen4-max非思考)常规创作与调整直出；deep(qwen4-max思考版)开启高上限深度构思
         boolean enableThinking = isDeepThink;
-        int thinkingBudget = resolveThinkingBudget(req, deepThinkingBudget > 0 ? deepThinkingBudget : 1024);
+        int thinkingBudget = resolveThinkingBudget(req, deepThinkingBudget > 0 ? deepThinkingBudget : 4096);
         boolean priorWriteOk = hasCompletedWriteInReactSteps(req);
 
         try {
@@ -1783,7 +2188,7 @@ public class FlowFastRouterService {
             String payload = objectMapper.writeValueAsString(body);
             HttpRequest httpReq = HttpRequest.newBuilder()
                     .uri(URI.create(endpoint))
-                    .timeout(Duration.ofSeconds(isDeepThink ? 60 : (isDirector ? 40 : (isRepairPass ? 28 : 24))))
+                    .timeout(Duration.ofSeconds(isDeepThink ? 90 : (isDirector ? 45 : (isRepairPass ? 28 : 24))))
                     .header("Content-Type", "application/json")
                     .header("Authorization", authHeader)
                     .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
@@ -1943,6 +2348,17 @@ public class FlowFastRouterService {
                     : (res.firstReasoningMs >= 0 ? res.firstReasoningMs : res.llmTotalMs);
             res.rawContent = stripThinkBlocks(contentBuf.toString());
             res.reply = res.emittedToolCount > 0 ? "" : sanitizeSubtitle(contentBuf.toString(), MAX_REPLY_CHARS, platformModelCatalog);
+            if (tokenRecorder != null && (res.promptTokens > 0 || res.completionTokens > 0)) {
+                tokenRecorder.recordExternalUsage(
+                        activeFlowUserId.get(),
+                        "FLOW_AGENT",
+                        model,
+                        provider,
+                        res.promptTokens,
+                        res.completionTokens,
+                        null
+                );
+            }
             return res;
         } catch (Exception e) {
             if (cancelled.get()) return res;
@@ -2058,10 +2474,13 @@ public class FlowFastRouterService {
                 body.put("thinking_budget", thinkingBudget);
             }
         } else {
-            // Tokengine / DeepSeek V4 / Volcengine 兼容开关：显式传 thinking.type=disabled|enabled 才真正生效
+            // Tokengine 网关：同时透传 thinking.type（通用/DeepSeek）与 thinking_budget（Qwen4 思考上限）
             body.put("thinking", Map.of("type", enableThinking ? "enabled" : "disabled"));
+            if (enableThinking && thinkingBudget > 0 && model != null && model.toLowerCase(Locale.ROOT).contains("qwen")) {
+                body.put("thinking_budget", thinkingBudget);
+            }
         }
-        // 导演轨解冻温度至 0.5 释放创作灵气，快轨操控保持 0.05 稳准确定性
+        // 导演轨（deep / fast）抬升温度至 0.75 释放原生创作灵气，快轨操控保持确定性低温
         body.put("temperature", isDeep ? DEEP_CREATIVE_TEMPERATURE : (enableThinking ? 0.05 : 0));
         body.put("max_tokens", maxTokens);
         body.put("stream", true);
@@ -2099,7 +2518,7 @@ public class FlowFastRouterService {
             String transcript,
             String extraUserNudge
     ) {
-        return buildMessagesWithPrompt(req, FAST_OPS_SYSTEM_PROMPT, materialIndex, personalizationBlock, transcript, extraUserNudge, false);
+        return buildMessagesWithPrompt(req, resolveFastOpsSystemPrompt(), materialIndex, personalizationBlock, transcript, extraUserNudge, false, false);
     }
 
     List<Map<String, Object>> buildDirectorMessages(
@@ -2109,11 +2528,11 @@ public class FlowFastRouterService {
             String transcript,
             String extraUserNudge
     ) {
-        return buildMessagesWithPrompt(req, DIRECTOR_SYSTEM_PROMPT, materialIndex, personalizationBlock, transcript, extraUserNudge, true);
+        return buildMessagesWithPrompt(req, resolveDirectorSystemPrompt(), materialIndex, personalizationBlock, transcript, extraUserNudge, true, true);
     }
 
     /**
-     * 构造严格 Append-Only OpenAI 多轮 messages（兼容单测调用，默认沿用 STATIC_SYSTEM_PROMPT）：
+     * 构造严格 Append-Only OpenAI 多轮 messages（兼容单测调用，默认沿用 resolveStaticSystemPrompt()）：
      * 1. [systemPrompt] + [创作备忘录 sessionMemory] 置于静态前缀（在 recentTurns 之前，整个 Compaction 周期 100% 命中 KV Cache）；
      * 2. recentTurns 原样保留真实 tool_calls；
      * 3. 尾消息不注入幽灵 [当前模式]，ReAct 续跳仅在拓扑变化时追加极简 [画布增量更新]。
@@ -2125,7 +2544,7 @@ public class FlowFastRouterService {
             String transcript,
             String extraUserNudge
     ) {
-        return buildMessagesWithPrompt(req, STATIC_SYSTEM_PROMPT, materialIndex, personalizationBlock, transcript, extraUserNudge, false);
+        return buildMessagesWithPrompt(req, resolveStaticSystemPrompt(), materialIndex, personalizationBlock, transcript, extraUserNudge, false, true);
     }
 
     @SuppressWarnings("unchecked")
@@ -2136,7 +2555,8 @@ public class FlowFastRouterService {
             String personalizationBlock,
             String transcript,
             String extraUserNudge,
-            boolean stripMechanicalNoise
+            boolean stripMechanicalNoise,
+            boolean includeSkillCatalog
     ) {
         List<Map<String, Object>> msgs = new ArrayList<>();
         String sessionMemory = req != null && req.getSessionMemory() != null ? req.getSessionMemory().trim() : "";
@@ -2168,7 +2588,8 @@ public class FlowFastRouterService {
                                 ? String.valueOf(m.get("id")).trim()
                                 : ("hist_tc_" + (syntheticSeq++));
                         Object argsObj = m.get("arguments");
-                        String argsJson = argsObj instanceof String s ? s : safeJson(argsObj != null ? argsObj : Map.of(), "{}");
+                        String rawArgsJson = argsObj instanceof String s ? s : safeJson(argsObj != null ? argsObj : Map.of(), "{}");
+                        String argsJson = compactHistoricalToolArgs(fnName, rawArgsJson, i < turns.size() - 2);
                         String resStr = m.get("result") != null && !String.valueOf(m.get("result")).isBlank()
                                 ? String.valueOf(m.get("result"))
                                 : "ok";
@@ -2217,7 +2638,7 @@ public class FlowFastRouterService {
                     ? req.getInitialTopologyText().trim()
                     : (req.getTopologyText() != null ? req.getTopologyText().trim() : "");
             String hop0Topology = stripMechanicalNoise ? stripMechanicalNoiseForDirector(rawHop0) : rawHop0;
-            msgs.add(Map.of("role", "user", "content", buildCurrentUserMessage(personalizationBlock, hop0Topology, req.getCanvasDigest(), materialIndex, transcript)));
+            msgs.add(Map.of("role", "user", "content", buildCurrentUserMessage(personalizationBlock, hop0Topology, req.getCanvasDigest(), materialIndex, transcript, includeSkillCatalog)));
 
             int reactSeq = 1;
             for (Map<String, Object> step : reactSteps) {
@@ -2288,13 +2709,42 @@ public class FlowFastRouterService {
                 effectiveTopo,
                 req != null ? req.getCanvasDigest() : null,
                 materialIndex,
-                transcript
+                transcript,
+                includeSkillCatalog
         );
         if (extraUserNudge != null && !extraUserNudge.isBlank()) {
             latestUser = latestUser + "\n\n" + extraUserNudge;
         }
         msgs.add(Map.of("role", "user", "content", latestUser));
         return msgs;
+    }
+
+    private static final Pattern TRUNCATED_ARCHIVE_SUFFIX = Pattern.compile("…\\[共\\d+字\\]$");
+
+    /**
+     * 历史工具参数去污染与减熵：
+     * 1. 严禁向 assistant 历史 tool_calls 注入任何「…[共N字]」或假占位字符串（防大模型 In-Context 模仿偷懒截断）；
+     * 2. 若旧历史参数已含截断尾缀，或属于 2 轮之前的超长正文/提示词字段，直接移除该长文本键，仅保留结构化元信息（正文已在画布拓扑或 inspect 中）。
+     */
+    private String compactHistoricalToolArgs(String fnName, String argsJson, boolean isOlderTurn) {
+        if (argsJson == null || argsJson.isBlank()) return argsJson;
+        boolean hasLegacyTrunc = argsJson.contains("…[共");
+        if (!hasLegacyTrunc && (!isOlderTurn || argsJson.length() <= 460)) {
+            return argsJson;
+        }
+        Map<String, Object> parsed = parseArgsMap(argsJson);
+        if (parsed.isEmpty()) return argsJson;
+        boolean mutated = false;
+        Map<String, Object> slim = new LinkedHashMap<>(parsed);
+        for (String key : List.of("content", "prompt", "content_append", "text")) {
+            Object val = slim.get(key);
+            if (!(val instanceof String s)) continue;
+            if (TRUNCATED_ARCHIVE_SUFFIX.matcher(s).find() || (isOlderTurn && s.length() > 360)) {
+                slim.remove(key);
+                mutated = true;
+            }
+        }
+        return mutated ? safeJson(slim, argsJson) : argsJson;
     }
 
     private boolean isDuplicateClarifyReply(List<Map<String, Object>> oaiToolCalls, String replyText) {
@@ -2364,7 +2814,8 @@ public class FlowFastRouterService {
             String topologyText,
             Map<String, Object> canvasDigest,
             String materialIndex,
-            String transcript
+            String transcript,
+            boolean includeSkillCatalog
     ) {
         StringBuilder sb = new StringBuilder();
         if (personalizationBlock != null && !personalizationBlock.isBlank()) {
@@ -2378,6 +2829,9 @@ public class FlowFastRouterService {
         }
         sb.append(topologyBlock).append('\n');
         sb.append("[正式素材]\n").append(materialIndex).append('\n');
+        if (includeSkillCatalog) {
+            sb.append(DIRECTOR_SKILL_CATALOG_BLOCK).append('\n');
+        }
         sb.append("[用户指令]\n").append(transcript);
         return sb.toString();
     }
@@ -2837,7 +3291,7 @@ public class FlowFastRouterService {
                 Map<String, Object> body = new LinkedHashMap<>();
                 body.put("model", target.model());
                 body.put("messages", List.of(
-                        Map.of("role", "system", "content", MEMORY_COMPACT_SYSTEM_PROMPT),
+                        Map.of("role", "system", "content", resolveMemoryCompactSystemPrompt()),
                         Map.of("role", "user", "content", userPrompt.toString())
                 ));
                 body.put("temperature", 0.1);

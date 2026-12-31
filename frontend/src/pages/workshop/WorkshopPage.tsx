@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'motion/react'
 import {
+  ArrowLeft,
   ArrowUpRight,
   Check,
   CheckSquare,
   CircleCheck,
   Film,
+  FolderInput,
+  FolderOutput,
+  FolderPlus,
   MoreHorizontal,
   Pencil,
   Play,
@@ -34,6 +38,8 @@ type ShowType = 'ANIMATION' | 'LIVE_ACTION'
 interface Project {
   id: string
   name: string
+  folderId?: number | null
+  folderName?: string | null
   status?: ProjectStatus
   aspectRatio?: AspectRatio
   showType?: ShowType
@@ -49,11 +55,27 @@ interface Project {
   deletedAt?: string
 }
 
-interface CardMenuState {
-  project: Project
-  left: number
-  top: number
+interface ProjectFolder {
+  id: number
+  name: string
+  status?: ProjectStatus
+  coverImage?: string | null
+  coverPreviews?: string[]
+  coverSource?: 'vault' | 'canvas' | 'empty'
+  canvasCount?: number
+  materialCount?: number
+  createdAt?: string
+  updatedAt?: string
+  deletedAt?: string
 }
+
+type CardMenuState =
+  | { kind: 'canvas'; project: Project; left: number; top: number }
+  | { kind: 'folder'; folder: ProjectFolder; left: number; top: number }
+
+type RenameTarget =
+  | { kind: 'canvas'; id: string; name: string }
+  | { kind: 'folder'; id: number; name: string }
 
 interface UtilityMenuPos {
   left: number
@@ -76,6 +98,12 @@ const STATUS_LABEL: Record<ProjectStatus, string> = {
 
 function getCover(p: Project): string | undefined {
   const raw = p.coverImage || p.cover || p.thumbnail || p.thumb
+  if (!raw) return undefined
+  const url = normalizeMediaUrl(raw, { w: 640 })
+  return url || undefined
+}
+
+function normalizePreview(raw?: string | null): string | undefined {
   if (!raw) return undefined
   const url = normalizeMediaUrl(raw, { w: 640 })
   return url || undefined
@@ -119,7 +147,15 @@ function formatCompactTime(t?: string): string {
 
 export default function WorkshopPage() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
+
+  const rawFolderParam = searchParams.get('folder')
+  const activeFolderId = useMemo(() => {
+    if (!rawFolderParam) return null
+    const n = Number(rawFolderParam)
+    return Number.isFinite(n) && n > 0 ? n : null
+  }, [rawFolderParam])
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -139,14 +175,36 @@ export default function WorkshopPage() {
   // 内联状态切换
   const [statusFilter, setStatusFilter] = useState<'ALL' | ProjectStatus>('ALL')
 
-  // 画布列表查询
-  const { data: rawData, isLoading } = useQuery({
-    queryKey: ['workshop-projects', search],
+  // 项目文件夹列表
+  const { data: allFolders = [], isLoading: foldersLoading } = useQuery({
+    queryKey: ['workshop-folders', search],
     queryFn: () =>
-      api<Project[] | { items?: Project[]; data?: Project[]; list?: Project[] }>(
-        '/api/workshop/projects' + (search ? `?name=${encodeURIComponent(search)}` : ''),
+      api<ProjectFolder[]>(
+        '/api/workshop/folders' + (search ? `?name=${encodeURIComponent(search)}` : ''),
       ),
   })
+
+  // 全部活跃文件夹（供“移入项目”选择，不受搜索词影响）
+  const { data: allFoldersForPicker = [] } = useQuery({
+    queryKey: ['workshop-folders', ''],
+    queryFn: () => api<ProjectFolder[]>('/api/workshop/folders'),
+  })
+
+  // 画布列表查询
+  const { data: rawData, isLoading: projectsLoading } = useQuery({
+    queryKey: ['workshop-projects', search, activeFolderId],
+    queryFn: () => {
+      const params = new URLSearchParams()
+      if (search) params.set('name', search)
+      if (activeFolderId != null) params.set('folderId', String(activeFolderId))
+      const qs = params.toString()
+      return api<Project[] | { items?: Project[]; data?: Project[]; list?: Project[] }>(
+        '/api/workshop/projects' + (qs ? `?${qs}` : ''),
+      )
+    },
+  })
+
+  const isLoading = projectsLoading || (activeFolderId == null && foldersLoading)
 
   const allProjects: Project[] = useMemo(() => {
     if (!rawData) return []
@@ -154,24 +212,57 @@ export default function WorkshopPage() {
     return rawData.items || rawData.data || rawData.list || []
   }, [rawData])
 
-  const projects: Project[] = useMemo(() => {
-    if (statusFilter === 'ALL') return allProjects
-    return allProjects.filter((p) => (p.status || 'ACTIVE') === statusFilter)
-  }, [allProjects, statusFilter])
+  const activeFolder: ProjectFolder | null = useMemo(() => {
+    if (activeFolderId == null) return null
+    return (
+      allFoldersForPicker.find((f) => f.id === activeFolderId) ||
+      allFolders.find((f) => f.id === activeFolderId) ||
+      null
+    )
+  }, [activeFolderId, allFolders, allFoldersForPicker])
 
-  // 顶栏更多菜单（收纳批量选择 + 回收站）
+  const visibleFolders: ProjectFolder[] = useMemo(() => {
+    if (activeFolderId != null) return []
+    if (statusFilter === 'ALL') return allFolders
+    return allFolders.filter((f) => (f.status || 'ACTIVE') === statusFilter)
+  }, [activeFolderId, allFolders, statusFilter])
+
+  const visibleProjects: Project[] = useMemo(() => {
+    const base =
+      activeFolderId != null
+        ? allProjects
+        : search
+          ? allProjects
+          : allProjects.filter((p) => p.folderId == null)
+    if (statusFilter === 'ALL') return base
+    return base.filter((p) => (p.status || 'ACTIVE') === statusFilter)
+  }, [activeFolderId, allProjects, search, statusFilter])
+
+  const totalVisibleCount = visibleFolders.length + visibleProjects.length
+
   const [utilMenuPos, setUtilMenuPos] = useState<UtilityMenuPos | null>(null)
-
-  // 单卡片操作菜单（Portal，支持点击 ··· 与右键）
   const [cardMenu, setCardMenu] = useState<CardMenuState | null>(null)
 
-  // 批量选择状态
   const [batchMode, setBatchMode] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
 
-  // 重命名
-  const [renameTarget, setRenameTarget] = useState<Project | null>(null)
+  // 拖拽独立画布移入项目文件夹
+  const [draggingCanvasId, setDraggingCanvasId] = useState<string | null>(null)
+  const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null)
+
+  // 新建项目后卡片就地命名（零弹窗）
+  const [inlineEditFolderId, setInlineEditFolderId] = useState<number | null>(null)
+  // 项目文件夹内顶栏面包屑就地重命名
+  const [editingBreadcrumb, setEditingBreadcrumb] = useState(false)
+  const [breadcrumbDraft, setBreadcrumbDraft] = useState('')
+
+  // 菜单触发重命名
+  const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null)
   const [renameValue, setRenameValue] = useState('')
+
+  // 移入项目极简选择浮层
+  const [moveTarget, setMoveTarget] = useState<Project | null>(null)
+  const [inlineNewFolderName, setInlineNewFolderName] = useState('')
 
   // 回收站
   const [trashOpen, setTrashOpen] = useState(false)
@@ -180,23 +271,45 @@ export default function WorkshopPage() {
     queryFn: () => api<Project[]>('/api/workshop/projects/trash'),
     enabled: trashOpen || utilMenuPos !== null,
   })
+  const { data: trashFolders = [] } = useQuery({
+    queryKey: ['workshop-folders-trash'],
+    queryFn: () => api<ProjectFolder[]>('/api/workshop/folders/trash'),
+    enabled: trashOpen || utilMenuPos !== null,
+  })
+  const totalTrashCount = trashProjects.length + trashFolders.length
 
-  const restoreMutation = useMutation({
-    mutationFn: (id: string) => api(`/api/workshop/projects/${id}/restore`, { method: 'POST' }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['workshop-projects'] })
-      queryClient.invalidateQueries({ queryKey: ['workshop-projects-trash'] })
+  const invalidateAllWorkshop = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['workshop-projects'] })
+    queryClient.invalidateQueries({ queryKey: ['workshop-folders'] })
+    queryClient.invalidateQueries({ queryKey: ['workshop-projects-trash'] })
+    queryClient.invalidateQueries({ queryKey: ['workshop-folders-trash'] })
+  }, [queryClient])
+
+  const openFolder = useCallback(
+    (folderId: number) => {
+      setBatchMode(false)
+      setSelectedIds(new Set())
+      setInlineEditFolderId(null)
+      setEditingBreadcrumb(false)
+      setSearchInput('')
+      setSearch('')
+      setSearchOpen(false)
+      setSearchParams({ folder: String(folderId) })
+      if (scrollRef.current) scrollRef.current.scrollTop = 0
     },
-    onError: (err: unknown) =>
-      feedback.error(err instanceof Error ? err.message : '恢复失败'),
-  })
+    [setSearchParams],
+  )
 
-  const purgeMutation = useMutation({
-    mutationFn: (id: string) => api(`/api/workshop/projects/${id}/purge`, { method: 'DELETE' }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['workshop-projects-trash'] }),
-    onError: (err: unknown) =>
-      feedback.error(err instanceof Error ? err.message : '彻底删除失败'),
-  })
+  const exitFolder = useCallback(() => {
+    setBatchMode(false)
+    setSelectedIds(new Set())
+    setEditingBreadcrumb(false)
+    setSearchInput('')
+    setSearch('')
+    setSearchOpen(false)
+    setSearchParams({})
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+  }, [setSearchParams])
 
   const enterProject = useCallback(
     (id: string) => {
@@ -205,7 +318,9 @@ export default function WorkshopPage() {
     [navigate],
   )
 
-  const createMutation = useMutation({
+  /* ============================ Mutations ============================ */
+
+  const createCanvasMutation = useMutation({
     mutationFn: (payload: {
       name: string
       aspectRatio: AspectRatio
@@ -217,23 +332,24 @@ export default function WorkshopPage() {
       episodeCount: number
       episodeDuration: number | null
       story: string
+      folderId?: number | null
     }) =>
       api<Project>('/api/workshop/projects', {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
     onSuccess: (project) => {
-      queryClient.invalidateQueries({ queryKey: ['workshop-projects'] })
+      invalidateAllWorkshop()
       enterProject(String(project.id))
     },
     onError: (err: unknown) => {
-      feedback.error(err instanceof Error ? err.message : '创建画布失败，请重试')
+      feedback.error(err instanceof Error ? err.message : '创建画布失败')
     },
   })
 
-  const openCreate = () => {
-    if (createMutation.isPending) return
-    createMutation.mutate({
+  const createCanvasInFolder = (folderId: number | null = activeFolderId) => {
+    if (createCanvasMutation.isPending) return
+    createCanvasMutation.mutate({
       name: '未命名画布',
       aspectRatio: 'RATIO_16_9',
       showType: 'LIVE_ACTION',
@@ -244,8 +360,72 @@ export default function WorkshopPage() {
       episodeCount: 12,
       episodeDuration: null,
       story: '人物成长',
+      folderId,
     })
   }
+
+  // 零弹窗：直接创建项目并激活卡片标题就地命名
+  const createFolderMutation = useMutation({
+    mutationFn: () =>
+      api<ProjectFolder>('/api/workshop/folders', {
+        method: 'POST',
+        body: JSON.stringify({ name: '未命名项目' }),
+      }),
+    onSuccess: (folder) => {
+      setStatusFilter('ALL')
+      invalidateAllWorkshop()
+      setInlineEditFolderId(folder.id)
+      if (scrollRef.current) scrollRef.current.scrollTo({ top: 0, behavior: 'smooth' })
+    },
+    onError: (err: unknown) => {
+      feedback.error(err instanceof Error ? err.message : '创建项目失败')
+    },
+  })
+
+  const moveCanvasMutation = useMutation({
+    mutationFn: ({ canvasId, folderId }: { canvasId: string; folderId: number | null }) =>
+      api(`/api/workshop/projects/${canvasId}/folder`, {
+        method: 'PUT',
+        body: JSON.stringify({ folderId }),
+      }),
+    onSuccess: (_data, vars) => {
+      invalidateAllWorkshop()
+      setMoveTarget(null)
+      setInlineNewFolderName('')
+      if (vars.folderId == null) {
+        feedback.success('已移出项目')
+      } else {
+        const target = allFoldersForPicker.find((f) => f.id === vars.folderId)
+        feedback.success(target ? `已移入「${target.name}」` : '已移入项目')
+      }
+    },
+    onError: (err: unknown) => {
+      feedback.error(err instanceof Error ? err.message : '移动失败')
+    },
+  })
+
+  const createFolderAndMoveMutation = useMutation({
+    mutationFn: async ({ canvasId, folderName }: { canvasId: string; folderName: string }) => {
+      const folder = await api<ProjectFolder>('/api/workshop/folders', {
+        method: 'POST',
+        body: JSON.stringify({ name: folderName }),
+      })
+      await api(`/api/workshop/projects/${canvasId}/folder`, {
+        method: 'PUT',
+        body: JSON.stringify({ folderId: folder.id }),
+      })
+      return folder
+    },
+    onSuccess: (folder) => {
+      invalidateAllWorkshop()
+      setMoveTarget(null)
+      setInlineNewFolderName('')
+      feedback.success(`已移入「${folder.name}」`)
+    },
+    onError: (err: unknown) => {
+      feedback.error(err instanceof Error ? err.message : '操作失败')
+    },
+  })
 
   const batchDeleteMutation = useMutation({
     mutationFn: async (ids: string[]) => {
@@ -254,8 +434,7 @@ export default function WorkshopPage() {
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['workshop-projects'] })
-      queryClient.invalidateQueries({ queryKey: ['workshop-projects-trash'] })
+      invalidateAllWorkshop()
       setBatchMode(false)
       setSelectedIds(new Set())
     },
@@ -265,13 +444,18 @@ export default function WorkshopPage() {
   })
 
   const renameMutation = useMutation({
-    mutationFn: ({ id, name }: { id: string; name: string }) =>
-      api(`/api/workshop/projects/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ name }),
-      }),
+    mutationFn: (target: { kind: 'canvas' | 'folder'; id: string | number; name: string }) =>
+      target.kind === 'folder'
+        ? api(`/api/workshop/folders/${target.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({ name: target.name }),
+          })
+        : api(`/api/workshop/projects/${target.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({ name: target.name }),
+          }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['workshop-projects'] })
+      invalidateAllWorkshop()
       setRenameTarget(null)
       setRenameValue('')
     },
@@ -280,47 +464,124 @@ export default function WorkshopPage() {
   })
 
   const statusMutation = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: ProjectStatus }) =>
-      api(`/api/workshop/projects/${id}/status`, {
-        method: 'PUT',
-        body: JSON.stringify({ status }),
-      }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['workshop-projects'] }),
+    mutationFn: (target: { kind: 'canvas' | 'folder'; id: string | number; status: ProjectStatus }) =>
+      target.kind === 'folder'
+        ? api(`/api/workshop/folders/${target.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({ status: target.status }),
+          })
+        : api(`/api/workshop/projects/${target.id}/status`, {
+            method: 'PUT',
+            body: JSON.stringify({ status: target.status }),
+          }),
+    onSuccess: invalidateAllWorkshop,
     onError: (err: unknown) =>
       feedback.error(err instanceof Error ? err.message : '状态更新失败'),
   })
 
-  const deleteOneMutation = useMutation({
+  const deleteCanvasMutation = useMutation({
     mutationFn: (id: string) => api(`/api/workshop/projects/${id}`, { method: 'DELETE' }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['workshop-projects'] })
-      queryClient.invalidateQueries({ queryKey: ['workshop-projects-trash'] })
+    onSuccess: invalidateAllWorkshop,
+    onError: (err: unknown) =>
+      feedback.error(err instanceof Error ? err.message : '删除失败'),
+  })
+
+  const deleteFolderMutation = useMutation({
+    mutationFn: (id: number) => api(`/api/workshop/folders/${id}`, { method: 'DELETE' }),
+    onSuccess: (_data, id) => {
+      invalidateAllWorkshop()
+      if (activeFolderId === id) {
+        exitFolder()
+      }
     },
     onError: (err: unknown) =>
       feedback.error(err instanceof Error ? err.message : '删除失败'),
   })
 
+  const restoreCanvasMutation = useMutation({
+    mutationFn: (id: string) => api(`/api/workshop/projects/${id}/restore`, { method: 'POST' }),
+    onSuccess: invalidateAllWorkshop,
+    onError: (err: unknown) =>
+      feedback.error(err instanceof Error ? err.message : '恢复失败'),
+  })
+
+  const purgeCanvasMutation = useMutation({
+    mutationFn: (id: string) => api(`/api/workshop/projects/${id}/purge`, { method: 'DELETE' }),
+    onSuccess: invalidateAllWorkshop,
+    onError: (err: unknown) =>
+      feedback.error(err instanceof Error ? err.message : '彻底删除失败'),
+  })
+
+  const restoreFolderMutation = useMutation({
+    mutationFn: (id: number) => api(`/api/workshop/folders/${id}/restore`, { method: 'POST' }),
+    onSuccess: invalidateAllWorkshop,
+    onError: (err: unknown) =>
+      feedback.error(err instanceof Error ? err.message : '恢复失败'),
+  })
+
+  const purgeFolderMutation = useMutation({
+    mutationFn: (id: number) => api(`/api/workshop/folders/${id}/purge`, { method: 'DELETE' }),
+    onSuccess: invalidateAllWorkshop,
+    onError: (err: unknown) =>
+      feedback.error(err instanceof Error ? err.message : '彻底删除失败'),
+  })
+
+  /* ============================ Handlers ============================ */
+
   const handleRenameSubmit = () => {
     if (!renameTarget) return
     const name = renameValue.trim()
     if (!name) return
-    renameMutation.mutate({ id: renameTarget.id, name })
+    renameMutation.mutate({ kind: renameTarget.kind, id: renameTarget.id, name })
   }
 
-  const handleDeleteOne = async (p: Project) => {
+  const commitInlineFolderName = (folder: ProjectFolder, nextName: string) => {
+    setInlineEditFolderId(null)
+    const clean = nextName.trim()
+    if (clean && clean !== folder.name) {
+      renameMutation.mutate({ kind: 'folder', id: folder.id, name: clean })
+    }
+  }
+
+  const commitBreadcrumbName = () => {
+    setEditingBreadcrumb(false)
+    const clean = breadcrumbDraft.trim()
+    if (activeFolder && clean && clean !== activeFolder.name) {
+      renameMutation.mutate({ kind: 'folder', id: activeFolder.id, name: clean })
+    }
+  }
+
+  const handleDeleteCanvas = async (p: Project) => {
     const ok = await feedback.confirm({
       title: '移入回收站',
-      message: `确认将画布「${p.name}」移入回收站？内容会完整保留，可在回收站中随时恢复。`,
+      message: `将画布「${p.name}」移入回收站？`,
       danger: true,
       confirmText: '移入回收站',
     })
     if (!ok) return
-    deleteOneMutation.mutate(p.id)
+    deleteCanvasMutation.mutate(p.id)
   }
 
-  const handleToggleStatus = (p: Project) => {
+  const handleDeleteFolder = async (f: ProjectFolder) => {
+    const count = f.canvasCount ?? 0
+    const ok = await feedback.confirm({
+      title: '移入回收站',
+      message: count > 0 ? `将项目「${f.name}」及其中 ${count} 张画布移入回收站？` : `将项目「${f.name}」移入回收站？`,
+      danger: true,
+      confirmText: '移入回收站',
+    })
+    if (!ok) return
+    deleteFolderMutation.mutate(f.id)
+  }
+
+  const handleToggleCanvasStatus = (p: Project) => {
     const next: ProjectStatus = p.status === 'COMPLETED' ? 'ACTIVE' : 'COMPLETED'
-    statusMutation.mutate({ id: p.id, status: next })
+    statusMutation.mutate({ kind: 'canvas', id: p.id, status: next })
+  }
+
+  const handleToggleFolderStatus = (f: ProjectFolder) => {
+    const next: ProjectStatus = f.status === 'COMPLETED' ? 'ACTIVE' : 'COMPLETED'
+    statusMutation.mutate({ kind: 'folder', id: f.id, status: next })
   }
 
   const toggleSelect = (id: string) => {
@@ -345,10 +606,10 @@ export default function WorkshopPage() {
     setSelectedIds(new Set())
   }
 
-  const allSelected = projects.length > 0 && selectedIds.size === projects.length
+  const allSelected = visibleProjects.length > 0 && selectedIds.size === visibleProjects.length
   const toggleSelectAll = () => {
     if (allSelected) setSelectedIds(new Set())
-    else setSelectedIds(new Set(projects.map((p) => p.id)))
+    else setSelectedIds(new Set(visibleProjects.map((p) => p.id)))
   }
 
   const handleBatchDelete = () => {
@@ -376,17 +637,30 @@ export default function WorkshopPage() {
     setUtilMenuPos({ left: pos.left, top: pos.top })
   }
 
-  const openCardMenuAt = (project: Project, anchorX: number, anchorY: number, anchorTopY?: number) => {
+  const openCanvasMenuAt = (project: Project, anchorX: number, anchorY: number, anchorTopY?: number) => {
     const pos = clampFixedMenuPos({
       anchorX,
       anchorY,
       anchorTopY,
-      menuWidth: 164,
-      menuHeight: 158,
+      menuWidth: 168,
+      menuHeight: project.folderId != null ? 224 : 192,
       alignRight: anchorTopY !== undefined,
       openUpIfOverflow: true,
     })
-    setCardMenu({ project, left: pos.left, top: pos.top })
+    setCardMenu({ kind: 'canvas', project, left: pos.left, top: pos.top })
+  }
+
+  const openFolderMenuAt = (folder: ProjectFolder, anchorX: number, anchorY: number, anchorTopY?: number) => {
+    const pos = clampFixedMenuPos({
+      anchorX,
+      anchorY,
+      anchorTopY,
+      menuWidth: 168,
+      menuHeight: 192,
+      alignRight: anchorTopY !== undefined,
+      openUpIfOverflow: true,
+    })
+    setCardMenu({ kind: 'folder', folder, left: pos.left, top: pos.top })
   }
 
   // 键盘快捷键：/ 唤起搜索，Escape 逐层收起
@@ -397,7 +671,7 @@ export default function WorkshopPage() {
         !!target &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
 
-      if (e.key === '/' && !inEditable && !renameTarget && !trashOpen) {
+      if (e.key === '/' && !inEditable && !renameTarget && !trashOpen && !moveTarget) {
         e.preventDefault()
         setSearchOpen(true)
         window.setTimeout(() => searchInputRef.current?.focus(), 40)
@@ -408,6 +682,8 @@ export default function WorkshopPage() {
           setCardMenu(null)
         } else if (utilMenuPos) {
           setUtilMenuPos(null)
+        } else if (moveTarget) {
+          setMoveTarget(null)
         } else if (renameTarget) {
           setRenameTarget(null)
         } else if (trashOpen) {
@@ -421,10 +697,14 @@ export default function WorkshopPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [cardMenu, utilMenuPos, renameTarget, trashOpen, batchMode, searchOpen, searchInput])
+  }, [cardMenu, utilMenuPos, moveTarget, renameTarget, trashOpen, batchMode, searchOpen, searchInput])
 
   // 与首页一致的平滑连续呼吸滚屏动效 + 顶栏滚动态检测
-  const projectKeySig = useMemo(() => projects.map((p) => p.id).join(','), [projects])
+  const gridKeySig = useMemo(
+    () =>
+      `f:${visibleFolders.map((f) => f.id).join(',')}|p:${visibleProjects.map((p) => p.id).join(',')}`,
+    [visibleFolders, visibleProjects],
+  )
 
   useEffect(() => {
     const scroller = scrollRef.current
@@ -566,7 +846,7 @@ export default function WorkshopPage() {
         st.el.style.transform = ''
       }
     }
-  }, [projectKeySig, isLoading])
+  }, [gridKeySig, isLoading])
 
   /* ============================ Render ============================ */
 
@@ -575,20 +855,66 @@ export default function WorkshopPage() {
   return (
     <div className="wp-root">
       <div ref={scrollRef} className="wp-scroll">
-        {/* 极简粘性顶栏（单行紧凑 · 无演示案例 · 仅保留高频直达动作） */}
         <header className={`wp-header ${scrolled ? 'is-scrolled' : ''}`}>
           <div className="wp-header-inner">
             <div className="wp-head-left">
-              <div className="wp-title-group">
-                <h1 className="wp-title">画布集</h1>
-                <span className="wp-count wp-tabular">
-                  {isLoading ? '…' : String(projects.length)}
-                </span>
-              </div>
+              {activeFolderId != null ? (
+                <div className="wp-breadcrumb">
+                  <button
+                    type="button"
+                    className="wp-back-btn"
+                    aria-label="返回画布集"
+                    onClick={exitFolder}
+                  >
+                    <ArrowLeft size={15} strokeWidth={2} />
+                  </button>
+                  <button type="button" className="wp-crumb-root" onClick={exitFolder}>
+                    画布集
+                  </button>
+                  <span className="wp-crumb-slash" aria-hidden="true">/</span>
+                  {editingBreadcrumb ? (
+                    <input
+                      className="wp-crumb-input"
+                      autoFocus
+                      maxLength={80}
+                      value={breadcrumbDraft}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onChange={(e) => setBreadcrumbDraft(e.target.value)}
+                      onBlur={commitBreadcrumbName}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitBreadcrumbName()
+                        if (e.key === 'Escape') setEditingBreadcrumb(false)
+                      }}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className="wp-title wp-crumb-folder"
+                      onClick={() => {
+                        if (!activeFolder) return
+                        setBreadcrumbDraft(activeFolder.name)
+                        setEditingBreadcrumb(true)
+                      }}
+                    >
+                      {activeFolder?.name || '项目'}
+                    </button>
+                  )}
+                  <span className="wp-count wp-tabular">
+                    {isLoading ? '…' : String(visibleProjects.length)}
+                  </span>
+                </div>
+              ) : (
+                <div className="wp-title-group">
+                  <h1 className="wp-title">画布集</h1>
+                  <span className="wp-count wp-tabular">
+                    {isLoading ? '…' : String(totalVisibleCount)}
+                  </span>
+                </div>
+              )}
 
               <span className="wp-vsep" aria-hidden="true" />
 
-              <div className="wp-tabs" role="tablist" aria-label="画布状态筛选">
+              <div className="wp-tabs" role="tablist" aria-label="状态筛选">
                 {STATUS_TABS.map((tab) => {
                   const active = statusFilter === tab.value
                   return (
@@ -625,13 +951,12 @@ export default function WorkshopPage() {
                 </button>
               ) : (
                 <>
-                  {/* 可折叠搜索胶囊 */}
                   <div className={`wp-search-shell ${showSearchField ? 'is-open' : ''}`}>
                     <button
                       type="button"
                       className="wp-search-trigger"
-                      aria-label="搜索画布"
-                      title="搜索画布 (/)"
+                      aria-label="搜索"
+                      title="搜索 (/)"
                       onClick={() => {
                         setSearchOpen(true)
                         window.setTimeout(() => searchInputRef.current?.focus(), 40)
@@ -645,8 +970,8 @@ export default function WorkshopPage() {
                           ref={searchInputRef}
                           type="text"
                           className="wp-search-input"
-                          placeholder="搜索画布…"
-                          aria-label="搜索画布名称"
+                          placeholder={activeFolderId != null ? '搜索画布…' : '搜索…'}
+                          aria-label="搜索"
                           value={searchInput}
                           onChange={(e) => setSearchInput(e.target.value)}
                           onBlur={() => {
@@ -677,32 +1002,45 @@ export default function WorkshopPage() {
                     )}
                   </div>
 
-                  {/* 更多管理菜单（收敛批量选择与回收站） */}
                   <button
                     ref={utilBtnRef}
                     type="button"
                     className={`wp-icon-btn ${utilMenuPos ? 'is-active' : ''}`}
-                    aria-label="更多管理操作"
+                    aria-label="更多操作"
                     aria-expanded={utilMenuPos !== null}
-                    title="更多管理操作"
                     onClick={openUtilityMenu}
                   >
                     <MoreHorizontal size={15} strokeWidth={2} />
                   </button>
 
-                  {/* 唯一纯白高反差主操作：直接新建画布并进入 */}
+                  {activeFolderId == null && (
+                    <button
+                      type="button"
+                      className="wp-secondary-btn"
+                      disabled={createFolderMutation.isPending}
+                      onClick={() => createFolderMutation.mutate()}
+                    >
+                      {createFolderMutation.isPending ? (
+                        <Spinner size="sm" />
+                      ) : (
+                        <FolderPlus size={14} strokeWidth={1.9} />
+                      )}
+                      <span>新建项目</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     className="wp-primary-btn"
-                    disabled={createMutation.isPending}
-                    onClick={openCreate}
+                    disabled={createCanvasMutation.isPending}
+                    onClick={() => createCanvasInFolder(activeFolderId)}
                   >
-                    {createMutation.isPending ? (
+                    {createCanvasMutation.isPending ? (
                       <Spinner size="sm" />
                     ) : (
                       <Plus size={14} strokeWidth={2.5} />
                     )}
-                    <span>{createMutation.isPending ? '创建中…' : '新建画布'}</span>
+                    <span>{createCanvasMutation.isPending ? '创建中…' : '新建画布'}</span>
                   </button>
                 </>
               )}
@@ -710,12 +1048,12 @@ export default function WorkshopPage() {
           </div>
         </header>
 
-        {/* 主画幅区 */}
         <div className="wp-content">
           {isLoading ? (
             <SkeletonGrid />
-          ) : projects.length === 0 ? (
+          ) : totalVisibleCount === 0 ? (
             <EmptyState
+              inFolder={activeFolderId != null}
               hasSearch={!!search}
               hasStatusFilter={statusFilter !== 'ALL'}
               onResetFilter={() => {
@@ -723,36 +1061,93 @@ export default function WorkshopPage() {
                 setSearch('')
                 setStatusFilter('ALL')
               }}
-              onCreate={openCreate}
-              creating={createMutation.isPending}
+              onCreate={() => createCanvasInFolder(activeFolderId)}
+              creating={createCanvasMutation.isPending}
             />
           ) : (
             <div className="wp-grid">
-              {projects.map((p, idx) => (
+              {visibleFolders.map((f, idx) => (
                 <div
-                  key={p.id}
+                  key={`folder-${f.id}`}
                   className="wp-breath-item"
                   data-wp-breath
                   data-wp-col={idx % 3}
                 >
-                  <ProjectCard
-                    project={p}
-                    batchMode={batchMode}
-                    selected={selectedIds.has(p.id)}
-                    menuOpen={cardMenu?.project.id === p.id}
-                    onClick={() => handleCardClick(p)}
+                  <FolderCard
+                    folder={f}
+                    menuOpen={cardMenu?.kind === 'folder' && cardMenu.folder.id === f.id}
+                    dropActive={dragOverFolderId === f.id && draggingCanvasId !== null}
+                    editingName={inlineEditFolderId === f.id}
+                    onCommitName={(name) => commitInlineFolderName(f, name)}
+                    onCancelName={() => setInlineEditFolderId(null)}
+                    onClick={() => openFolder(f.id)}
                     onOpenMenu={(anchorX, anchorY, anchorTopY) =>
-                      openCardMenuAt(p, anchorX, anchorY, anchorTopY)
+                      openFolderMenuAt(f, anchorX, anchorY, anchorTopY)
                     }
+                    onDragOver={(e) => {
+                      if (!draggingCanvasId) return
+                      e.preventDefault()
+                      e.dataTransfer.dropEffect = 'move'
+                      if (dragOverFolderId !== f.id) setDragOverFolderId(f.id)
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverFolderId === f.id) setDragOverFolderId(null)
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      const droppedId = draggingCanvasId || e.dataTransfer.getData('text/wp-canvas-id')
+                      setDraggingCanvasId(null)
+                      setDragOverFolderId(null)
+                      if (droppedId) {
+                        moveCanvasMutation.mutate({ canvasId: droppedId, folderId: f.id })
+                      }
+                    }}
                   />
                 </div>
               ))}
+
+              {visibleProjects.map((p, pIdx) => {
+                const idx = visibleFolders.length + pIdx
+                const canDragToFolder =
+                  activeFolderId == null && p.folderId == null && !batchMode && visibleFolders.length > 0
+                return (
+                  <div
+                    key={`canvas-${p.id}`}
+                    className="wp-breath-item"
+                    data-wp-breath
+                    data-wp-col={idx % 3}
+                  >
+                    <ProjectCard
+                      project={p}
+                      folderLabel={activeFolderId == null && search ? p.folderName || undefined : undefined}
+                      batchMode={batchMode}
+                      selected={selectedIds.has(p.id)}
+                      menuOpen={cardMenu?.kind === 'canvas' && cardMenu.project.id === p.id}
+                      draggable={canDragToFolder}
+                      onDragStart={(e) => {
+                        if (!canDragToFolder) return
+                        setDraggingCanvasId(p.id)
+                        e.dataTransfer.setData('text/wp-canvas-id', p.id)
+                        e.dataTransfer.effectAllowed = 'move'
+                      }}
+                      onDragEnd={() => {
+                        setDraggingCanvasId(null)
+                        setDragOverFolderId(null)
+                      }}
+                      onClick={() => handleCardClick(p)}
+                      onOpenMenu={(anchorX, anchorY, anchorTopY) =>
+                        openCanvasMenuAt(p, anchorX, anchorY, anchorTopY)
+                      }
+                    />
+                  </div>
+                )
+              })}
             </div>
           )}
         </div>
       </div>
 
-      {/* 顶栏更多管理菜单 Portal */}
+      {/* 顶栏更多管理菜单 */}
       {utilMenuPos &&
         createPortal(
           <div className="wp-portal-root">
@@ -766,7 +1161,7 @@ export default function WorkshopPage() {
                 type="button"
                 role="menuitem"
                 className="wp-pop-item"
-                disabled={projects.length === 0}
+                disabled={visibleProjects.length === 0}
                 onClick={() => {
                   setUtilMenuPos(null)
                   setBatchMode(true)
@@ -787,8 +1182,8 @@ export default function WorkshopPage() {
               >
                 <RotateCcw size={14} strokeWidth={1.9} />
                 <span>回收站</span>
-                {trashProjects.length > 0 && (
-                  <span className="wp-pop-badge wp-tabular">{trashProjects.length}</span>
+                {totalTrashCount > 0 && (
+                  <span className="wp-pop-badge wp-tabular">{totalTrashCount}</span>
                 )}
               </button>
             </div>
@@ -796,7 +1191,7 @@ export default function WorkshopPage() {
           document.body,
         )}
 
-      {/* 单画布右键 / 更多操作菜单 Portal */}
+      {/* 卡片菜单 */}
       {cardMenu &&
         createPortal(
           <div className="wp-portal-root">
@@ -811,74 +1206,293 @@ export default function WorkshopPage() {
             <div
               className="wp-popover"
               role="menu"
-              style={{ left: cardMenu.left, top: cardMenu.top, width: 164 }}
+              style={{ left: cardMenu.left, top: cardMenu.top, width: 168 }}
             >
-              <button
-                type="button"
-                role="menuitem"
-                className="wp-pop-item"
-                onClick={() => {
-                  const id = cardMenu.project.id
-                  setCardMenu(null)
-                  enterProject(id)
-                }}
-              >
-                <ArrowUpRight size={14} strokeWidth={1.9} />
-                <span>打开画布</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="wp-pop-item"
-                onClick={() => {
-                  const target = cardMenu.project
-                  setCardMenu(null)
-                  setRenameTarget(target)
-                  setRenameValue(target.name)
-                }}
-              >
-                <Pencil size={14} strokeWidth={1.9} />
-                <span>重命名</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="wp-pop-item"
-                onClick={() => {
-                  const target = cardMenu.project
-                  setCardMenu(null)
-                  handleToggleStatus(target)
-                }}
-              >
-                {cardMenu.project.status === 'COMPLETED' ? (
-                  <RotateCcw size={14} strokeWidth={1.9} />
-                ) : (
-                  <CircleCheck size={14} strokeWidth={1.9} />
-                )}
-                <span>
-                  {cardMenu.project.status === 'COMPLETED' ? '恢复进行中' : '标记为已完成'}
-                </span>
-              </button>
-              <div className="wp-pop-sep" />
-              <button
-                type="button"
-                role="menuitem"
-                className="wp-pop-item is-danger"
-                onClick={() => {
-                  const target = cardMenu.project
-                  setCardMenu(null)
-                  handleDeleteOne(target)
-                }}
-              >
-                <Trash2 size={14} strokeWidth={1.9} />
-                <span>移入回收站</span>
-              </button>
+              {cardMenu.kind === 'folder' ? (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wp-pop-item"
+                    onClick={() => {
+                      const fid = cardMenu.folder.id
+                      setCardMenu(null)
+                      openFolder(fid)
+                    }}
+                  >
+                    <ArrowUpRight size={14} strokeWidth={1.9} />
+                    <span>打开项目</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wp-pop-item"
+                    onClick={() => {
+                      const fid = cardMenu.folder.id
+                      setCardMenu(null)
+                      createCanvasInFolder(fid)
+                    }}
+                  >
+                    <Plus size={14} strokeWidth={2} />
+                    <span>新建画布</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wp-pop-item"
+                    onClick={() => {
+                      const f = cardMenu.folder
+                      setCardMenu(null)
+                      setInlineEditFolderId(f.id)
+                    }}
+                  >
+                    <Pencil size={14} strokeWidth={1.9} />
+                    <span>重命名</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wp-pop-item"
+                    onClick={() => {
+                      const f = cardMenu.folder
+                      setCardMenu(null)
+                      handleToggleFolderStatus(f)
+                    }}
+                  >
+                    {cardMenu.folder.status === 'COMPLETED' ? (
+                      <RotateCcw size={14} strokeWidth={1.9} />
+                    ) : (
+                      <CircleCheck size={14} strokeWidth={1.9} />
+                    )}
+                    <span>
+                      {cardMenu.folder.status === 'COMPLETED' ? '恢复进行中' : '标记已完成'}
+                    </span>
+                  </button>
+                  <div className="wp-pop-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wp-pop-item is-danger"
+                    onClick={() => {
+                      const f = cardMenu.folder
+                      setCardMenu(null)
+                      void handleDeleteFolder(f)
+                    }}
+                  >
+                    <Trash2 size={14} strokeWidth={1.9} />
+                    <span>移入回收站</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wp-pop-item"
+                    onClick={() => {
+                      const id = cardMenu.project.id
+                      setCardMenu(null)
+                      enterProject(id)
+                    }}
+                  >
+                    <ArrowUpRight size={14} strokeWidth={1.9} />
+                    <span>打开画布</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wp-pop-item"
+                    onClick={() => {
+                      const target = cardMenu.project
+                      setCardMenu(null)
+                      setRenameTarget({ kind: 'canvas', id: target.id, name: target.name })
+                      setRenameValue(target.name)
+                    }}
+                  >
+                    <Pencil size={14} strokeWidth={1.9} />
+                    <span>重命名</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wp-pop-item"
+                    onClick={() => {
+                      const target = cardMenu.project
+                      setCardMenu(null)
+                      setInlineNewFolderName('')
+                      setMoveTarget(target)
+                    }}
+                  >
+                    <FolderInput size={14} strokeWidth={1.9} />
+                    <span>{cardMenu.project.folderId != null ? '移到其他项目' : '移入项目'}</span>
+                  </button>
+                  {cardMenu.project.folderId != null && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wp-pop-item"
+                      onClick={() => {
+                        const target = cardMenu.project
+                        setCardMenu(null)
+                        moveCanvasMutation.mutate({ canvasId: target.id, folderId: null })
+                      }}
+                    >
+                      <FolderOutput size={14} strokeWidth={1.9} />
+                      <span>移出项目</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wp-pop-item"
+                    onClick={() => {
+                      const target = cardMenu.project
+                      setCardMenu(null)
+                      handleToggleCanvasStatus(target)
+                    }}
+                  >
+                    {cardMenu.project.status === 'COMPLETED' ? (
+                      <RotateCcw size={14} strokeWidth={1.9} />
+                    ) : (
+                      <CircleCheck size={14} strokeWidth={1.9} />
+                    )}
+                    <span>
+                      {cardMenu.project.status === 'COMPLETED' ? '恢复进行中' : '标记已完成'}
+                    </span>
+                  </button>
+                  <div className="wp-pop-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wp-pop-item is-danger"
+                    onClick={() => {
+                      const target = cardMenu.project
+                      setCardMenu(null)
+                      void handleDeleteCanvas(target)
+                    }}
+                  >
+                    <Trash2 size={14} strokeWidth={1.9} />
+                    <span>移入回收站</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>,
           document.body,
         )}
 
-      {/* 重命名弹窗（Portal 脱离主内容列裁切，始终居中覆盖整视口） */}
+      {/* 极简项目选择浮层（零描述文案 · 单步直达） */}
+      {createPortal(
+        <AnimatePresence>
+          {moveTarget && (
+            <motion.div
+              className="wp-modal-overlay wp-portal-root"
+              onClick={(e) => e.target === e.currentTarget && setMoveTarget(null)}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.14 }}
+            >
+              <motion.div
+                className="wp-modal wp-move-palette"
+                role="dialog"
+                aria-modal="true"
+                aria-label="移入项目"
+                onClick={(e) => e.stopPropagation()}
+                initial={{ scale: 0.96, y: 8, opacity: 0 }}
+                animate={{ scale: 1, y: 0, opacity: 1 }}
+                exit={{ scale: 0.97, y: 4, opacity: 0 }}
+                transition={{ type: 'spring', damping: 30, stiffness: 380 }}
+              >
+                <div className="wp-move-head">
+                  <span className="wp-move-title">移入项目</span>
+                  <button
+                    type="button"
+                    className="wp-modal-close"
+                    aria-label="关闭"
+                    onClick={() => setMoveTarget(null)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+
+                {allFoldersForPicker.filter((f) => f.id !== moveTarget.folderId).length > 0 && (
+                  <div className="wp-folder-picker-list">
+                    {allFoldersForPicker
+                      .filter((f) => f.id !== moveTarget.folderId)
+                      .map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          className="wp-folder-picker-item"
+                          disabled={moveCanvasMutation.isPending}
+                          onClick={() =>
+                            moveCanvasMutation.mutate({ canvasId: moveTarget.id, folderId: f.id })
+                          }
+                        >
+                          <span className="wp-folder-picker-name">{f.name}</span>
+                          <span className="wp-folder-picker-meta wp-tabular">
+                            {f.canvasCount ?? 0}
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                )}
+
+                <div className="wp-inline-create-folder">
+                  <input
+                    className="wp-move-input"
+                    autoFocus={allFoldersForPicker.filter((f) => f.id !== moveTarget.folderId).length === 0}
+                    maxLength={80}
+                    value={inlineNewFolderName}
+                    onChange={(e) => setInlineNewFolderName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && inlineNewFolderName.trim()) {
+                        createFolderAndMoveMutation.mutate({
+                          canvasId: moveTarget.id,
+                          folderName: inlineNewFolderName.trim(),
+                        })
+                      }
+                    }}
+                    placeholder="新建项目并移入"
+                  />
+                  <button
+                    type="button"
+                    className="wp-move-submit"
+                    aria-label="确认新建并移入"
+                    disabled={!inlineNewFolderName.trim() || createFolderAndMoveMutation.isPending}
+                    onClick={() =>
+                      createFolderAndMoveMutation.mutate({
+                        canvasId: moveTarget.id,
+                        folderName: inlineNewFolderName.trim(),
+                      })
+                    }
+                  >
+                    <Check size={14} strokeWidth={2.4} />
+                  </button>
+                </div>
+
+                {moveTarget.folderId != null && (
+                  <button
+                    type="button"
+                    className="wp-move-detach"
+                    disabled={moveCanvasMutation.isPending}
+                    onClick={() =>
+                      moveCanvasMutation.mutate({ canvasId: moveTarget.id, folderId: null })
+                    }
+                  >
+                    <FolderOutput size={13} strokeWidth={1.9} />
+                    <span>移出项目</span>
+                  </button>
+                )}
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body,
+      )}
+
+      {/* 重命名弹窗 */}
       {createPortal(
         <AnimatePresence>
           {renameTarget && (
@@ -894,7 +1508,7 @@ export default function WorkshopPage() {
                 className="wp-modal"
                 role="dialog"
                 aria-modal="true"
-                aria-label="重命名画布"
+                aria-label="重命名"
                 onClick={(e) => e.stopPropagation()}
                 initial={{ scale: 0.96, y: 10, opacity: 0 }}
                 animate={{ scale: 1, y: 0, opacity: 1 }}
@@ -902,10 +1516,7 @@ export default function WorkshopPage() {
                 transition={{ type: 'spring', damping: 28, stiffness: 340 }}
               >
                 <div className="wp-modal-head">
-                  <span className="wp-modal-title">
-                    <Pencil size={15} strokeWidth={2} />
-                    重命名画布
-                  </span>
+                  <span className="wp-modal-title">重命名</span>
                   <button
                     type="button"
                     className="wp-modal-close"
@@ -919,12 +1530,12 @@ export default function WorkshopPage() {
                   className="wp-text-input"
                   autoFocus
                   value={renameValue}
+                  onFocus={(e) => e.currentTarget.select()}
                   onChange={(e) => setRenameValue(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleRenameSubmit()
                     if (e.key === 'Escape') setRenameTarget(null)
                   }}
-                  placeholder="输入新的画布名称"
                 />
                 <div className="wp-modal-actions">
                   <button
@@ -941,7 +1552,7 @@ export default function WorkshopPage() {
                     disabled={!renameValue.trim() || renameMutation.isPending}
                     onClick={handleRenameSubmit}
                   >
-                    {renameMutation.isPending ? '保存中…' : '保存'}
+                    保存
                   </button>
                 </div>
               </motion.div>
@@ -951,7 +1562,7 @@ export default function WorkshopPage() {
         document.body,
       )}
 
-      {/* 回收站弹窗（Portal 脱离主内容列裁切，始终居中覆盖整视口） */}
+      {/* 回收站弹窗 */}
       {createPortal(
         <AnimatePresence>
           {trashOpen && (
@@ -982,26 +1593,26 @@ export default function WorkshopPage() {
                   <button
                     type="button"
                     className="wp-modal-close"
-                    aria-label="关闭回收站"
+                    aria-label="关闭"
                     onClick={() => setTrashOpen(false)}
                   >
                     <X size={15} />
                   </button>
                 </div>
-                <p className="wp-modal-desc">
-                  已删除的画布会暂存于此，恢复后内容完整可用；彻底删除不可撤销。
-                </p>
 
-                {trashProjects.length === 0 ? (
+                {totalTrashCount === 0 ? (
                   <div className="wp-trash-empty">回收站为空</div>
                 ) : (
                   <div className="wp-trash-list">
-                    {trashProjects.map((tp) => (
-                      <div key={tp.id} className="wp-trash-row">
+                    {trashFolders.map((tf) => (
+                      <div key={`tf-${tf.id}`} className="wp-trash-row">
                         <div className="wp-trash-info">
-                          <span className="wp-trash-name">{tp.name}</span>
+                          <span className="wp-trash-name">
+                            <span className="wp-trash-kind-tag">项目</span>
+                            {tf.name}
+                          </span>
                           <span className="wp-trash-time wp-tabular">
-                            删除于 {formatFullTime(tp.deletedAt)}
+                            {formatFullTime(tf.deletedAt)}
                           </span>
                         </div>
                         <div className="wp-trash-btns">
@@ -1009,8 +1620,8 @@ export default function WorkshopPage() {
                             type="button"
                             className="wp-secondary-btn"
                             style={{ height: 30, padding: '0 12px', fontSize: 12 }}
-                            disabled={restoreMutation.isPending}
-                            onClick={() => restoreMutation.mutate(tp.id)}
+                            disabled={restoreFolderMutation.isPending}
+                            onClick={() => restoreFolderMutation.mutate(tf.id)}
                           >
                             恢复
                           </button>
@@ -1018,15 +1629,54 @@ export default function WorkshopPage() {
                             type="button"
                             className="wp-danger-btn"
                             style={{ height: 30, padding: '0 12px', fontSize: 12 }}
-                            disabled={purgeMutation.isPending}
+                            disabled={purgeFolderMutation.isPending}
                             onClick={async () => {
                               const ok = await feedback.confirm({
                                 title: '彻底删除',
-                                message: `彻底删除「${tp.name}」？画布、分镜与生成记录都会一并清除，不可恢复。`,
+                                message: `彻底删除项目「${tf.name}」及全部画布与素材？不可恢复。`,
                                 danger: true,
                                 confirmText: '彻底删除',
                               })
-                              if (ok) purgeMutation.mutate(tp.id)
+                              if (ok) purgeFolderMutation.mutate(tf.id)
+                            }}
+                          >
+                            彻底删除
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    {trashProjects.map((tp) => (
+                      <div key={`tp-${tp.id}`} className="wp-trash-row">
+                        <div className="wp-trash-info">
+                          <span className="wp-trash-name">{tp.name}</span>
+                          <span className="wp-trash-time wp-tabular">
+                            {formatFullTime(tp.deletedAt)}
+                          </span>
+                        </div>
+                        <div className="wp-trash-btns">
+                          <button
+                            type="button"
+                            className="wp-secondary-btn"
+                            style={{ height: 30, padding: '0 12px', fontSize: 12 }}
+                            disabled={restoreCanvasMutation.isPending}
+                            onClick={() => restoreCanvasMutation.mutate(tp.id)}
+                          >
+                            恢复
+                          </button>
+                          <button
+                            type="button"
+                            className="wp-danger-btn"
+                            style={{ height: 30, padding: '0 12px', fontSize: 12 }}
+                            disabled={purgeCanvasMutation.isPending}
+                            onClick={async () => {
+                              const ok = await feedback.confirm({
+                                title: '彻底删除',
+                                message: `彻底删除「${tp.name}」？不可恢复。`,
+                                danger: true,
+                                confirmText: '彻底删除',
+                              })
+                              if (ok) purgeCanvasMutation.mutate(tp.id)
                             }}
                           >
                             彻底删除
@@ -1110,18 +1760,234 @@ export default function WorkshopPage() {
 
 /* ============================ Sub-components ============================ */
 
+function FolderCard({
+  folder,
+  menuOpen,
+  dropActive,
+  editingName,
+  onCommitName,
+  onCancelName,
+  onClick,
+  onOpenMenu,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+}: {
+  folder: ProjectFolder
+  menuOpen: boolean
+  dropActive: boolean
+  editingName: boolean
+  onCommitName: (name: string) => void
+  onCancelName: () => void
+  onClick: () => void
+  onOpenMenu: (anchorX: number, anchorY: number, anchorTopY?: number) => void
+  onDragOver: (e: React.DragEvent) => void
+  onDragLeave: () => void
+  onDrop: (e: React.DragEvent) => void
+}) {
+  const [draft, setDraft] = useState(folder.name)
+  const [scrubIdx, setScrubIdx] = useState(0)
+  const [hovering, setHovering] = useState(false)
+  const [failedUrls, setFailedUrls] = useState<Set<string>>(() => new Set())
+
+  useEffect(() => {
+    if (editingName) setDraft(folder.name)
+  }, [editingName, folder.name])
+
+  const previews = useMemo(
+    () =>
+      (folder.coverPreviews || [])
+        .map((r) => normalizePreview(r))
+        .filter((u): u is string => typeof u === 'string' && u.length > 0 && !failedUrls.has(u))
+        .slice(0, 5),
+    [folder.coverPreviews, failedUrls],
+  )
+  const activeIdx = previews.length > 0 ? Math.min(scrubIdx, previews.length - 1) : 0
+  const activeCover = previews[activeIdx]
+  const activeIsVideo = Boolean(activeCover && isVideoRef(activeCover))
+  const status: ProjectStatus = folder.status || 'ACTIVE'
+  const lastActivity = folder.updatedAt || folder.createdAt
+  const canvasCount = folder.canvasCount ?? 0
+
+  const handleScrubMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (previews.length <= 1) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    if (rect.width <= 0) return
+    const ratio = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width))
+    const nextIdx = Math.floor(ratio * previews.length)
+    if (nextIdx !== scrubIdx) setScrubIdx(nextIdx)
+  }
+
+  return (
+    <article
+      className={`wp-card wp-folder-card ${dropActive ? 'is-drop-target' : ''}`}
+      onClick={() => {
+        if (!editingName) onClick()
+      }}
+      onMouseEnter={() => setHovering(true)}
+      onMouseLeave={() => {
+        setHovering(false)
+        setScrubIdx(0)
+      }}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        onOpenMenu(e.clientX, e.clientY)
+      }}
+    >
+      <div className="wp-frame-wrap wp-folder-frame-wrap">
+        {/* 建筑暗房胶片叠层背板：满幅项目资产剧照 + 后层叠片，零文字零徽章 */}
+        <span className="wp-folder-plate back" aria-hidden="true" />
+        <span className="wp-folder-plate mid" aria-hidden="true" />
+
+        <div className="wp-frame wp-folder-frame" onMouseMove={handleScrubMove}>
+          {activeCover ? (
+            activeIsVideo ? (
+              <video
+                key={activeCover}
+                src={`${activeCover}#t=0.3`}
+                muted
+                playsInline
+                autoPlay={hovering}
+                loop
+                preload="metadata"
+                className="wp-cover wp-folder-hero-media"
+                onError={() => setFailedUrls((prev) => new Set(prev).add(activeCover))}
+              />
+            ) : (
+              <img
+                key={activeCover}
+                src={activeCover}
+                alt={folder.name}
+                loading="lazy"
+                decoding="async"
+                className="wp-cover wp-folder-hero-media"
+                onError={() => setFailedUrls((prev) => new Set(prev).add(activeCover))}
+              />
+            )
+          ) : (
+            <div className="wp-folder-slate" aria-hidden="true">
+              <div className="wp-folder-slate-grid">
+                <span />
+                <span />
+                <span />
+                <span />
+              </div>
+            </div>
+          )}
+
+          {activeCover && <div className="wp-frame-vignette" aria-hidden="true" />}
+
+          {/* 极细胶片刮擦微光轨（仅多资产悬停划看时淡入，静置完全隐形） */}
+          {previews.length > 1 && (
+            <div className={`wp-folder-scrub-rail ${hovering ? 'is-visible' : ''}`} aria-hidden="true">
+              {previews.map((_, idx) => (
+                <span
+                  key={idx}
+                  className={`wp-folder-scrub-seg ${idx === activeIdx ? 'is-active' : ''}`}
+                />
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className={`wp-more-btn ${menuOpen ? 'is-open' : ''}`}
+            aria-label={`项目「${folder.name}」操作`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={(e) => {
+              e.stopPropagation()
+              const r = e.currentTarget.getBoundingClientRect()
+              onOpenMenu(r.right, r.bottom + 6, r.top)
+            }}
+          >
+            <MoreHorizontal size={15} strokeWidth={2} />
+          </button>
+        </div>
+
+        <div className="wp-hover-corners" aria-hidden="true">
+          {(['tl', 'tr', 'bl', 'br'] as const).map((pos) => (
+            <span key={pos} className={`wp-corner ${pos}`}>
+              <span className="wp-corner-breath">
+                <svg viewBox="0 0 30 30" width="30" height="30" fill="none">
+                  <path
+                    d="M 1.75 26.5 L 1.75 17 A 15.25 15.25 0 0 1 17 1.75 L 26.5 1.75"
+                    stroke="currentColor"
+                    strokeWidth="3.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </span>
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div className="wp-meta">
+        <div className="wp-title-row">
+          <div className="wp-title-main">
+            {editingName ? (
+              <input
+                className="wp-card-inline-input"
+                autoFocus
+                maxLength={80}
+                value={draft}
+                onClick={(e) => e.stopPropagation()}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={() => onCommitName(draft)}
+                onKeyDown={(e) => {
+                  e.stopPropagation()
+                  if (e.key === 'Enter') onCommitName(draft)
+                  if (e.key === 'Escape') onCancelName()
+                }}
+              />
+            ) : (
+              <span className="wp-name" title={folder.name}>
+                {folder.name}
+              </span>
+            )}
+            <span className="wp-status-inline wp-tabular">
+              {status === 'COMPLETED' ? (
+                <Check size={11} strokeWidth={2.6} aria-hidden="true" />
+              ) : (
+                <span className="wp-status-dot" aria-hidden="true" />
+              )}
+              <span>{canvasCount}</span>
+            </span>
+          </div>
+          <span className="wp-time wp-tabular" title={formatFullTime(lastActivity)}>
+            {formatCompactTime(lastActivity)}
+          </span>
+        </div>
+      </div>
+    </article>
+  )
+}
+
 function ProjectCard({
   project,
+  folderLabel,
   batchMode,
   selected,
   menuOpen,
+  draggable,
+  onDragStart,
+  onDragEnd,
   onClick,
   onOpenMenu,
 }: {
   project: Project
+  folderLabel?: string
   batchMode: boolean
   selected: boolean
   menuOpen: boolean
+  draggable?: boolean
+  onDragStart?: (e: React.DragEvent) => void
+  onDragEnd?: () => void
   onClick: () => void
   onOpenMenu: (anchorX: number, anchorY: number, anchorTopY?: number) => void
 }) {
@@ -1178,6 +2044,9 @@ function ProjectCard({
   return (
     <article
       ref={cardRef}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
       className={`wp-card ${selected ? 'is-selected' : ''}`}
       onClick={onClick}
       onMouseEnter={handleMouseEnter}
@@ -1287,7 +2156,7 @@ function ProjectCard({
                   aria-hidden="true"
                 />
               )}
-              <span>{STATUS_LABEL[status] || STATUS_LABEL.ACTIVE}</span>
+              <span>{folderLabel || STATUS_LABEL[status] || STATUS_LABEL.ACTIVE}</span>
             </span>
           </div>
           <span className="wp-time wp-tabular" title={formatFullTime(lastActivity)}>
@@ -1300,12 +2169,14 @@ function ProjectCard({
 }
 
 function EmptyState({
+  inFolder,
   hasSearch,
   hasStatusFilter,
   onResetFilter,
   onCreate,
   creating,
 }: {
+  inFolder: boolean
   hasSearch: boolean
   hasStatusFilter: boolean
   onResetFilter: () => void
@@ -1323,16 +2194,11 @@ function EmptyState({
         <Film size={22} strokeWidth={1.6} />
       </div>
       <div className="wp-empty-title">
-        {isFiltered ? '没有匹配的画布' : '还没有画布'}
-      </div>
-      <div className="wp-empty-sub">
-        {isFiltered
-          ? '尝试调整关键词或切换状态筛选，也可以直接新建一个画布。'
-          : '新建你的第一个创作画布，进入无界画布开始制作。'}
+        {isFiltered ? '无匹配结果' : inFolder ? '暂无画布' : '还没有画布'}
       </div>
       {isFiltered ? (
         <button type="button" className="wp-secondary-btn" onClick={onResetFilter}>
-          查看全部画布
+          查看全部
         </button>
       ) : (
         <button
@@ -1352,7 +2218,7 @@ function EmptyState({
 
 function SkeletonGrid() {
   return (
-    <div className="wp-grid" aria-label="加载画布中">
+    <div className="wp-grid" aria-label="加载中">
       {[0, 1, 2, 3, 4, 5].map((i) => (
         <div key={i} className="wp-card">
           <div className="wp-skel-frame" />

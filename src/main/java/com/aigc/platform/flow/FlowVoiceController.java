@@ -98,9 +98,35 @@ public class FlowVoiceController {
         return Map.of("tools", FlowToolSchemas.manifest());
     }
 
+    @GetMapping("/skills/read")
+    public Map<String, Object> readFlowSkills(@RequestParam("ids") String idsCsv) {
+        List<String> ids = idsCsv == null ? List.of() : List.of(idsCsv.split(","));
+        return routerService.readSkillsForInspect(ids);
+    }
+
     @GetMapping("/debug/topology")
     public Map<String, Object> getDebugTopology() {
         return routerService.getDebugTopology();
+    }
+
+    @GetMapping("/debug/docs")
+    public Map<String, Object> getDebugDocs() {
+        return routerService.getDebugEditableDocs();
+    }
+
+    @PutMapping("/debug/docs")
+    public Map<String, Object> saveDebugDoc(@RequestBody Map<String, String> body) {
+        try {
+            return routerService.saveDebugEditableDoc(
+                    body != null ? body.get("kind") : null,
+                    body != null ? body.get("id") : null,
+                    body != null ? body.get("content") : null
+            );
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException("INVALID_DEBUG_DOC", e.getMessage());
+        } catch (IllegalStateException e) {
+            throw new BusinessException("DEBUG_DOC_READONLY", e.getMessage());
+        }
     }
 
     @GetMapping("/debug/snapshots")

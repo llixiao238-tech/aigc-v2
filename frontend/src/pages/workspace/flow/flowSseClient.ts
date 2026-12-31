@@ -14,15 +14,24 @@ export interface FlowStreamDonePayload {
   reasoningTokens?: number
   providerUsed: string
   modelUsed: string
+  resolvedTier?: 'ops' | 'fast' | 'deep'
   toolCount: number
   speculative?: boolean
   escalated?: boolean
   repaired?: boolean
 }
 
+export interface FlowToolCallDelta {
+  id: string
+  index: number
+  name: string
+  partial: Record<string, any>
+}
+
 export interface FlowStreamHandlers {
   onReplyDelta?: (delta: string, replace?: boolean) => void
   onStage?: (stage: { tool: string; label: string }) => void
+  onToolCallDelta?: (delta: FlowToolCallDelta) => void
   onToolCall?: (tc: FlowToolCall) => void
   onDone?: (payload: FlowStreamDonePayload) => void
   onError?: (message: string) => void
@@ -39,6 +48,13 @@ let fallbackToolCallSeq = 0
 
 const TRANSIENT_RETRY_DELAY_MS = 350
 const NETWORK_ERR_USER_MSG = '连接中断，请重试'
+
+class PrematureEmptyEofError extends Error {
+  constructor() {
+    super('流式连接提前结束')
+    this.name = 'PrematureEmptyEofError'
+  }
+}
 
 function isTransientNetworkError(err: unknown, signal: AbortSignal): boolean {
   if (signal.aborted) return false
@@ -71,12 +87,14 @@ async function consumeFlowSseOnce(
   handlers: {
     onReplyDelta?: (delta: string, replace?: boolean) => void
     onStage?: (stage: { tool: string; label: string }) => void
+    onToolCallDelta?: (delta: FlowToolCallDelta) => void
     onToolCall?: (tc: FlowToolCall) => void
     onDone?: (payload: any) => void
     onError?: (message: string) => void
   },
   signal: AbortSignal,
   onReceivedEvent: () => void,
+  canRetryEmptyEof: boolean,
 ): Promise<FlowStreamResult> {
   const token = localStorage.getItem('token')
   const headers: Record<string, string> = {
@@ -112,7 +130,13 @@ async function consumeFlowSseOnce(
   let buffer = ''
   let sawDone = false
   let hadError = false
+  let receivedAnyEvent = false
   let errorMessage: string | undefined
+
+  const markEvent = () => {
+    receivedAnyEvent = true
+    onReceivedEvent()
+  }
 
   const recordStreamError = (msg: string) => {
     const clean = msg.trim() || '流式路由失败'
@@ -140,26 +164,36 @@ async function consumeFlowSseOnce(
       parsed = JSON.parse(rawData)
     } catch {
       if (eventName === 'error') {
-        onReceivedEvent()
+        markEvent()
         recordStreamError(rawData)
       }
       return
     }
 
     if (eventName === 'reply_delta') {
-      onReceivedEvent()
+      markEvent()
       handlers.onReplyDelta?.(String(parsed?.delta || ''), Boolean(parsed?.replace))
     } else if (eventName === 'stage') {
       if (parsed?.label) {
-        onReceivedEvent()
+        markEvent()
         handlers.onStage?.({
           tool: String(parsed.tool || ''),
           label: String(parsed.label),
         })
       }
+    } else if (eventName === 'tool_call_delta') {
+      if (parsed?.name && parsed?.partial && typeof parsed.partial === 'object') {
+        markEvent()
+        handlers.onToolCallDelta?.({
+          id: String(parsed.id || `tc_${typeof parsed.index === 'number' ? parsed.index : 0}`),
+          index: typeof parsed.index === 'number' ? parsed.index : 0,
+          name: String(parsed.name),
+          partial: parsed.partial,
+        })
+      }
     } else if (eventName === 'tool_call') {
       if (parsed?.name) {
-        onReceivedEvent()
+        markEvent()
         handlers.onToolCall?.({
           id: String(parsed.id || `tc_${Date.now()}_${++fallbackToolCallSeq}`),
           name: String(parsed.name),
@@ -168,11 +202,11 @@ async function consumeFlowSseOnce(
         })
       }
     } else if (eventName === 'done') {
-      onReceivedEvent()
+      markEvent()
       sawDone = true
       handlers.onDone?.(parsed)
     } else if (eventName === 'error') {
-      onReceivedEvent()
+      markEvent()
       recordStreamError(String(parsed?.message || '流式路由失败'))
     }
   }
@@ -200,6 +234,9 @@ async function consumeFlowSseOnce(
       if (buffer.trim()) emitFrame(buffer)
     }
     if (!sawDone && !hadError && !signal.aborted) {
+      if (canRetryEmptyEof && !receivedAnyEvent) {
+        throw new PrematureEmptyEofError()
+      }
       recordStreamError('流式连接提前结束')
     }
   } finally {
@@ -224,6 +261,7 @@ async function consumeFlowSse(
   handlers: {
     onReplyDelta?: (delta: string, replace?: boolean) => void
     onStage?: (stage: { tool: string; label: string }) => void
+    onToolCallDelta?: (delta: FlowToolCallDelta) => void
     onToolCall?: (tc: FlowToolCall) => void
     onDone?: (payload: any) => void
     onError?: (message: string) => void
@@ -233,12 +271,34 @@ async function consumeFlowSse(
   for (let attempt = 0; attempt < 2; attempt++) {
     let receivedAnyEvent = false
     try {
-      return await consumeFlowSseOnce(url, body, handlers, signal, () => {
-        receivedAnyEvent = true
-      })
+      return await consumeFlowSseOnce(
+        url,
+        body,
+        handlers,
+        signal,
+        () => {
+          receivedAnyEvent = true
+        },
+        attempt === 0,
+      )
     } catch (err) {
       if (signal.aborted || (err as { name?: string } | null)?.name === 'AbortError') {
         throw err
+      }
+      if (err instanceof PrematureEmptyEofError) {
+        // 0 事件提前干净 EOF 等同于瞬时 0 事件断连：350ms 可中止退避后自动重试 1 次
+        if (attempt === 0 && !receivedAnyEvent) {
+          await waitAbortable(TRANSIENT_RETRY_DELAY_MS, signal)
+          continue
+        }
+        const msg = '流式连接提前结束'
+        handlers.onError?.(msg)
+        return {
+          hadError: true,
+          errorMessage: msg,
+          sawDone: false,
+          aborted: signal.aborted,
+        }
       }
       if (isTransientNetworkError(err, signal)) {
         // 仅在 0 事件（0 工具 / 0 文本）且未中断时自动做 1 次 350ms 退避重连，严禁重放已执行工具

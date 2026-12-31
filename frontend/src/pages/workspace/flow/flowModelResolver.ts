@@ -18,12 +18,36 @@ interface ModelAliasEntry {
 // 顺序敏感：更具体变体（prime / highspeed / lite）排在基础版之前，避免前缀误吞
 const MODEL_ALIAS_ENTRIES: ModelAliasEntry[] = [
   {
+    id: 'doubao-seedance-2-6-flash-261215',
+    aliases: [
+      'doubao-seedance-2-6-flash-261215', 'seedance 2.6 flash', 'seedance2.6flash', 'seedance26flash',
+      'sd2.6 flash', 'sd2.6flash', 'sd 2.6 flash', 'sd26flash',
+      '即梦2.6 flash', '即梦2.6flash', '即梦2.6极速', '即梦2.6闪电', '豆包2.6flash', '豆包2.6极速',
+    ],
+  },
+  {
+    id: 'doubao-seedance-2-6-261215',
+    aliases: [
+      'doubao-seedance-2-6-261215', 'seedance 2.6', 'seedance2.6', 'seedance26',
+      'sd2.6', 'sd 2.6', 'sd26', 'sd二点六', 'sd两点六',
+      '即梦2.6', '即梦 2.6', '即梦二点六', '豆包2.6', 'seed dance 2.6',
+    ],
+  },
+  {
     id: 'doubao-seedance-2-5-260628',
     aliases: [
       'doubao-seedance-2-5-260628', 'seedance 2.5', 'seedance2.5', 'seedance25', 'seedance',
       'sd2.5', 'sd 2.5', 'sd.5', 'sd25', 'sd二点五', 'sd两点五',
       '即梦2.5', '即梦 2.5', '即梦二点五', '即梦视频', '豆包2.5', '豆包视频', '豆包seedance',
       'seed dance 2.5', 'seed dance',
+    ],
+  },
+  {
+    id: 'kling/kling-video-4.5-preview',
+    aliases: [
+      'kling/kling-video-4.5-preview', 'kling-video-4.5-preview', 'kling 4.5 preview',
+      'kling 4.5', 'kling4.5', 'kling-4.5', 'kling45',
+      '可灵4.5', '可灵 4.5', '可灵四点五', '可灵预览版', '可灵',
     ],
   },
   {

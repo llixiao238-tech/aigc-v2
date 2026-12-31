@@ -90,17 +90,17 @@ public class PlatformModelCatalog {
         register("kimi-k3", "Kimi K3", "超长剧本阅读 · 整季大纲统筹", "TEXT",
                 "Tokengine AI", "openai-text", textBaseUrl, true);
         // 各模态第一条即前端选择器的默认模型：图像默认 Seedream 5.5（Tokengine），视频默认 MiniMax H3（优云）
-        register("doubao-seedream-5-5-261028", "Seedream 5.5（Tokengine）", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
+        register("doubao-seedream-5-5-261028", "即梦 Seedream 5.5", "默认 · 文生图/参考图生图(最多4图) · 1K-2K · 中文海报排版与多图主体参考强", "IMAGE",
                 "Tokengine AI", "tokengine-image", TOKENGINE_BASE, true);
-        register("qwen-image", "Qwen-Image", "文生图 / 参考图生图 · 1K-2K", "IMAGE",
+        register("qwen-image", "通义 Qwen-Image", "高性价比 · 文生图/参考图生图(最多4图) · 1K-2K · 原生理解复杂中文描述与双语文字", "IMAGE",
                 "优云智算 Compshare", "compshare-image", COMPSHARE_BASE, true);
         register("doubao-seedream-5-0-260128", "Doubao Seedream 5.0", "文生图 · 参考图", "IMAGE",
                 "火山方舟 Ark", "ark-image", imageBaseUrl, true);
         register("doubao-seedream-5-0-pro-260628", "Doubao Seedream 5.0 Pro", "精细绘制 · 局部重绘", "IMAGE",
                 "火山方舟 Ark", "ark-image", imageBaseUrl, true);
-        register("MiniMax-H3", "MiniMax H3", "文生 / 参考生 · 480P-4K", "VIDEO",
+        register("MiniMax-H3", "海螺 MiniMax H3", "默认 · 文生/首尾帧/多图主体参考 · 480P-4K · 5-10秒 · 运镜稳、电影级人物微表情与物理运动", "VIDEO",
                 "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
-        register("minimax-h3-lite", "MiniMax H3 Lite", "轻量 · 文生 / 参考生", "VIDEO",
+        register("minimax-h3-lite", "海螺 MiniMax H3 Lite", "轻量高性价比 · 文生/首尾帧/多图主体参考 · 480P-4K · 4-30秒 · 适合分镜动态草稿与快速验证", "VIDEO",
                 "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
         register("magi-2", "MAGI-2", "文生视频 · 480P-1080P", "VIDEO",
                 "优云智算 Compshare", "compshare-minimax", videoBaseUrl, true);
@@ -118,23 +118,29 @@ public class PlatformModelCatalog {
                 "火山方舟 Ark", "ark-video", ARK_VIDEO_BASE, true);
         register("minimax-h3", "MiniMax H3（自建工作流）", "云端工作流 · 参考生视频", "VIDEO",
                 "云端工作流 ComfyUI", "zealman", zealmanBaseUrl, false);
-        register("wan3.0-video-prime", "万相 3.0 Video Prime", "文生 / 首帧图生 · 480P-1080P · 高质量", "VIDEO",
+        register("wan3.0-video-prime", "通义万相 3.0 Prime", "高质量 · 文生/首尾帧/参考图 · 480P-1080P · 5-10秒 · 中文场景、国风与大幅度动作 + 原生声", "VIDEO",
                 "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
-        register("wan3.0-video", "万相 3.0 Video", "文生 / 首帧图生 · 480P-1080P", "VIDEO",
+        register("wan3.0-video", "通义万相 3.0", "文生/首帧图生 · 480P-1080P · 2-30秒 · 中文场景与国风动作稳定", "VIDEO",
                 "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
-        register("doubao-seedance-2-5-260628", "Seedance 2.5（Tokengine）", "文生视频 · 4-30 秒", "VIDEO",
+        register("doubao-seedance-2-6-261215", "即梦 Seedance 2.6", "旗舰 · 文生/首尾帧/多图与视频参考 · 480P-4K · 4-30秒 · 画质与运镜物理感全面升级，支持长时长多镜头叙事", "VIDEO",
                 "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
-        register("minimax/minimax-h3-highspeed", "MiniMax H3 Highspeed", "文生视频 · 480P / 768P · 4-15 秒", "VIDEO",
+        register("doubao-seedance-2-6-flash-261215", "即梦 Seedance 2.6 Flash", "极速轻量 · 文生/首尾帧/多图与视频参考 · 480P-1080P · 4-30秒 · 适合分镜草稿与高频迭代", "VIDEO",
                 "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
-        register("alibaba/happywan-prime", "HappyWan Prime", "文生 / 首帧图生 · 480P-1080P · 高质量", "VIDEO",
+        register("doubao-seedance-2-5-260628", "即梦 Seedance 2.5", "文生/首帧/参考生 · 480P-4K · 4-30秒 · 多镜头叙事与物理运动更稳", "VIDEO",
                 "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
-        register("alibaba/happywan", "HappyWan", "文生 / 首帧图生 · 480P-1080P", "VIDEO",
+        register("kling/kling-video-4.5-preview", "可灵 Kling 4.5", "文生/首帧/首尾帧 · 480P/1080P · 3-45秒 · 超长连贯镜头、物理真实运镜 + 原生立体声音频", "VIDEO",
+                "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
+        register("minimax/minimax-h3-highspeed", "海螺 H3 极速", "极速出片 · 文生/首帧图生 · 480P/768P · 4-15秒 · 适合大量草稿镜头快速试错", "VIDEO",
+                "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
+        register("alibaba/happywan-prime", "通义 HappyWan Prime", "高画质长时长 · 文生/首帧图生 · 480P-1080P · 2-45秒 · 中文场景与人物动作自然", "VIDEO",
+                "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
+        register("alibaba/happywan", "通义 HappyWan", "高性价比长时长 · 文生/首帧图生 · 480P-1080P · 2-45秒 · 出片快适合批量铺分镜草稿", "VIDEO",
                 "Tokengine AI", "tokengine-video", TOKENGINE_BASE, true);
         register("hy-3d-3.0", "混元3D 3.0", "图生3D / 文生3D", "THREED",
                 "腾讯混元 TokenHub", "hunyuan", threedBaseUrl, true);
         register("hy-3d-3.1", "混元3D 3.1", "图生3D / 文生3D · 高精度", "THREED",
                 "腾讯混元 TokenHub", "hunyuan", threedBaseUrl, true);
-        register("doubao-seed-audio-1-5-261128", "Seed Audio 1.5（优云）", "配音 · 文生语音", "AUDIO",
+        register("doubao-seed-audio-1-5-261128", "豆包语音 Seed Audio 1.5", "纯台词配音 / 文生语音（无BGM与音效）", "AUDIO",
                 "优云智算 Compshare", "compshare-audio", COMPSHARE_BASE, true);
     }
 

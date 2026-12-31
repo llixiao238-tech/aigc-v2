@@ -2,6 +2,7 @@ package com.aigc.platform.workshop;
 
 import com.aigc.platform.shared.common.BusinessException;
 import com.aigc.platform.shared.context.UserContext;
+import com.aigc.platform.shared.task.GenerationJob;
 import com.aigc.platform.shared.task.GenerationJobRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -23,6 +24,7 @@ public class ProjectAccessGuard {
     private static final Pattern EPISODE_KEY_PATTERN = Pattern.compile("^episode-(\\d+)$");
 
     private final ProjectRepository projectRepository;
+    private final ProjectFolderRepository projectFolderRepository;
     private final EpisodeRepository episodeRepository;
     private final ShotRepository shotRepository;
     private final ScriptRepository scriptRepository;
@@ -60,6 +62,20 @@ public class ProjectAccessGuard {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new BusinessException("NOT_FOUND", "项目不存在: " + projectId));
         checkOwnedProject(project);
+    }
+
+    /** 按项目文件夹 ID 校验归属 */
+    public ProjectFolder checkFolder(Long folderId) {
+        if (folderId == null) {
+            throw new BusinessException("INVALID", "缺少项目文件夹标识");
+        }
+        ProjectFolder folder = projectFolderRepository.findById(folderId)
+                .orElseThrow(() -> new BusinessException("NOT_FOUND", "项目不存在: " + folderId));
+        Long userId = requireUserId();
+        if (folder.getOwnerId() != null && !folder.getOwnerId().equals(userId)) {
+            throw new BusinessException("FORBIDDEN", "无权访问该项目");
+        }
+        return folder;
     }
 
     private void checkOwnedProject(Project project) {
@@ -131,17 +147,17 @@ public class ProjectAccessGuard {
         }
     }
 
-    /** 按生成任务 ID 校验归属（历史任务 userId 为空时放行） */
+    /** 按生成任务 ID 校验归属（任务不存在时拒绝访问，防止已删项目磁盘残留文件被默认放行） */
     public void checkJob(Long jobId) {
         if (jobId == null) {
-            return;
+            throw new BusinessException("INVALID", "缺少任务标识");
         }
-        generationJobRepository.findById(jobId).ifPresent(job -> {
-            Long userId = requireUserId();
-            if (job.getUserId() != null && !job.getUserId().equals(userId)) {
-                throw new BusinessException("FORBIDDEN", "无权访问该任务");
-            }
-        });
+        GenerationJob job = generationJobRepository.findById(jobId)
+                .orElseThrow(() -> new BusinessException("NOT_FOUND", "任务不存在或已删除"));
+        Long userId = requireUserId();
+        if (job.getUserId() != null && !job.getUserId().equals(userId)) {
+            throw new BusinessException("FORBIDDEN", "无权访问该任务");
+        }
     }
 
     /**

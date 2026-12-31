@@ -29,9 +29,9 @@ import type { FlowCanvasNode } from '../types'
 import { getVaultPointerId } from '../utils/nodeDerivation'
 import {
   FlatAudioModIcon,
+  FlatDocumentModIcon,
   FlatImageModIcon,
   FlatVideoModIcon,
-  SculptTextIcon,
 } from './FlowSculptIcons'
 
 interface TriggerState {
@@ -100,6 +100,7 @@ interface Props {
 interface ChipThumb {
   url?: string
   media?: 'IMAGE' | 'VIDEO'
+  kind?: ModalityKind
 }
 
 interface ResolvedRefEntry {
@@ -111,6 +112,13 @@ interface ResolvedRefEntry {
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function modalityClassOf(kind?: ModalityKind): string {
+  if (kind === 'DOCUMENT') return 'is-doc'
+  if (kind === 'VIDEO' || kind === 'EDIT') return 'is-video'
+  if (kind === 'AUDIO') return 'is-audio'
+  return 'is-image'
 }
 
 function buildChip(tokenKey: string, title: string, thumb: ChipThumb): HTMLSpanElement {
@@ -152,7 +160,7 @@ function buildChip(tokenKey: string, title: string, thumb: ChipThumb): HTMLSpanE
     span.appendChild(thumbWrap)
   } else {
     const sigilWrap = document.createElement('span')
-    sigilWrap.className = 'fc-tok-sigil'
+    sigilWrap.className = `fc-tok-sigil ${modalityClassOf(thumb.kind)}`
     const sigilChar = document.createElement('span')
     sigilChar.className = 'fc-tok-sigil-char'
     sigilChar.textContent = '@'
@@ -208,21 +216,21 @@ function buildAnnotationChip(
   n: number,
   color?: string,
 ): HTMLSpanElement {
-  const accent = color || '#60a5fa'
+  const accent = color || '#F2B86B'
+  const kindClass = kindLabel === '区域' ? 'is-kind-brush' : kindLabel === '框' ? 'is-kind-box' : 'is-kind-point'
   const span = document.createElement('span')
-  span.className = 'fc-tok is-annot'
+  span.className = `fc-tok is-annot ${kindClass}`
   span.contentEditable = 'false'
   span.dataset.tokenType = 'annot'
   span.dataset.tokenKey = String(n)
   span.dataset.tokenTitle = `${kindLabel}${n}`
   span.style.setProperty('--annot-color', accent)
-  span.title = `画布标注：${kindLabel}${n}（退格键可同步删除）`
+  span.title = `${kindLabel}${n}（退格同步移除）`
 
   const sigilWrap = document.createElement('span')
   sigilWrap.className = 'fc-tok-sigil'
   const dot = document.createElement('span')
-  dot.className = 'fc-tok-sigil-char fc-annot-dot'
-  dot.style.background = accent
+  dot.className = `fc-tok-sigil-char fc-annot-dot ${kindClass}`
   sigilWrap.appendChild(dot)
   span.appendChild(sigilWrap)
 
@@ -328,10 +336,10 @@ function renderValueToDom(
 }
 
 function itemToThumb(item: FlowRefPickItem): ChipThumb {
-  if (!item.thumbUrl) return {}
-  if (item.kind === 'VIDEO' || item.kind === 'EDIT') return { url: item.thumbUrl, media: 'VIDEO' }
-  if (item.kind === 'IMAGE') return { url: item.thumbUrl, media: 'IMAGE' }
-  return {}
+  if (!item.thumbUrl) return { kind: item.kind }
+  if (item.kind === 'VIDEO' || item.kind === 'EDIT') return { url: item.thumbUrl, media: 'VIDEO', kind: item.kind }
+  if (item.kind === 'IMAGE') return { url: item.thumbUrl, media: 'IMAGE', kind: item.kind }
+  return { kind: item.kind }
 }
 
 /**
@@ -392,12 +400,12 @@ export default function FlowToolComposer({
     for (const r of refs) {
       const up = upstreams.find((u) => u.id === r.wfNodeId) || canvasNodes.find((u) => u.id === r.wfNodeId)
       const thumb: ChipThumb = !up?.outputUrl
-        ? {}
+        ? { kind: up?.kind }
         : up.kind === 'VIDEO' || up.kind === 'EDIT'
-          ? { url: up.outputUrl, media: 'VIDEO' }
+          ? { url: up.outputUrl, media: 'VIDEO', kind: up.kind }
           : up.kind === 'IMAGE'
-            ? { url: up.outputUrl, media: 'IMAGE' }
-            : {}
+            ? { url: up.outputUrl, media: 'IMAGE', kind: up.kind }
+            : { kind: up.kind }
       const title = (r.title || up?.title || '').trim() || `素材${r.n}`
       const aliases = [title]
       const legacy = `图${r.n}`
@@ -408,12 +416,12 @@ export default function FlowToolComposer({
     for (const up of upstreams) {
       if (seenKeys.has(up.id) || !up.title.trim()) continue
       const thumb: ChipThumb = !up.outputUrl
-        ? {}
+        ? { kind: up.kind }
         : up.kind === 'VIDEO' || up.kind === 'EDIT'
-          ? { url: up.outputUrl, media: 'VIDEO' }
+          ? { url: up.outputUrl, media: 'VIDEO', kind: up.kind }
           : up.kind === 'IMAGE'
-            ? { url: up.outputUrl, media: 'IMAGE' }
-            : {}
+            ? { url: up.outputUrl, media: 'IMAGE', kind: up.kind }
+            : { kind: up.kind }
       seenKeys.add(up.id)
       out.push({ key: up.id, title: up.title.trim(), aliases: [up.title.trim()], thumb })
     }
@@ -774,7 +782,14 @@ export default function FlowToolComposer({
       const item: FlowRefPickItem = {
         key: `canvas:${srcNode.id}`,
         title: srcNode.title,
-        kind: srcNode.kind === 'VIDEO' ? 'VIDEO' : srcNode.kind === 'AUDIO' ? 'AUDIO' : 'IMAGE',
+        kind:
+          srcNode.kind === 'DOCUMENT'
+            ? 'DOCUMENT'
+            : srcNode.kind === 'VIDEO'
+              ? 'VIDEO'
+              : srcNode.kind === 'AUDIO'
+                ? 'AUDIO'
+                : 'IMAGE',
         thumbUrl: srcNode.outputUrl || undefined,
         source: 'canvas',
         canvasNode: srcNode,
@@ -990,10 +1005,11 @@ export default function FlowToolComposer({
   }
 
   const renderModIcon = (kind: ModalityKind) => {
-    if (kind === 'VIDEO' || kind === 'EDIT') return <FlatVideoModIcon size={12} />
-    if (kind === 'AUDIO') return <FlatAudioModIcon size={12} />
-    if (kind === 'DOCUMENT') return <SculptTextIcon size={12} />
-    return <FlatImageModIcon size={12} />
+    const cls = `fc-node-mod-ico ${modalityClassOf(kind)}`
+    if (kind === 'VIDEO' || kind === 'EDIT') return <span className={cls}><FlatVideoModIcon size={13} /></span>
+    if (kind === 'AUDIO') return <span className={cls}><FlatAudioModIcon size={13} /></span>
+    if (kind === 'DOCUMENT') return <span className={cls}><FlatDocumentModIcon size={13} /></span>
+    return <span className={cls}><FlatImageModIcon size={13} /></span>
   }
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
@@ -1106,19 +1122,7 @@ export default function FlowToolComposer({
                       return (
                         <div key={item.key}>
                           {showLibraryHeader && (
-                            <div
-                              style={{
-                                padding: '6px 8px 4px',
-                                marginTop: idx > 0 ? 4 : 0,
-                                borderTop: idx > 0 ? '1px solid rgba(255, 255, 255, 0.06)' : undefined,
-                                fontSize: 10,
-                                fontWeight: 600,
-                                letterSpacing: '0.04em',
-                                color: 'rgba(255, 255, 255, 0.42)',
-                              }}
-                            >
-                              常驻资产
-                            </div>
+                            <div className={`fc-cpop-sec ${idx > 0 ? 'has-sep' : ''}`}>常驻资产</div>
                           )}
                           <button
                             type="button"
@@ -1183,37 +1187,16 @@ export default function FlowToolComposer({
                         <span>/</span>
                       </span>
                       <span className="fc-cpop-body">
-                        <span
-                          className="fc-cpop-name"
-                          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-                        >
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{sk.name}</span>
+                        <span className="fc-cpop-name fc-cpop-name-row">
+                          <span className="fc-cpop-name-txt">{sk.name}</span>
                           {sk.isDefaultActive && (
                             <span
+                              className="fc-cpop-active-dot"
                               title="默认生效"
                               aria-label="默认生效"
-                              style={{
-                                width: 5,
-                                height: 5,
-                                borderRadius: '50%',
-                                background: '#ffffff',
-                                flexShrink: 0,
-                              }}
                             />
                           )}
-                          {sk.isOwned && (
-                            <span
-                              style={{
-                                marginLeft: 'auto',
-                                fontSize: 10,
-                                fontWeight: 500,
-                                color: 'rgba(255, 255, 255, 0.44)',
-                                flexShrink: 0,
-                              }}
-                            >
-                              我的
-                            </span>
-                          )}
+                          {sk.isOwned && <span className="fc-cpop-own">我的</span>}
                         </span>
                         <span className="fc-cpop-sub">
                           {sk.description || (sk.skillType === 'STYLE' ? '风格配方' : sk.categoryName || '创作技能')}

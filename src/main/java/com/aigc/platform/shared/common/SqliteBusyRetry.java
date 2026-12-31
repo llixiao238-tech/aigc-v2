@@ -4,6 +4,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.Locale;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 
 /**
@@ -23,10 +24,9 @@ public class SqliteBusyRetry {
 
     /**
      * 最大尝试次数（含首次）。
-     * 实测 30 人同时提交时，4 次 / 累计约 840ms 不够：SQLite 单写串行，
-     * 30 个提交排队需要 1s 以上，末尾几个请求会被判超时。提到 8 次约 2.1s。
+     * 实测高并发突发提交时，配合随机抖动可打散锁步重试风暴，提高到 10 次避免 503 DB_BUSY。
      */
-    private static final int MAX_ATTEMPTS = 8;
+    private static final int MAX_ATTEMPTS = 10;
 
     /** 首次退避毫秒数，按 attempt² 递增 */
     private static final long BASE_BACKOFF_MS = 40L;
@@ -48,7 +48,8 @@ public class SqliteBusyRetry {
                     log.error("SQLite 写冲突重试 {} 次仍失败：{}（{}）", MAX_ATTEMPTS, action, rootMessage(e));
                     throw e;
                 }
-                long backoff = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * attempt * attempt);
+                long jitter = ThreadLocalRandom.current().nextLong(10, 45);
+                long backoff = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * attempt * attempt) + jitter;
                 log.warn("SQLite 写冲突，重试 {}/{}：{}（{}ms 后重试）", attempt, MAX_ATTEMPTS, action, backoff);
                 try {
                     Thread.sleep(backoff);

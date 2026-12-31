@@ -13,9 +13,11 @@ import type { HomeMediaParams } from './HomeMediaControls'
 import {
   HOME_FEED_BLOCKS,
   type AgentRefPreset,
+  type CustomLightingPrompt,
   type HomeComposerSeed,
   type HomeUserRef,
 } from './homeData'
+import { DIRECTOR_HANDOFF_KEY } from './DirectorSpacePage'
 import './home.css'
 
 let cachedAgentRefMap: Map<string, AgentRefPreset> | null = null
@@ -40,30 +42,37 @@ interface ToastNotice {
 }
 
 const DIM_ORDER: Record<string, number> = {
-  shotSize: 1,
-  angle: 2,
-  composition: 3,
-  lens: 4,
-  movement: 5,
-  lighting: 6,
-  color: 7,
-  vfx: 8,
-  artStyle: 9,
-  editing: 10,
+  composition: 1,
+  lighting: 2,
+  color: 3,
+  movement: 4,
+  artStyle: 5,
+}
+
+const COMP_SUB_ORDER: Record<string, number> = {
+  comp_shot_size: 1,
+  comp_angle: 2,
+  comp_framing: 3,
+  comp_lens: 4,
 }
 
 /**
- * 白盒风格融合：按影视分镜语序（景别/机位/构图 → 镜头/运镜 → 布光/色彩 → 特效/画风/剪辑）
- * 将用户画面草稿与已选风格词的高服从度指令自然融合为一段完整通顺的中文提示词，供用户在输入框内肉眼审阅与编辑。
+ * 白盒风格融合：按 5 大正交影视分镜语序（构图[景别/机位/框景/焦段] → 光影 → 色彩 → 运镜 → 画风）
+ * 将用户画面草稿与已选风格词（含自定义 3D 光影）融合为完整通顺的提示词，供用户在输入框内肉眼审阅与编辑。
  */
-function buildWhiteboxFusedPrompt(draft: string, presets: AgentRefPreset[]): string {
+function buildWhiteboxFusedPrompt(
+  draft: string,
+  presets: AgentRefPreset[],
+  customLighting?: CustomLightingPrompt | null,
+): string {
   const cleanDraft = draft.trim()
-  if (presets.length === 0) return cleanDraft
+  if (presets.length === 0 && !customLighting) return cleanDraft
 
   const ordered = [...presets].sort((a, b) => {
     const oa = DIM_ORDER[a.dimensions[0]] ?? 99
     const ob = DIM_ORDER[b.dimensions[0]] ?? 99
-    return oa - ob
+    if (oa !== ob) return oa - ob
+    return (COMP_SUB_ORDER[a.vsSubcat ?? ''] ?? 99) - (COMP_SUB_ORDER[b.vsSubcat ?? ''] ?? 99)
   })
 
   const directives = ordered
@@ -72,6 +81,10 @@ function buildWhiteboxFusedPrompt(draft: string, presets: AgentRefPreset[]): str
       return text.replace(/[。；;]+$/, '')
     })
     .filter(Boolean)
+
+  if (customLighting?.promptZh) {
+    directives.push(customLighting.promptZh.trim().replace(/[。；;]+$/, ''))
+  }
 
   if (!cleanDraft) {
     return `${directives.join('；')}。`
@@ -113,12 +126,37 @@ export default function HomePage() {
   const [mediaParams, setMediaParams] = useState<HomeMediaParams>(DEFAULT_MEDIA_PARAMS)
   const [userRefs, setUserRefs] = useState<HomeUserRef[]>([])
   const [agentRefIds, setAgentRefIds] = useState<string[]>([])
+  const [customLightingPrompt, setCustomLightingPrompt] = useState<CustomLightingPrompt | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [toast, setToast] = useState<ToastNotice | null>(null)
 
   // 持有最新 agentRefIds 引用，避免动态 import('./agentRefData') 异步回调捕获陈旧闭包
   const agentRefIdsRef = useRef<string[]>(agentRefIds)
   agentRefIdsRef.current = agentRefIds
+
+  // 接收来自独立路由 /director-space 带回的风格组合与 3D 光影配置
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(DIRECTOR_HANDOFF_KEY)
+      if (!raw) return
+      sessionStorage.removeItem(DIRECTOR_HANDOFF_KEY)
+      const parsed = JSON.parse(raw) as {
+        agentRefIds?: string[]
+        customLightingPrompt?: CustomLightingPrompt | null
+      }
+      if (Array.isArray(parsed.agentRefIds) && parsed.agentRefIds.length > 0) {
+        agentRefIdsRef.current = parsed.agentRefIds
+        setAgentRefIds(parsed.agentRefIds)
+        setComposerExpanded(true)
+      }
+      if (parsed.customLightingPrompt) {
+        setCustomLightingPrompt(parsed.customLightingPrompt)
+        setComposerExpanded(true)
+      }
+    } catch {
+      // ignore invalid handoff payload
+    }
+  }, [])
 
   const showToast = useCallback(
     (text: string, actionLabel?: string, actionPath?: string, durationMs = 3400) => {
@@ -580,24 +618,25 @@ export default function HomePage() {
 
   const handleFuseAgentRefs = useCallback(async () => {
     const ids = agentRefIdsRef.current
-    if (ids.length === 0) return
+    if (ids.length === 0 && !customLightingPrompt) return
     setFusing(true)
     try {
-      const map = await loadAgentRefMap()
-      const presets = ids
-        .map((id) => map.get(id))
-        .filter((p): p is AgentRefPreset => Boolean(p))
-      if (presets.length === 0) return
+      const map = ids.length > 0 ? await loadAgentRefMap() : null
+      const presets = map
+        ? ids.map((id) => map.get(id)).filter((p): p is AgentRefPreset => Boolean(p))
+        : []
+      if (presets.length === 0 && !customLightingPrompt) return
       setPreMergePrompt((prev) => (prev === null ? prompt : prev))
-      const fused = buildWhiteboxFusedPrompt(prompt, presets)
+      const fused = buildWhiteboxFusedPrompt(prompt, presets, customLightingPrompt)
       setPrompt(fused)
       setComposerExpanded(true)
       window.setTimeout(() => textareaRef.current?.focus(), 40)
-      showToast(`已融合 ${presets.length} 项影视风格指令，可自由微调`, undefined, undefined, 2600)
+      const totalCnt = presets.length + (customLightingPrompt ? 1 : 0)
+      showToast(`已融合 ${totalCnt} 项导演空间指令，可自由微调`, undefined, undefined, 2600)
     } finally {
       setFusing(false)
     }
-  }, [prompt, showToast])
+  }, [prompt, customLightingPrompt, showToast])
 
   const handleRevertFusedPrompt = useCallback(() => {
     if (preMergePrompt === null) return
@@ -641,6 +680,7 @@ export default function HomePage() {
     })
     agentRefIdsRef.current = []
     setAgentRefIds([])
+    setCustomLightingPrompt(null)
     setComposerExpanded(false)
   }, [])
 
@@ -837,6 +877,15 @@ export default function HomePage() {
         agentRefIds={agentRefIds}
         onToggleAgentRef={handleToggleAgentRef}
         onRemoveAgentRef={handleRemoveAgentRef}
+        onClearAgentRefs={() => {
+          agentRefIdsRef.current = []
+          setAgentRefIds([])
+        }}
+        customLightingPrompt={customLightingPrompt}
+        onApplyCustomLighting={(compiled) => {
+          setCustomLightingPrompt(compiled)
+          if (compiled) setComposerExpanded(true)
+        }}
         onToggleDemoAsUserRef={handleToggleDemoAsUserRef}
         onFuseAgentRefs={handleFuseAgentRefs}
         canRevertFuse={preMergePrompt !== null}

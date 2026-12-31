@@ -133,7 +133,9 @@ export default function FlowVaultDrawer() {
   )
   const {
     projectId,
+    folderId,
     materials,
+    refreshVaultMaterialsSilent,
     uploadToVault,
     createVaultFolder,
     createVaultDoc,
@@ -146,7 +148,9 @@ export default function FlowVaultDrawer() {
   } = useCanvasVaultStore(
     useShallow((s) => ({
       projectId: s.projectId,
+      folderId: s.folderId,
       materials: s.materials,
+      refreshVaultMaterialsSilent: s.refreshVaultMaterialsSilent,
       uploadToVault: s.uploadToVault,
       createVaultFolder: s.createVaultFolder,
       createVaultDoc: s.createVaultDoc,
@@ -220,8 +224,10 @@ export default function FlowVaultDrawer() {
   useEffect(() => {
     if (vaultDrawerOpen && vaultScope === 'personal') {
       void ensurePersonalLoaded()
+    } else if (vaultDrawerOpen && vaultScope === 'project' && folderId != null) {
+      void refreshVaultMaterialsSilent()
     }
-  }, [vaultDrawerOpen, vaultScope, ensurePersonalLoaded])
+  }, [vaultDrawerOpen, vaultScope, folderId, ensurePersonalLoaded, refreshVaultMaterialsSilent])
 
   // 高亮定位素材：自动展开所有祖先分组并滚动居中
   useEffect(() => {
@@ -260,6 +266,9 @@ export default function FlowVaultDrawer() {
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        const consumed = Boolean(
+          ctxMenu || infoPop || addMenuOpen || nameModal || previewPersonalAsset || previewNodeId != null || libModal,
+        )
         setCtxMenu(null)
         setInfoPop(null)
         setAddMenuOpen(false)
@@ -267,6 +276,10 @@ export default function FlowVaultDrawer() {
         if (previewPersonalAsset) setPreviewPersonalAsset(null)
         else if (previewNodeId != null) setPreviewNodeId(null)
         else if (libModal) setLibModal(null)
+        if (consumed) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
       }
     }
     window.addEventListener('click', close)

@@ -126,9 +126,7 @@ public class TokenRecorder {
         int actualCost = response.getTokenCount();
         boolean estimated = response.isEstimated();
 
-        // 视频通道没有可对推的供应商实扣字段：各视频适配器一律回传占位值 200 + estimated=true，
-        // 若不在这里按价目表重算，实际消耗会被「多退少补」拉回 200，导致 1080P/15s 与 480P/4s 同价。
-        // 重算后「预扣 = 实扣 = 前端预计消耗」三处同一口径（TokenPricing 是唯一价目表）。
+        // 仅当视频适配器未返回模型精确报价（仍为占位值且 estimated=true）时才按统一价目表重算
         if (!ownKey && estimated && request.getModality() == Modality.VIDEO) {
             actualCost = estimateCost(request);
         }
@@ -140,9 +138,14 @@ public class TokenRecorder {
             refundDeductionWithAdjustment(deductResult, refund);
         }
 
-        // 记录 Token 消耗（归属到扣费账户及其班级）
+        // 记录 Token 消耗（归属到扣费账户及其班级），同步写入模型/通道/真实 Token/人民币成本用于对账
         final boolean useOwnKey = ownKey;
         final int recordedCost = actualCost;
+        final String recordedModel = resolveModel(request, response);
+        final String recordedProvider = response.getProvider();
+        final Integer recordedProviderTokens = resolveProviderTokens(response);
+        final Double recordedCostRmb = tokenPricing.tokensToRmb(recordedCost);
+        final String recordedTaskId = response.getProviderTaskId();
         sqliteBusyRetry.executeVoid("token.record", () -> transactionTemplate.executeWithoutResult(status -> {
             Long payerId = deductResult.accountId();
             Long classId = classStudentRepository.findByStudentId(payerId).stream()
@@ -158,6 +161,11 @@ public class TokenRecorder {
                     .estimated(estimated)
                     .resultFileRef(response.getContent())
                     .keySource(useOwnKey ? "USER" : "PLATFORM")
+                    .model(recordedModel)
+                    .provider(recordedProvider)
+                    .providerTokens(recordedProviderTokens)
+                    .costRmb(recordedCostRmb)
+                    .providerTaskId(recordedTaskId)
                     .build();
             tokenRecordRepository.save(record);
 
@@ -319,6 +327,69 @@ public class TokenRecorder {
      * 若直接用 quote(request)，条数会被乘两次（4 条变成预付 16 条的钱），
      * 所以这里固定按「单次调用一条」计算。
      */
+    /**
+     * 供旁路直连 LLM 的模块（如 FlowFastRouterService）写入统一对账流水。
+     * 只记账不扣余额（keySource=PLATFORM_AUDIT），绝不因余额校验阻断实时语音对话。
+     */
+    public void recordExternalUsage(Long userId,
+                                    String scene,
+                                    String model,
+                                    String provider,
+                                    int promptTokens,
+                                    int completionTokens,
+                                    String providerTaskId) {
+        int total = Math.max(0, promptTokens) + Math.max(0, completionTokens);
+        if (total <= 0) return;
+        try {
+            int tokens = tokenPricing.quoteTextByUsage(model, promptTokens, completionTokens).tokens();
+            double costRmb = tokenPricing.tokensToRmb(tokens);
+            Long payerId = userId;
+            if (payerId == null) {
+                UserAccount fallback = userAccountRepository.findSingle().orElse(null);
+                payerId = fallback != null ? fallback.getId() : null;
+            }
+            if (payerId == null) return;
+            final Long finalUserId = payerId;
+            sqliteBusyRetry.executeVoid("token.record.external", () -> transactionTemplate.executeWithoutResult(status -> {
+                Long classId = classStudentRepository.findByStudentId(finalUserId).stream()
+                        .findFirst()
+                        .map(ClassStudent::getClassId)
+                        .orElse(null);
+                TokenRecord record = TokenRecord.builder()
+                        .userId(finalUserId)
+                        .classId(classId)
+                        .scene(scene != null && !scene.isBlank() ? scene : "FLOW_AGENT")
+                        .tokenCount(tokens)
+                        .estimated(false)
+                        .keySource("PLATFORM_AUDIT")
+                        .model(model)
+                        .provider(provider)
+                        .providerTokens(total)
+                        .costRmb(costRmb)
+                        .providerTaskId(providerTaskId)
+                        .build();
+                tokenRecordRepository.save(record);
+            }));
+        } catch (Exception e) {
+            log.warn("Failed to record external LLM usage (model={}, scene={}): {}", model, scene, e.getMessage());
+        }
+    }
+
+    private static String resolveModel(ModelRequest request, ModelResponse response) {
+        if (response.getModel() != null && !response.getModel().isBlank()) return response.getModel();
+        if (request != null && request.getParams() != null && request.getParams().get("model") != null) {
+            String m = request.getParams().get("model").toString().trim();
+            if (!m.isEmpty()) return m;
+        }
+        return null;
+    }
+
+    private static Integer resolveProviderTokens(ModelResponse response) {
+        int p = response.getPromptTokens() == null ? 0 : response.getPromptTokens();
+        int c = response.getCompletionTokens() == null ? 0 : response.getCompletionTokens();
+        return (p + c) > 0 ? (p + c) : null;
+    }
+
     private int estimateCost(ModelRequest request) {
         if (request != null && request.getModality() == Modality.VIDEO) {
             return tokenPricing.quoteVideoPerCall(request).tokens();

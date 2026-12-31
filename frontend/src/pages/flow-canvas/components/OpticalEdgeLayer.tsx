@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { estimateFlowNodeBox, useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
@@ -108,6 +108,61 @@ function getInAnchor(
   return { x: toNode.x, y: toNode.y + Math.round(vpH / 2) }
 }
 
+interface OpticalEdgeItemProps {
+  id: string
+  d: string
+  mx: number
+  my: number
+  isRunning: boolean
+  isActive: boolean
+  hubClass: '' | 'is-hub-lit' | 'is-hub-dim'
+  onDelete: (edgeId: string) => void
+}
+
+const OpticalEdgeItem = memo(function OpticalEdgeItem({
+  id,
+  d,
+  mx,
+  my,
+  isRunning,
+  isActive,
+  hubClass,
+  onDelete,
+}: OpticalEdgeItemProps) {
+  return (
+    <g
+      className={`fc-edge-grp ${isRunning ? 'is-running' : ''} ${isActive ? 'is-active' : ''} ${hubClass}`}
+      onDoubleClick={(ev) => {
+        ev.stopPropagation()
+        onDelete(id)
+      }}
+    >
+      <path className="fc-edge-hit" d={d} />
+      <path className="fc-edge-glow" d={d} />
+      <path className="fc-edge-path" d={d} />
+      <path className="fc-edge-ambient" d={d} />
+      <path className="fc-edge-flow" d={d} />
+      {isRunning && (
+        <circle r="3.5" fill="#ffffff">
+          <animateMotion dur="1.15s" repeatCount="indefinite" path={d} />
+        </circle>
+      )}
+      <g
+        className="fc-edge-del"
+        transform={`translate(${mx}, ${my})`}
+        onMouseDown={(ev) => ev.stopPropagation()}
+        onClick={(ev) => {
+          ev.stopPropagation()
+          onDelete(id)
+        }}
+      >
+        <circle r="10" className="fc-edge-del-bg" />
+        <path d="M -3.5 -3.5 L 3.5 3.5 M 3.5 -3.5 L -3.5 3.5" className="fc-edge-del-x" />
+      </g>
+    </g>
+  )
+})
+
 function OpticalEdgeLayer({ draftWire }: Props) {
   const { nodes, edges, groups, collapsedGroups, lod, selectedIds, expandedIds, inputPanelOpen, deleteEdge } =
     useCanvasGraphStore(
@@ -123,8 +178,33 @@ function OpticalEdgeLayer({ draftWire }: Props) {
         deleteEdge: s.deleteEdge,
       })),
     )
-  const hoveredNodeId = useCanvasUiStore((s) => s.hoveredNodeId)
-  const showToast = useCanvasUiStore((s) => s.showToast)
+  const { hoveredNodeId, showToast } = useCanvasUiStore(
+    useShallow((s) => {
+      const hid = s.hoveredNodeId
+      if (!hid) return { hoveredNodeId: null, showToast: s.showToast }
+      const curEdges = useCanvasGraphStore.getState().edges
+      let hasConnectedEdge = false
+      for (let i = 0; i < curEdges.length; i++) {
+        const e = curEdges[i]
+        if (e.from === hid || e.to === hid) {
+          hasConnectedEdge = true
+          break
+        }
+      }
+      return {
+        hoveredNodeId: hasConnectedEdge ? hid : null,
+        showToast: s.showToast,
+      }
+    }),
+  )
+
+  const handleDeleteEdge = useCallback(
+    (edgeId: string) => {
+      deleteEdge(edgeId)
+      showToast('已断开连线')
+    },
+    [deleteEdge, showToast],
+  )
 
   const portOffsetsRef = useRef<Map<string, PortOffsetEntry>>(new Map())
   const [, setLayoutTick] = useState(0)
@@ -219,52 +299,30 @@ function OpticalEdgeLayer({ draftWire }: Props) {
         const mx = (p1.x + p2.x) / 2
         const my = (p1.y + p2.y) / 2
         const isRunning = to.status === 'running' || from.status === 'running'
-        const isActive = e.status === 'active' || to.status === 'done'
         const isHighHub = (outDegree.get(e.from) || 0) >= 3
         const isFocused =
           hoveredNodeId === e.from ||
           hoveredNodeId === e.to ||
           selectedSet.has(e.from) ||
           selectedSet.has(e.to)
-        const hubClass = isHighHub
+        const isActive = e.status === 'active' || to.status === 'done' || isFocused
+        const hubClass: '' | 'is-hub-lit' | 'is-hub-dim' = isHighHub
           ? isFocused || isRunning
             ? 'is-hub-lit'
             : 'is-hub-dim'
           : ''
         return (
-          <g
+          <OpticalEdgeItem
             key={e.id}
-            className={`fc-edge-grp ${isRunning ? 'is-running' : ''} ${isActive ? 'is-active' : ''} ${hubClass}`}
-            onDoubleClick={(ev) => {
-              ev.stopPropagation()
-              deleteEdge(e.id)
-              showToast('已断开连线')
-            }}
-          >
-            <path className="fc-edge-hit" d={d} />
-            <path className="fc-edge-glow" d={d} />
-            <path className="fc-edge-path" d={d} />
-            <path className="fc-edge-ambient" d={d} />
-            <path className="fc-edge-flow" d={d} />
-            {isRunning && (
-              <circle r="3.5" fill="#ffffff">
-                <animateMotion dur="1.15s" repeatCount="indefinite" path={d} />
-              </circle>
-            )}
-            <g
-              className="fc-edge-del"
-              transform={`translate(${mx}, ${my})`}
-              onMouseDown={(ev) => ev.stopPropagation()}
-              onClick={(ev) => {
-                ev.stopPropagation()
-                deleteEdge(e.id)
-                showToast('已断开连线')
-              }}
-            >
-              <circle r="10" className="fc-edge-del-bg" />
-              <path d="M -3.5 -3.5 L 3.5 3.5 M 3.5 -3.5 L -3.5 3.5" className="fc-edge-del-x" />
-            </g>
-          </g>
+            id={e.id}
+            d={d}
+            mx={mx}
+            my={my}
+            isRunning={isRunning}
+            isActive={isActive}
+            hubClass={hubClass}
+            onDelete={handleDeleteEdge}
+          />
         )
       })}
 

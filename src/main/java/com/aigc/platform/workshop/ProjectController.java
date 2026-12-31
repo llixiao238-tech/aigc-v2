@@ -24,6 +24,8 @@ import java.util.stream.Collectors;
 public class ProjectController {
 
     private final ProjectService projectService;
+    private final ProjectFolderService projectFolderService;
+    private final ProjectFolderRepository projectFolderRepository;
     private final SettingRepository settingRepository;
     private final EpisodeRepository episodeRepository;
     private final CanvasLayoutService canvasLayoutService;
@@ -31,11 +33,13 @@ public class ProjectController {
     private final GenerationJobRepository jobRepository;
 
     /**
-     * 项目列表（附加 settingsCount / episodesCount）
+     * 项目列表（附加 settingsCount / episodesCount / folderId / folderName）
      */
     @GetMapping
-    public List<Map<String, Object>> listProjects(@RequestParam(required = false) String name) {
-        return projectService.listProjects(name).stream()
+    public List<Map<String, Object>> listProjects(
+            @RequestParam(required = false) String name,
+            @RequestParam(required = false) Long folderId) {
+        return projectService.listProjects(name, folderId).stream()
                 .map(this::attachCounts)
                 .collect(Collectors.toList());
     }
@@ -100,6 +104,11 @@ public class ProjectController {
         map.put("episodesCount", episodeRepository.countByProjectId(p.getId()));
         map.put("coverImage", p.getCoverImage());
         map.put("deletedAt", p.getDeletedAt());
+        map.put("folderId", p.getFolderId());
+        if (p.getFolderId() != null) {
+            projectFolderRepository.findById(p.getFolderId())
+                    .ifPresent(f -> map.put("folderName", f.getName()));
+        }
         map.put("styleKey", p.getStyleKey());
         map.put("styleSkillId", p.getStyleSkillId());
         map.put("lightingSkillId", p.getLightingSkillId());
@@ -164,7 +173,18 @@ public class ProjectController {
                 request.getEmotion(),
                 request.getStory(),
                 request.getEpisodeCount(),
-                request.getEpisodeDuration());
+                request.getEpisodeDuration(),
+                request.getFolderId());
+    }
+
+    /**
+     * 移动画布所属项目文件夹（folderId = null 移出为独立画布；非空 移入对应项目并自动固化/合并素材）
+     */
+    @PutMapping("/{id}/folder")
+    public Map<String, Object> moveProjectFolder(@PathVariable Long id,
+                                                 @RequestBody MoveFolderRequest request) {
+        Project updated = projectFolderService.moveCanvas(id, request != null ? request.getFolderId() : null);
+        return attachCounts(updated);
     }
 
     /**
@@ -336,6 +356,7 @@ public class ProjectController {
         private String story;
         private Integer episodeCount;
         private Integer episodeDuration;
+        private Long folderId;
         public String getName() { return name; }
         public void setName(String name) { this.name = name; }
         public Project.AspectRatio getAspectRatio() { return aspectRatio; }
@@ -360,6 +381,14 @@ public class ProjectController {
         public void setEpisodeCount(Integer episodeCount) { this.episodeCount = episodeCount; }
         public Integer getEpisodeDuration() { return episodeDuration; }
         public void setEpisodeDuration(Integer episodeDuration) { this.episodeDuration = episodeDuration; }
+        public Long getFolderId() { return folderId; }
+        public void setFolderId(Long folderId) { this.folderId = folderId; }
+    }
+
+    public static class MoveFolderRequest {
+        private Long folderId;
+        public Long getFolderId() { return folderId; }
+        public void setFolderId(Long folderId) { this.folderId = folderId; }
     }
 
     public static class StatusRequest {

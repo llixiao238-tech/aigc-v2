@@ -7,6 +7,11 @@ import {
   type LibraryAssetDto,
 } from '../../../api/personalization'
 import { resolveMediaUrl } from '../../../lib/mediaUrl'
+import {
+  flushCanvasCoverCapture,
+  markCanvasCoverSignatureSeeded,
+  scheduleCanvasCoverCapture,
+} from '../utils/canvasCoverRenderer'
 import { usePersonalizationStore } from '../../../stores/personalizationStore'
 import { resolveCropState } from '../../workspace/cropMath'
 import { resolveOutpaintState } from '../../workspace/outpaintMath'
@@ -23,7 +28,13 @@ import {
   type ModalityKind,
   type ProcessSubToolDef,
 } from '../../workspace/atomicTools'
-import { findModelCatalogItem } from '../../workspace/modelCatalog'
+import {
+  clampResolutionToSpec,
+  findModelCatalogItem,
+  getModelParamSpec,
+  resolveVideoModeForSpec,
+} from '../../workspace/modelCatalog'
+import { MEDIA_RATIOS } from '../../workspace/mediaRatios'
 import {
   inputBindingIds,
   nodeMatchesModality,
@@ -40,9 +51,9 @@ import type {
   FlowCanvasGroup,
   FlowCanvasNode,
   FlowGraphPayload,
+  FlowTableData,
   FlowVersionSummary,
   FocusStageScaffoldItem,
-  GroupHeaderStyle,
   GroupSurfaceTone,
   ServerNodeRunState,
   SingleNodeRecipeSnapshot,
@@ -58,12 +69,25 @@ import {
   resolveFlowInputBindings,
 } from '../utils/nodeDerivation'
 import {
+  GROUP_BAR_OVERHANG_H,
+  GROUP_PAD_BOT,
+  GROUP_PAD_TOP,
+  GROUP_PAD_X,
   MAX_AUTO_TEXT_CARD_H,
   computeGroupFrameRect,
   estimateNodeBox,
   estimateTextCardSize,
+  getGroupMemberIds,
+  measureAnnotationWorldBox,
   measureNodeWorldBox,
 } from '../utils/worldGeometry'
+import {
+  createDefaultTableData,
+  extractMarkdownTableData,
+  tableDataToMarkdown,
+  tryParseMarkdownTableData,
+} from '../utils/tableDataUtils'
+import { getLastUserCameraInteractionAt } from '../utils/cameraFraming'
 import { useCanvasUiStore } from './canvasUiStore'
 import { useCanvasVaultStore } from './canvasVaultStore'
 
@@ -82,8 +106,22 @@ interface GraphLoadResp {
   nodeRuns?: Record<string, ServerNodeRunState>
 }
 
+export interface RemoteGraphSyncMeta {
+  version?: number
+  summary?: string
+  focus?: boolean
+  focusGroupId?: string | null
+  focusNodeIds?: string[]
+  focusOnly?: boolean
+  forceFetch?: boolean
+  silent?: boolean
+  source?: string
+}
+
 const MAX_UNDO = 40
 const SAVE_DEBOUNCE_MS = 420
+const USER_CAMERA_YIELD_MS = 6000
+const REMOTE_SYNC_TOAST_MS = 2200
 const SINGLE_FIRST_FRAME_VIDEO_MODELS = new Set([
   'wan3.0-video',
   'wan3.0-video-prime',
@@ -100,9 +138,467 @@ let activeSaveProjectId: number | null = null
 let loadEpoch = 0
 let sseSource: EventSource | null = null
 let sseReconnectTimer: number | null = null
+let sseReconnectAttempt = 0
+const SSE_RECONNECT_DELAYS_MS = [3000, 6000, 12000, 30000] as const
+const SSE_MAX_RECONNECT_ATTEMPTS = 10
 let inTxDepth = 0
 let txDirty = false
 const progressTimers = new Map<string, number>()
+
+let pendingRemoteSync: RemoteGraphSyncMeta | null = null
+let remoteSyncInFlight: Promise<void> | null = null
+let remoteSyncDrainTimer: number | null = null
+let activeMouseDown = false
+let remoteSyncListenersAttached = false
+let remoteSyncUiUnsub: (() => void) | null = null
+
+function clearPendingRemoteSync() {
+  pendingRemoteSync = null
+  if (remoteSyncDrainTimer != null) {
+    window.clearTimeout(remoteSyncDrainTimer)
+    remoteSyncDrainTimer = null
+  }
+}
+
+function coalesceRemoteSyncMeta(
+  prev: RemoteGraphSyncMeta | null,
+  next: RemoteGraphSyncMeta,
+): RemoteGraphSyncMeta {
+  if (!prev) return { ...next }
+  const maxVer =
+    prev.version != null && next.version != null
+      ? Math.max(prev.version, next.version)
+      : next.version ?? prev.version
+  const hasNewFocusTarget = Boolean(
+    next.focusGroupId || (Array.isArray(next.focusNodeIds) && next.focusNodeIds.length > 0),
+  )
+  return {
+    version: maxVer,
+    summary: next.summary?.trim() ? next.summary : prev.summary,
+    focus: Boolean(prev.focus || next.focus),
+    focusGroupId: hasNewFocusTarget ? (next.focusGroupId ?? null) : (prev.focusGroupId ?? null),
+    focusNodeIds: hasNewFocusTarget ? (next.focusNodeIds || []) : (prev.focusNodeIds || []),
+    focusOnly: Boolean(prev.focusOnly && next.focusOnly),
+    forceFetch: Boolean(prev.forceFetch || next.forceFetch),
+    silent: Boolean(prev.silent && next.silent),
+    source: next.source || prev.source,
+  }
+}
+
+function isEditingDomElement(): boolean {
+  if (typeof document === 'undefined') return false
+  const el = document.activeElement as HTMLElement | null
+  if (!el) return false
+  if (el.isContentEditable) return true
+  const tag = el.tagName
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if (tag === 'INPUT') {
+    const inputType = ((el as HTMLInputElement).type || 'text').toLowerCase()
+    return !['button', 'submit', 'reset', 'checkbox', 'radio', 'file'].includes(inputType)
+  }
+  return false
+}
+
+function isLocalInteractionBusy(): boolean {
+  if (saveTimer != null || saveQueued || activeSavePromise != null || inTxDepth > 0) return true
+  if (activeMouseDown) return true
+  if (isEditingDomElement()) return true
+  if (useCanvasUiStore.getState().spatialEditorNodeId != null) return true
+  return false
+}
+
+function shouldYieldRemoteCamera(): boolean {
+  if (isLocalInteractionBusy()) return true
+  const lastCamAt = getLastUserCameraInteractionAt()
+  if (lastCamAt > 0) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    if (now - lastCamAt < USER_CAMERA_YIELD_MS) return true
+  }
+  const ui = useCanvasUiStore.getState()
+  if (
+    ui.heroPreviewNodeId != null ||
+    ui.heroCompareNodeIds.length > 0 ||
+    ui.spatialEditorNodeId != null ||
+    ui.webcamModalOpen
+  ) {
+    return true
+  }
+  if (useCanvasGraphStore.getState().expandedIds.length > 0) return true
+  return false
+}
+
+function formatRemoteSyncToast(summary?: string, isFocusOnly = false): string | null {
+  const clean = (summary || '').replace(/\s+/g, ' ').trim()
+  if (isFocusOnly) {
+    return clean ? clean.slice(0, 32) : null
+  }
+  if (!clean) return '画布已同步'
+  if (clean.startsWith('画布') || clean.startsWith('已')) {
+    return clean.slice(0, 32)
+  }
+  return `画布已同步：${clean.slice(0, 26)}`
+}
+
+function applyRemoteFocusAndToast(
+  meta: RemoteGraphSyncMeta | undefined,
+  opts?: { fallbackNodeIds?: string[]; isFocusOnly?: boolean },
+) {
+  const st = useCanvasGraphStore.getState()
+  const isFocusOnly = Boolean(opts?.isFocusOnly)
+  const wantFocus = isFocusOnly || Boolean(meta?.focus)
+
+  if (wantFocus) {
+    const liveNodeIds = new Set(st.nodes.map((n) => n.id))
+    let targetGroupId: string | null =
+      meta?.focusGroupId && st.groups.some((g) => g.id === meta.focusGroupId)
+        ? meta.focusGroupId
+        : null
+    let targetNodeIds = (meta?.focusNodeIds || []).filter((id) => liveNodeIds.has(id))
+
+    if (!targetGroupId && targetNodeIds.length === 0 && opts?.fallbackNodeIds?.length) {
+      const liveFallback = opts.fallbackNodeIds.filter((id) => liveNodeIds.has(id))
+      if (liveFallback.length > 0) {
+        const matchingGroups = st.groups.filter((g) => {
+          const members = getGroupMemberIds(g)
+          return liveFallback.every((id) => members.includes(id))
+        })
+        if (matchingGroups.length === 1) {
+          targetGroupId = matchingGroups[0].id
+        } else {
+          targetNodeIds = liveFallback
+        }
+      }
+    }
+
+    if (targetGroupId || targetNodeIds.length > 0) {
+      const expectedPid = st.projectId
+      if (shouldYieldRemoteCamera()) {
+        if (targetGroupId) st.triggerFramedPulse('group', [targetGroupId])
+        else if (targetNodeIds.length > 0) st.triggerFramedPulse('node', targetNodeIds)
+      } else {
+        const runFollow = () => {
+          const cur = useCanvasGraphStore.getState()
+          if (cur.projectId !== expectedPid) return
+          if (shouldYieldRemoteCamera()) {
+            if (targetGroupId) cur.triggerFramedPulse('group', [targetGroupId])
+            else if (targetNodeIds.length > 0) cur.triggerFramedPulse('node', targetNodeIds)
+            return
+          }
+          if (targetGroupId && cur.groups.some((g) => g.id === targetGroupId)) {
+            cur.requestCamera({
+              kind: 'focus_group',
+              groupId: targetGroupId,
+              gentle: true,
+              restrained: true,
+            })
+          } else if (targetNodeIds.length > 0) {
+            const stillLive = targetNodeIds.filter((id) => cur.nodes.some((n) => n.id === id))
+            if (stillLive.length > 0) {
+              cur.requestCamera({
+                kind: 'focus',
+                nodeIds: stillLive,
+                gentle: true,
+                restrained: true,
+              })
+            }
+          }
+        }
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => window.requestAnimationFrame(runFollow))
+        } else {
+          runFollow()
+        }
+      }
+    }
+  }
+
+  if (!meta?.silent) {
+    const toast = formatRemoteSyncToast(meta?.summary, isFocusOnly)
+    if (toast) useCanvasUiStore.getState().showToast(toast, REMOTE_SYNC_TOAST_MS)
+  }
+}
+
+function schedulePendingRemoteSyncDrain(delayMs = 120) {
+  if (!pendingRemoteSync) return
+  if (remoteSyncDrainTimer != null) {
+    window.clearTimeout(remoteSyncDrainTimer)
+  }
+  remoteSyncDrainTimer = window.setTimeout(() => {
+    remoteSyncDrainTimer = null
+    flushPendingRemoteSync()
+  }, delayMs)
+}
+
+function flushPendingRemoteSync() {
+  if (!pendingRemoteSync) return
+  if (isLocalInteractionBusy() || remoteSyncInFlight) return
+  const meta = pendingRemoteSync
+  pendingRemoteSync = null
+  const st = useCanvasGraphStore.getState()
+  if (!st.projectId) return
+  if (meta.focusOnly) {
+    applyRemoteFocusAndToast(meta, { isFocusOnly: true })
+    return
+  }
+  if (!meta.forceFetch && typeof meta.version === 'number' && meta.version <= st.version) {
+    return
+  }
+  void st.syncRemoteGraph(meta)
+}
+
+function scheduleOrRunRemoteSync(meta: RemoteGraphSyncMeta) {
+  if (isLocalInteractionBusy() || remoteSyncInFlight) {
+    pendingRemoteSync = coalesceRemoteSyncMeta(pendingRemoteSync, meta)
+    return
+  }
+  void useCanvasGraphStore.getState().syncRemoteGraph(meta)
+}
+
+function onWindowMouseDown() {
+  activeMouseDown = true
+}
+
+function onWindowPointerEnd() {
+  activeMouseDown = false
+  if (pendingRemoteSync) schedulePendingRemoteSyncDrain(120)
+}
+
+function onDocumentFocusOut() {
+  if (pendingRemoteSync) schedulePendingRemoteSyncDrain(160)
+}
+
+function attachRemoteSyncListeners() {
+  if (remoteSyncListenersAttached || typeof window === 'undefined') return
+  remoteSyncListenersAttached = true
+  window.addEventListener('mousedown', onWindowMouseDown, true)
+  window.addEventListener('mouseup', onWindowPointerEnd, true)
+  window.addEventListener('blur', onWindowPointerEnd)
+  document.addEventListener('focusout', onDocumentFocusOut, true)
+  remoteSyncUiUnsub = useCanvasUiStore.subscribe((state, prev) => {
+    if (prev.spatialEditorNodeId != null && state.spatialEditorNodeId == null && pendingRemoteSync) {
+      schedulePendingRemoteSyncDrain(120)
+    }
+  })
+}
+
+function detachRemoteSyncListeners() {
+  activeMouseDown = false
+  clearPendingRemoteSync()
+  if (!remoteSyncListenersAttached || typeof window === 'undefined') return
+  remoteSyncListenersAttached = false
+  window.removeEventListener('mousedown', onWindowMouseDown, true)
+  window.removeEventListener('mouseup', onWindowPointerEnd, true)
+  window.removeEventListener('blur', onWindowPointerEnd)
+  document.removeEventListener('focusout', onDocumentFocusOut, true)
+  remoteSyncUiUnsub?.()
+  remoteSyncUiUnsub = null
+}
+
+function sanitizeAgentMeta(raw: unknown): FlowAgentMeta | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const src = raw as Record<string, unknown>
+  const out: FlowAgentMeta = {}
+  if (typeof src.batchId === 'string' && src.batchId.trim()) out.batchId = src.batchId
+  if (typeof src.originNodeId === 'string' && src.originNodeId.trim()) out.originNodeId = src.originNodeId
+  if (typeof src.hint === 'string' && src.hint.trim()) out.hint = src.hint
+  if (typeof src.externalKey === 'string' && src.externalKey.trim()) {
+    out.externalKey = src.externalKey.trim()
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function stripExternalKey(meta?: FlowAgentMeta): FlowAgentMeta | undefined {
+  if (!meta) return undefined
+  const { externalKey: _drop, ...rest } = meta
+  return Object.keys(rest).length > 0 ? rest : undefined
+}
+
+interface HydratedServerGraph {
+  nodes: FlowCanvasNode[]
+  edges: WorkflowEdge[]
+  groups: FlowCanvasGroup[]
+  annotations: FlowCanvasAnnotation[]
+  cam: WorkflowCamera
+  collapsedGroups: Record<string, boolean>
+  version: number
+  lastSavedAt: string | null
+  hasUnknownVaultPointer: boolean
+}
+
+function hydrateServerGraphPayload(
+  resp: GraphLoadResp | null | undefined,
+  materials: WorkspaceNode[],
+  opts?: { preserveUnknownVaultPointer?: boolean },
+): HydratedServerGraph {
+  const parsed = parseGraphPayload(resp?.graphJson || null)
+  const matById = new Map(materials.map((m) => [m.id, m]))
+  const nodeRuns = resp?.nodeRuns || {}
+  let hasUnknownVaultPointer = false
+
+  // 彻底剔除旧版 AGENTS.md / spec 节点，规范化旧标记到统一 draft + vaultNodeId + agentMeta 模型
+  const rawNodes = Array.isArray(parsed?.nodes) ? parsed!.nodes : []
+  const nodes: FlowCanvasNode[] = rawNodes
+    .filter((n) => n && n.type !== 'spec')
+    .map((n: any) => {
+      const copy: FlowCanvasNode = { ...n }
+      const vaultId = getVaultPointerId(copy)
+      if (vaultId != null && matById.has(vaultId)) {
+        copy.vaultNodeId = vaultId
+        copy.materialNodeId = vaultId
+        copy.savedInLib = true
+        // Copy-on-Archive：仅在画布节点缺图或文档缺正文时补齐，不强行覆盖用户在画布侧的编辑
+        const vaultMat = matById.get(vaultId)!
+        if (copy.kind === 'DOCUMENT' && !copy.content && vaultMat.content?.markdown) {
+          const md = String(vaultMat.content.markdown)
+          copy.content = md
+          copy.excerpt = md.slice(0, 220)
+        }
+        if (!copy.outputUrl) {
+          const take = getPrimaryTake(vaultMat)
+          if (take?.url) copy.outputUrl = take.url
+          if (take?.fileRef) copy.outputFileRef = take.fileRef
+        }
+      } else if (vaultId != null && opts?.preserveUnknownVaultPointer) {
+        copy.vaultNodeId = vaultId
+        copy.materialNodeId = vaultId
+        copy.savedInLib = copy.savedInLib ?? true
+        hasUnknownVaultPointer = true
+      } else {
+        copy.vaultNodeId = null
+        copy.savedInLib = false
+      }
+
+      // 向后兼容旧字段迁移到统一 draft + agentMeta（并全链路透传 externalKey）
+      if (copy.draft == null) {
+        if (n.isInspiration || n.isCompareOld || n.isWebcamCapture) {
+          copy.draft = true
+        }
+      }
+      const cleanMeta = sanitizeAgentMeta(copy.agentMeta)
+      if (cleanMeta) {
+        copy.agentMeta = cleanMeta
+      } else if (
+        n.isInspiration ||
+        n.isCompareOld ||
+        n.isWebcamCapture ||
+        n.compareOriginNodeId ||
+        n.inspirationBatchId
+      ) {
+        copy.agentMeta = {
+          batchId: n.inspirationBatchId || undefined,
+          originNodeId: n.compareOriginNodeId || undefined,
+          hint: n.isCompareOld
+            ? 'compare'
+            : n.isInspiration
+              ? n.inspirationStyleTag || 'inspiration'
+              : n.isWebcamCapture
+                ? 'webcam'
+                : undefined,
+        }
+      }
+
+      const run = nodeRuns[copy.id]
+      if (run) {
+        copy.status = run.status
+        copy.jobId = run.status === 'running' ? run.jobId : null
+        if (run.status === 'done' && run.outputFileRef) {
+          copy.outputFileRef = run.outputFileRef
+          copy.outputUrl = run.outputUrl || `/api/files/${run.outputFileRef}`
+          copy.outputUpdatedAt = Date.now()
+          copy.errorMsg = null
+          copy.progress = 100
+          if (typeof run.cost === 'number' && run.cost > 0) copy.lastCost = run.cost
+        } else if (run.status === 'error') {
+          copy.errorMsg = run.errorMsg || '生成失败'
+          copy.progress = 0
+        } else if (run.status === 'running') {
+          copy.progress = Math.max(12, copy.progress || 18)
+        }
+      }
+      return copy
+    })
+
+  const liveIds = new Set(nodes.map((n) => n.id))
+  const edges: WorkflowEdge[] = (Array.isArray(parsed?.edges) ? parsed!.edges : []).filter(
+    (e) => e && liveIds.has(e.from) && liveIds.has(e.to),
+  )
+  const rawAnnotationsWithLegacy = Array.isArray(parsed?.annotations)
+    ? parsed!.annotations.filter((a: any): a is FlowCanvasAnnotation & { groupId?: string } =>
+        Boolean(a && a.id && (a.kind === 'text' || a.kind === 'divider')),
+      )
+    : []
+  const liveAnnIds = new Set(rawAnnotationsWithLegacy.map((a) => a.id))
+
+  // 平滑迁移旧快照：把旧 ann.groupId 迁入对应分组的平权 memberIds，同时剥离寄生 subtitle / headerStyle
+  const legacyAnnsByGroup = new Map<string, string[]>()
+  const annotations: FlowCanvasAnnotation[] = rawAnnotationsWithLegacy.map((a) => {
+    if (a.groupId) {
+      const list = legacyAnnsByGroup.get(a.groupId) || []
+      list.push(a.id)
+      legacyAnnsByGroup.set(a.groupId, list)
+    }
+    const { groupId: _rm, ...cleanAnn } = a as FlowCanvasAnnotation & { groupId?: string }
+    return cleanAnn
+  })
+
+  const groups: FlowCanvasGroup[] = (Array.isArray(parsed?.groups) ? parsed!.groups : [])
+    .map((rawG: any) => {
+      const merged = [
+        ...(Array.isArray(rawG.memberIds) ? rawG.memberIds : []),
+        ...(Array.isArray(rawG.nodeIds) ? rawG.nodeIds : []),
+        ...(legacyAnnsByGroup.get(rawG.id) || []),
+      ]
+      const { memberIds, nodeIds } = normalizeGroupMembers(merged, liveIds, liveAnnIds)
+      const cleanMeta = sanitizeAgentMeta(rawG.agentMeta)
+      const cleanGrp: FlowCanvasGroup = {
+        id: rawG.id,
+        label: rawG.label || '分组',
+        nodeIds,
+        memberIds,
+        ...(rawG.surface ? { surface: rawG.surface } : {}),
+        ...(cleanMeta ? { agentMeta: cleanMeta } : {}),
+      }
+      return cleanGrp
+    })
+    .filter((g) => g.memberIds.length > 0)
+
+  // 兼容迁移旧版 branches[] 为普通纯托盘分组
+  const legacyBranches = Array.isArray(parsed?.branches) ? parsed!.branches : []
+  for (const b of legacyBranches) {
+    const oldIds = (b.oldNodeIds || []).filter((id) => liveIds.has(id))
+    if (!oldIds.length || groups.some((g) => g.id === b.id)) continue
+    groups.push({
+      id: b.id,
+      label: b.label || '旧版',
+      nodeIds: oldIds,
+      memberIds: oldIds,
+      agentMeta: { hint: 'compare' },
+    })
+  }
+
+  return {
+    nodes,
+    edges,
+    groups,
+    annotations,
+    cam: parsed?.cam && Number.isFinite(parsed.cam.scale) ? parsed.cam : { x: 80, y: 80, scale: 1 },
+    collapsedGroups: pruneCollapsedGroups(parsed?.collapsedGroups || {}, groups),
+    version: typeof resp?.version === 'number' ? resp.version : 0,
+    lastSavedAt: resp?.updatedAt || null,
+    hasUnknownVaultPointer,
+  }
+}
+
+function closeSseConnection() {
+  if (sseReconnectTimer != null) {
+    window.clearTimeout(sseReconnectTimer)
+    sseReconnectTimer = null
+  }
+  if (sseSource) {
+    sseSource.close()
+    sseSource = null
+  }
+}
 
 function cancelPendingSave() {
   if (saveTimer != null) {
@@ -113,23 +609,27 @@ function cancelPendingSave() {
   queuedForce = false
 }
 
-/** 展板被解散或删空时，剥离其名下内部标注的悬空 groupId（保留标注本体，防止永久隐藏或悬空引用） */
-function detachOrphanAnnotationGroupIds(
-  annotations: FlowCanvasAnnotation[],
-  liveGroups: FlowCanvasGroup[],
-): FlowCanvasAnnotation[] {
-  if (!annotations.some((a) => a.groupId)) return annotations
-  const liveGroupIds = new Set(liveGroups.map((g) => g.id))
-  let changed = false
-  const next = annotations.map((a) => {
-    if (a.groupId && !liveGroupIds.has(a.groupId)) {
-      changed = true
-      const { groupId: _removed, ...rest } = a
-      return rest
+/** 将任意成员 ID 列表规整为单层扁平分组：同时维持 memberIds（平权含节点+标注）与 nodeIds（仅节点）严格一致 */
+function normalizeGroupMembers(
+  rawMemberIds: string[],
+  liveNodeIds: Set<string>,
+  liveAnnIds: Set<string>,
+): { memberIds: string[]; nodeIds: string[] } {
+  const seen = new Set<string>()
+  const memberIds: string[] = []
+  const nodeIds: string[] = []
+  for (const id of rawMemberIds) {
+    if (seen.has(id)) continue
+    if (liveNodeIds.has(id)) {
+      seen.add(id)
+      memberIds.push(id)
+      nodeIds.push(id)
+    } else if (liveAnnIds.has(id)) {
+      seen.add(id)
+      memberIds.push(id)
     }
-    return a
-  })
-  return changed ? next : annotations
+  }
+  return { memberIds, nodeIds }
 }
 
 function pruneCollapsedGroups(
@@ -151,82 +651,20 @@ function pruneCollapsedGroups(
   return changed ? next : collapsedGroups
 }
 
-/**
- * 成员变动/解散后协调归属某展板的用户手建标注（ann.groupId）：
- * - 已消亡展板：剥离悬空 groupId；
- * - 仍存活展板：仅剩 <=1 节点时剥离孤立分割线 groupId；水平分割线宽度收缩对齐当前成员包络，避免幽灵撑框。
- */
-function reconcileAnnotationsForGroups(
-  annotations: FlowCanvasAnnotation[],
-  liveGroups: FlowCanvasGroup[],
+/** 清理已删成员并保留仍有 >=1 任意成员（含自由文本/分割线）的单层分组 */
+function pruneGroupsToLiveMembers(
+  groups: FlowCanvasGroup[],
   nodes: FlowCanvasNode[],
-  expandedIds: string[],
-  targetGroupIds?: Set<string>,
-): FlowCanvasAnnotation[] {
-  const cleaned = detachOrphanAnnotationGroupIds(annotations, liveGroups)
-  if (!cleaned.some((a) => a.groupId)) return cleaned
-  const groupById = new Map(liveGroups.map((g) => [g.id, g]))
-  const nodeById = new Map(nodes.map((n) => [n.id, n]))
-  const boundsCache = new Map<string, { minX: number; minY: number; maxX: number; maxY: number; count: number } | null>()
-
-  const getGroupMemberBounds = (gid: string) => {
-    if (boundsCache.has(gid)) return boundsCache.get(gid)!
-    const grp = groupById.get(gid)
-    if (!grp) {
-      boundsCache.set(gid, null)
-      return null
-    }
-    const members = grp.nodeIds
-      .map((id) => nodeById.get(id))
-      .filter((n): n is FlowCanvasNode => Boolean(n))
-    if (!members.length) {
-      boundsCache.set(gid, null)
-      return null
-    }
-    let minX = Infinity
-    let minY = Infinity
-    let maxX = -Infinity
-    let maxY = -Infinity
-    for (const m of members) {
-      const box = measureNodeWorldBox(m, expandedIds.includes(m.id))
-      minX = Math.min(minX, box.minX)
-      minY = Math.min(minY, m.y)
-      maxX = Math.max(maxX, box.maxX)
-      maxY = Math.max(maxY, box.maxY)
-    }
-    const res = { minX, minY, maxX, maxY, count: members.length }
-    boundsCache.set(gid, res)
-    return res
-  }
-
-  let changed = false
-  const next = cleaned.map((ann) => {
-    const gid = ann.groupId
-    if (!gid) return ann
-    if (targetGroupIds && !targetGroupIds.has(gid)) return ann
-    const b = getGroupMemberBounds(gid)
-    if (!b) {
-      changed = true
-      const { groupId: _rm, ...rest } = ann
-      return rest
-    }
-    if (ann.kind === 'divider' && ann.orientation !== 'vertical') {
-      if (b.count <= 1) {
-        changed = true
-        const { groupId: _rm, ...rest } = ann
-        return rest
-      }
-      const nextX = Math.round(b.minX)
-      const nextW = Math.max(160, Math.round(b.maxX - b.minX))
-      const clampedY = Math.round(Math.max(b.minY, Math.min(b.maxY, ann.y)))
-      if (ann.x !== nextX || ann.w !== nextW || ann.y !== clampedY) {
-        changed = true
-        return { ...ann, x: nextX, w: nextW, y: clampedY }
-      }
-    }
-    return ann
-  })
-  return changed ? next : cleaned
+  annotations: FlowCanvasAnnotation[],
+): FlowCanvasGroup[] {
+  const liveNodeIds = new Set(nodes.map((n) => n.id))
+  const liveAnnIds = new Set(annotations.map((a) => a.id))
+  return groups
+    .map((g) => {
+      const { memberIds, nodeIds } = normalizeGroupMembers(getGroupMemberIds(g), liveNodeIds, liveAnnIds)
+      return { ...g, memberIds, nodeIds }
+    })
+    .filter((g) => g.memberIds.length > 0)
 }
 
 /** 统一从单一几何真源 worldGeometry.ts 转发，消除多源分裂并兼容旧调用方 */
@@ -366,11 +804,43 @@ export function findFreeFlowPosition(
   return { x: Math.round(maxRight + safeGap + 16), y: sy }
 }
 
+function collectStoreExtraObstacles(
+  s: Pick<CanvasGraphState, 'nodes' | 'groups' | 'annotations' | 'expandedIds' | 'collapsedGroups'>,
+): Array<{ x: number; y: number; w: number; h: number }> {
+  const out: Array<{ x: number; y: number; w: number; h: number }> = []
+  const groupedAnnIds = new Set<string>()
+  for (const grp of s.groups) {
+    const mIds = getGroupMemberIds(grp)
+    for (const mid of mIds) groupedAnnIds.add(mid)
+    if (s.collapsedGroups[grp.id]) continue
+    const gr = computeGroupFrameRect(mIds, s.nodes, s.expandedIds, s.annotations)
+    if (gr) out.push({ x: gr.x, y: gr.y, w: gr.w, h: gr.h })
+  }
+  for (const ann of s.annotations) {
+    if (groupedAnnIds.has(ann.id)) continue
+    const ab = measureAnnotationWorldBox(ann, true)
+    out.push({
+      x: ab.minX,
+      y: ab.minY,
+      w: Math.max(40, ab.maxX - ab.minX),
+      h: Math.max(24, ab.maxY - ab.minY),
+    })
+  }
+  return out
+}
+
 export function findFreeFlowBatchPositions(
   existing: FlowCanvasNode[],
   count: number,
   box: { w: number; h: number },
-  opts?: { cols?: number; gapX?: number; gapY?: number; prefer?: { x: number; y: number }; expandedIds?: string[] },
+  opts?: {
+    cols?: number
+    gapX?: number
+    gapY?: number
+    prefer?: { x: number; y: number }
+    expandedIds?: string[]
+    extraObstacles?: Array<{ x: number; y: number; w: number; h: number }>
+  },
 ): Array<{ x: number; y: number }> {
   if (count <= 0) return []
   const cols = Math.max(1, opts?.cols || Math.min(3, count))
@@ -390,6 +860,7 @@ export function findFreeFlowBatchPositions(
     { w: totalW + groupPadX, h: totalH + groupPadY },
     44,
     opts?.expandedIds,
+    opts?.extraObstacles,
   )
   const out: Array<{ x: number; y: number }> = []
   for (let i = 0; i < count; i++) {
@@ -475,6 +946,68 @@ function compileRelightPromptHint(extraObj: Record<string, unknown>): string {
   return `${prefix}按以下物理光位重塑整幅光影：${parts.join('；')}`
 }
 
+const EDIT_ANNOTATION_COLOR_ZH: Record<string, string> = {
+  '#3b82f6': '蓝色',
+  '#10b981': '绿色',
+  '#f97316': '橙色',
+  '#8b5cf6': '紫色',
+  '#ec4899': '粉色',
+  '#06b6d4': '青色',
+}
+
+function describeNormalizedPosition(cx: number, cy: number): string {
+  const horiz = cx < 33 ? '左侧' : cx > 67 ? '右侧' : '水平居中'
+  const vert = cy < 33 ? '上方' : cy > 67 ? '下方' : '垂直居中'
+  if (horiz === '水平居中' && vert === '垂直居中') return '画面正中央'
+  if (horiz === '水平居中') return `画面中${vert}`
+  if (vert === '垂直居中') return `画面${horiz}中部`
+  return `画面${horiz}${vert}`
+}
+
+/** 将局部标注的归一化几何坐标编译为精确中文方位描述（视觉标注 + 语义方位双保险） */
+function compileEditAnnotationsSpatialHint(annotations: EditAnnotation[]): string {
+  if (!annotations.length) return ''
+  return annotations
+    .map((a) => {
+      const tag = annotationTokenOf(a)
+      const colorZh = EDIT_ANNOTATION_COLOR_ZH[(a.color || '').toLowerCase()] || '高亮'
+      if (a.kind === 'brush' && a.points && a.points.length > 0) {
+        let minX = 100
+        let maxX = 0
+        let minY = 100
+        let maxY = 0
+        for (const pt of a.points) {
+          if (pt.x < minX) minX = pt.x
+          if (pt.x > maxX) maxX = pt.x
+          if (pt.y < minY) minY = pt.y
+          if (pt.y > maxY) maxY = pt.y
+        }
+        const strokePad = (a.stroke || 5.5) * 0.5
+        const x1 = Math.max(0, minX - strokePad)
+        const x2 = Math.min(100, maxX + strokePad)
+        const y1 = Math.max(0, minY - strokePad)
+        const y2 = Math.min(100, maxY + strokePad)
+        const cx = (x1 + x2) / 2
+        const cy = (y1 + y2) / 2
+        const wPct = Math.max(3, Math.round(x2 - x1))
+        const hPct = Math.max(3, Math.round(y2 - y1))
+        return `${tag}（${colorZh}涂抹，位于${describeNormalizedPosition(cx, cy)}，约占画幅 ${wPct}%×${hPct}%）`
+      }
+      if (a.kind === 'box' && a.x != null && a.y != null && a.w != null && a.h != null) {
+        const cx = a.x + a.w / 2
+        const cy = a.y + a.h / 2
+        const wPct = Math.max(2, Math.round(a.w))
+        const hPct = Math.max(2, Math.round(a.h))
+        return `${tag}（${colorZh}方框，位于${describeNormalizedPosition(cx, cy)}，约占画幅 ${wPct}%×${hPct}%）`
+      }
+      if (a.kind === 'point' && a.x != null && a.y != null) {
+        return `${tag}（${colorZh}圆点，位于${describeNormalizedPosition(a.x, a.y)}）`
+      }
+      return tag
+    })
+    .join('；')
+}
+
 /** 离屏合成局部涂抹/框选/打点标定参考图（1:1 匹配 SVG viewBox 百分比坐标系，完整支持反选遮罩） */
 async function renderEditAnnotationsBlob(
   srcUrl: string,
@@ -513,15 +1046,22 @@ async function renderEditAnnotationsBlob(
       for (const a of areaAnnots) {
         if (a.kind === 'brush' && a.points && a.points.length > 0) {
           mctx.save()
-          mctx.scale(w / 100, h / 100)
           mctx.lineCap = 'round'
           mctx.lineJoin = 'round'
-          mctx.lineWidth = a.stroke || 5.5
+          mctx.lineWidth = Math.max(4, ((a.stroke || 5.5) / 100) * Math.min(w, h) * 1.15)
           mctx.beginPath()
-          a.points.forEach((pt, i) => {
-            if (i === 0) mctx.moveTo(pt.x, pt.y)
-            else mctx.lineTo(pt.x, pt.y)
-          })
+          const pts = a.points.map((pt) => ({ x: (pt.x / 100) * w, y: (pt.y / 100) * h }))
+          mctx.moveTo(pts[0].x, pts[0].y)
+          if (pts.length === 1) {
+            mctx.lineTo(pts[0].x + 0.5, pts[0].y + 0.5)
+          } else if (pts.length === 2) {
+            mctx.lineTo(pts[1].x, pts[1].y)
+          } else {
+            for (let i = 1; i < pts.length - 1; i++) {
+              mctx.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) / 2, (pts[i].y + pts[i + 1].y) / 2)
+            }
+            mctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y)
+          }
           mctx.stroke()
           mctx.restore()
         } else if (a.kind === 'box' && a.x != null && a.y != null && a.w != null && a.h != null) {
@@ -534,31 +1074,38 @@ async function renderEditAnnotationsBlob(
 
   const badgeFont = Math.max(13, Math.round(Math.min(w, h) * 0.026))
   for (const a of annotations) {
-    const color = a.color || '#ef4444'
+    const color = a.color || '#F2B86B'
     const tag = annotationTokenOf(a)
     let labelX = w * 0.5
     let labelY = h * 0.5
     ctx.save()
     if (a.kind === 'brush' && a.points && a.points.length > 0) {
-      // 与 FlowProcessViewportOverlay SVG viewBox="0 0 100 100" preserveAspectRatio="none" 严格一致
+      // 与 FlowProcessViewportOverlay 真实等比像素笔宽 + 平滑贝塞尔路径严格 1:1 对齐
       ctx.save()
-      ctx.scale(w / 100, h / 100)
       ctx.strokeStyle = color
       ctx.lineCap = 'round'
       ctx.lineJoin = 'round'
       if (effectiveInvert) {
         ctx.globalAlpha = 0.92
-        ctx.lineWidth = 0.9
-        ctx.setLineDash([2.2, 1.4])
+        ctx.lineWidth = Math.max(2, Math.round(Math.min(w, h) * 0.004))
+        ctx.setLineDash([8, 5])
       } else {
-        ctx.globalAlpha = 0.55
-        ctx.lineWidth = a.stroke || 5.5
+        ctx.globalAlpha = 0.52
+        ctx.lineWidth = Math.max(4, ((a.stroke || 5.5) / 100) * Math.min(w, h) * 1.15)
       }
       ctx.beginPath()
-      a.points.forEach((pt, i) => {
-        if (i === 0) ctx.moveTo(pt.x, pt.y)
-        else ctx.lineTo(pt.x, pt.y)
-      })
+      const pts = a.points.map((pt) => ({ x: (pt.x / 100) * w, y: (pt.y / 100) * h }))
+      ctx.moveTo(pts[0].x, pts[0].y)
+      if (pts.length === 1) {
+        ctx.lineTo(pts[0].x + 0.5, pts[0].y + 0.5)
+      } else if (pts.length === 2) {
+        ctx.lineTo(pts[1].x, pts[1].y)
+      } else {
+        for (let i = 1; i < pts.length - 1; i++) {
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) / 2, (pts[i].y + pts[i + 1].y) / 2)
+        }
+        ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y)
+      }
       ctx.stroke()
       ctx.restore()
       labelX = (a.points[0].x / 100) * w
@@ -695,6 +1242,8 @@ function defaultNodeParams(tool: AtomicToolDef, override?: { model?: string; cos
 
 interface CanvasGraphState {
   projectId: number | null
+  /** 已完成首屏/切换加载并水合的项目 ID：供 CanvasStage 守卫 F5 挂载竞态（防 nodes=[] 误清空粘性句柄） */
+  graphLoadedForProjectId: number | null
   version: number
   saving: boolean
   lastSavedAt: string | null
@@ -728,6 +1277,7 @@ interface CanvasGraphState {
 
   // 服务端加载、持久化、SSE 与版本历史
   loadGraph: (projectId: number, materials: WorkspaceNode[]) => Promise<void>
+  syncRemoteGraph: (meta?: RemoteGraphSyncMeta) => Promise<void>
   persistGraph: (opts?: { immediate?: boolean; force?: boolean }) => Promise<void>
   connectSse: (projectId: number) => void
   disconnectSse: () => void
@@ -765,10 +1315,24 @@ interface CanvasGraphState {
     title?: string
     content: string
     caption?: string
+    docKind?: 'doc' | 'table'
+    tableData?: FlowTableData
     pos?: { x: number; y: number }
+    /** 展板引擎已精确算好无碰撞世界坐标时置 true，跳过二次避障防止被自身所属分组框踢飞 */
+    exactPos?: boolean
     draft?: boolean
     skipUndo?: boolean
   }) => string
+  addTableNode: (opts?: {
+    title?: string
+    tableData?: FlowTableData
+    pos?: { x: number; y: number }
+    /** 展板引擎已精确算好无碰撞世界坐标时置 true，跳过二次避障防止被自身所属分组框踢飞 */
+    exactPos?: boolean
+    draft?: boolean
+    skipUndo?: boolean
+  }) => string
+  updateTableData: (nodeId: string, tableData: FlowTableData, opts?: { skipUndo?: boolean }) => void
   createDraftBoardOnCanvas: (opts: {
     groupLabel: string
     targetGroupId?: string | null
@@ -838,29 +1402,32 @@ interface CanvasGraphState {
   unbindSlotSource: (toolNodeId: string, slotKey: string, srcNodeId: string, opts?: { skipUndo?: boolean }) => void
   clearIncomingEdges: (toolNodeId: string, opts?: { skipUndo?: boolean }) => void
 
-  // 分组、展板样式、独立平面标注与排版
+  // 分组（纯空间托盘单层扁平）、独立平面标注与排版
   promoteNodes: (nodeIds: string[], opts?: { skipUndo?: boolean }) => void
   createGroup: (
-    nodeIds: string[],
+    memberIds: string[],
     label?: string,
     opts?: {
       skipUndo?: boolean
       agentMeta?: FlowAgentMeta
       surface?: GroupSurfaceTone
-      headerStyle?: GroupHeaderStyle
-      subtitle?: string | null
     },
   ) => string | null
-  renameGroup: (groupId: string, label: string, opts?: { skipUndo?: boolean; subtitle?: string | null }) => void
+  renameGroup: (groupId: string, label: string, opts?: { skipUndo?: boolean }) => void
   updateGroupStyle: (
     groupId: string,
-    patch: { surface?: GroupSurfaceTone; headerStyle?: GroupHeaderStyle; subtitle?: string | null },
+    patch: { surface?: GroupSurfaceTone },
     opts?: { skipUndo?: boolean },
   ) => void
+  convertNodeType: (
+    nodeId: string,
+    target: 'source' | string,
+    opts?: { subTool?: string },
+  ) => boolean
   toggleGroupCollapse: (groupId: string) => void
   ungroup: (groupId: string, opts?: { skipUndo?: boolean }) => void
-  removeNodeFromGroup: (nodeId: string, groupId?: string, opts?: { skipUndo?: boolean }) => void
-  moveNodeToGroup: (nodeId: string, groupId: string | null, opts?: { skipUndo?: boolean }) => void
+  removeNodeFromGroup: (memberId: string, groupId?: string, opts?: { skipUndo?: boolean }) => void
+  moveNodeToGroup: (memberId: string, groupId: string | null, opts?: { skipUndo?: boolean }) => void
   setSelectedAnnotationId: (id: string | null) => void
   addAnnotation: (
     ann: Omit<FlowCanvasAnnotation, 'id'>,
@@ -878,7 +1445,6 @@ interface CanvasGraphState {
   ) => void
   deleteAnnotation: (id: string, opts?: { skipUndo?: boolean }) => void
   clearAnnotations: (opts?: { skipUndo?: boolean }) => void
-  reconcileGroupAnnotations: (groupId: string, opts?: { skipUndo?: boolean }) => void
   autoLayout: (opts?: { nodeIds?: string[]; targetIds?: string[]; skipUndo?: boolean }) => number
 
   // 运行与入库
@@ -928,8 +1494,64 @@ function stopAllProgressTimers() {
   progressTimers.clear()
 }
 
+let lastConsumedCameraSeq = 0
+
+/** 由 CanvasStage 在消费 cameraRequest 时调用，用于防止同帧低优先级跟滚覆盖尚未消费的主运镜 */
+export function markCameraRequestConsumed(seq: number): void {
+  if (seq > lastConsumedCameraSeq) {
+    lastConsumedCameraSeq = seq
+  }
+}
+
+/**
+ * 撤销 / 重做时保护已生成的媒体产物与进行中任务：
+ * 画布撤销仅回退排版、连线、分组、文本与参数编辑，严禁把节点已经花算力产出的图/视频/音频或运行中任务冲回空白态。
+ */
+function mergePreservingNodeArtifacts(
+  targetNodes: FlowCanvasNode[],
+  currentNodes: FlowCanvasNode[],
+): FlowCanvasNode[] {
+  const liveById = new Map(currentNodes.map((n) => [n.id, n]))
+  const hasLiveArtifact = (n: FlowCanvasNode): boolean =>
+    n.type === 'tool' &&
+    n.kind !== 'DOCUMENT' &&
+    Boolean(n.outputUrl || n.outputFileRef || n.status === 'running')
+
+  const restoredIds = new Set<string>()
+  const merged = targetNodes.map((rn) => {
+    restoredIds.add(rn.id)
+    const live = liveById.get(rn.id)
+    if (!live || !hasLiveArtifact(live)) return rn
+    return {
+      ...rn,
+      status: live.status,
+      progress: live.progress,
+      jobId: live.jobId,
+      errorMsg: live.errorMsg,
+      outputUrl: live.outputUrl,
+      outputFileRef: live.outputFileRef,
+      outputUpdatedAt: live.outputUpdatedAt,
+      mediaDurationSec: live.mediaDurationSec,
+      lastCost: live.lastCost,
+      savedInLib: live.savedInLib,
+      vaultNodeId: live.vaultNodeId,
+      materialNodeId: live.materialNodeId ?? rn.materialNodeId,
+      lastRunInputSignature: live.lastRunInputSignature,
+    }
+  })
+
+  // 若某个新建工具节点在撤销点之后已经产出真实媒体或正在生成，则撤销不删除该产物节点（需显式 Delete 删除）
+  for (const live of currentNodes) {
+    if (!restoredIds.has(live.id) && hasLiveArtifact(live)) {
+      merged.push(live)
+    }
+  }
+  return merged
+}
+
 export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
   projectId: null,
+  graphLoadedForProjectId: null,
   version: 0,
   saving: false,
   lastSavedAt: null,
@@ -959,14 +1581,17 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
   loadGraph: async (projectId, materials) => {
     const prevProjectId = get().projectId
     const isSwitchingProject = prevProjectId !== null && prevProjectId !== projectId
-    cancelPendingSave()
-    stopAllProgressTimers()
+    clearPendingRemoteSync()
     if (isSwitchingProject) {
       get().disconnectSse()
+    } else {
+      cancelPendingSave()
+      stopAllProgressTimers()
     }
     const myLoadEpoch = ++loadEpoch
     set((cur) => ({
       projectId,
+      graphLoadedForProjectId: null,
       saving: false,
       selectedIds: [],
       selectedAnnotationId: null,
@@ -985,6 +1610,9 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
             annotations: [],
             collapsedGroups: {},
             inputPanelOpen: {},
+            clipboard: [],
+            framedPulse: null,
+            cameraRequest: null,
           }
         : {}),
     }))
@@ -993,129 +1621,62 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
         `/api/workshop/projects/${projectId}/workspace/workflow`,
       )
       if (myLoadEpoch !== loadEpoch || get().projectId !== projectId) return
-      const parsed = parseGraphPayload(resp?.graphJson || null)
-      const matById = new Map(materials.map((m) => [m.id, m]))
-      const nodeRuns = resp?.nodeRuns || {}
-
-      // 彻底剔除旧版 AGENTS.md / spec 节点，规范化旧标记到统一 draft + vaultNodeId + agentMeta 模型
-      const rawNodes = Array.isArray(parsed?.nodes) ? parsed!.nodes : []
-      const nodes: FlowCanvasNode[] = rawNodes
-        .filter((n) => n && n.type !== 'spec')
-        .map((n: any) => {
-          const copy: FlowCanvasNode = { ...n }
-          const vaultId = getVaultPointerId(copy)
-          if (vaultId != null && matById.has(vaultId)) {
-            copy.vaultNodeId = vaultId
-            copy.materialNodeId = vaultId
-            copy.savedInLib = true
-            // Copy-on-Archive：仅在画布节点缺图或文档缺正文时补齐，不强行覆盖用户在画布侧的编辑
-            const vaultMat = matById.get(vaultId)!
-            if (copy.kind === 'DOCUMENT' && !copy.content && vaultMat.content?.markdown) {
-              const md = String(vaultMat.content.markdown)
-              copy.content = md
-              copy.excerpt = md.slice(0, 220)
-            }
-            if (!copy.outputUrl) {
-              const take = getPrimaryTake(vaultMat)
-              if (take?.url) copy.outputUrl = take.url
-              if (take?.fileRef) copy.outputFileRef = take.fileRef
-            }
-          } else {
-            copy.vaultNodeId = null
-            copy.savedInLib = false
-          }
-
-          // 向后兼容旧字段迁移到统一 draft + agentMeta
-          if (copy.draft == null) {
-            if (n.isInspiration || n.isCompareOld || n.isWebcamCapture) {
-              copy.draft = true
-            }
-          }
-          if (!copy.agentMeta && (n.isInspiration || n.isCompareOld || n.isWebcamCapture || n.compareOriginNodeId || n.inspirationBatchId)) {
-            copy.agentMeta = {
-              batchId: n.inspirationBatchId || undefined,
-              originNodeId: n.compareOriginNodeId || undefined,
-              hint: n.isCompareOld
-                ? 'compare'
-                : n.isInspiration
-                  ? n.inspirationStyleTag || 'inspiration'
-                  : n.isWebcamCapture
-                    ? 'webcam'
-                    : undefined,
-            }
-          }
-
-          const run = nodeRuns[copy.id]
-          if (run) {
-            copy.status = run.status
-            copy.jobId = run.status === 'running' ? run.jobId : null
-            if (run.status === 'done' && run.outputFileRef) {
-              copy.outputFileRef = run.outputFileRef
-              copy.outputUrl = run.outputUrl || `/api/files/${run.outputFileRef}`
-              copy.outputUpdatedAt = Date.now()
-              copy.errorMsg = null
-              copy.progress = 100
-              if (typeof run.cost === 'number' && run.cost > 0) copy.lastCost = run.cost
-            } else if (run.status === 'error') {
-              copy.errorMsg = run.errorMsg || '生成失败'
-              copy.progress = 0
-            } else if (run.status === 'running') {
-              copy.progress = Math.max(12, copy.progress || 18)
-            }
-          }
-          return copy
-        })
-
-      const liveIds = new Set(nodes.map((n) => n.id))
-      const edges: WorkflowEdge[] = (Array.isArray(parsed?.edges) ? parsed!.edges : []).filter(
-        (e) => e && liveIds.has(e.from) && liveIds.has(e.to),
-      )
-      const groups: FlowCanvasGroup[] = (Array.isArray(parsed?.groups) ? parsed!.groups : [])
-        .map((g) => ({
-          ...g,
-          nodeIds: (g.nodeIds || []).filter((id) => liveIds.has(id)),
-        }))
-        .filter((g) => g.nodeIds.length > 0)
-
-      // 兼容迁移旧版 branches[] 为普通分组（不再维护独立对比分支状态机）
-      const legacyBranches = Array.isArray(parsed?.branches) ? parsed!.branches : []
-      for (const b of legacyBranches) {
-        const oldIds = (b.oldNodeIds || []).filter((id) => liveIds.has(id))
-        if (!oldIds.length || groups.some((g) => g.id === b.id)) continue
-        groups.push({
-          id: b.id,
-          label: b.label || '旧版',
-          nodeIds: oldIds,
-          agentMeta: { hint: 'compare' },
-        })
-      }
-
-      const rawAnnotations: FlowCanvasAnnotation[] = Array.isArray(parsed?.annotations)
-        ? parsed!.annotations.filter((a): a is FlowCanvasAnnotation => Boolean(a && a.id && (a.kind === 'text' || a.kind === 'divider')))
-        : []
-      const annotations = detachOrphanAnnotationGroupIds(rawAnnotations, groups)
-
-      set({
-        projectId,
-        version: typeof resp?.version === 'number' ? resp.version : 0,
-        lastSavedAt: resp?.updatedAt || null,
-        nodes,
-        edges,
-        groups,
-        annotations,
-        selectedAnnotationId: null,
-        cam: parsed?.cam && Number.isFinite(parsed.cam.scale) ? parsed.cam : { x: 80, y: 80, scale: 1 },
-        collapsedGroups: parsed?.collapsedGroups || {},
+      const hydrated = hydrateServerGraphPayload(resp, materials, {
+        preserveUnknownVaultPointer: false,
       })
 
       if (myLoadEpoch !== loadEpoch || get().projectId !== projectId) return
 
-      for (const n of nodes) {
+      set({
+        projectId,
+        graphLoadedForProjectId: projectId,
+        version: hydrated.version,
+        lastSavedAt: hydrated.lastSavedAt,
+        nodes: hydrated.nodes,
+        edges: hydrated.edges,
+        groups: hydrated.groups,
+        annotations: hydrated.annotations,
+        selectedAnnotationId: null,
+        cam: hydrated.cam,
+        collapsedGroups: hydrated.collapsedGroups,
+      })
+
+      if (myLoadEpoch !== loadEpoch || get().projectId !== projectId) return
+
+      for (const n of hydrated.nodes) {
         if (n.status === 'running') startSyntheticProgress(n.id)
       }
 
-      if (nodes.length > 0 || annotations.length > 0) {
+      if (hydrated.nodes.length > 0 || hydrated.annotations.length > 0) {
         get().requestCamera({ kind: 'fit_all', instant: true })
+        const curCover = useCanvasVaultStore.getState().projectMeta?.coverImage || ''
+        if (!curCover || !curCover.includes('/covers/')) {
+          // 首次打开未生成过纯净截图封面的旧画布，自动在后台补拍一张 16:9 适配封面
+          scheduleCanvasCoverCapture(
+            projectId,
+            hydrated.nodes,
+            hydrated.edges,
+            hydrated.groups,
+            hydrated.annotations,
+            1400,
+          )
+        } else {
+          markCanvasCoverSignatureSeeded(
+            projectId,
+            hydrated.nodes,
+            hydrated.edges,
+            hydrated.groups,
+            hydrated.annotations,
+          )
+        }
+      } else {
+        markCanvasCoverSignatureSeeded(
+          projectId,
+          hydrated.nodes,
+          hydrated.edges,
+          hydrated.groups,
+          hydrated.annotations,
+        )
       }
       get().connectSse(projectId)
       void get().loadVersions()
@@ -1124,6 +1685,138 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       if (myLoadEpoch !== loadEpoch || get().projectId !== projectId) return
       useCanvasUiStore.getState().showToast(e?.message || '加载画布工作流失败')
     }
+  },
+
+  syncRemoteGraph: async (meta) => {
+    const expectedPid = get().projectId
+    if (!expectedPid) return
+
+    let effectiveMeta: RemoteGraphSyncMeta = meta ? { ...meta } : {}
+    if (effectiveMeta.forceFetch && pendingRemoteSync) {
+      effectiveMeta = coalesceRemoteSyncMeta(pendingRemoteSync, effectiveMeta)
+      pendingRemoteSync = null
+    }
+
+    if (remoteSyncInFlight) {
+      pendingRemoteSync = coalesceRemoteSyncMeta(pendingRemoteSync, effectiveMeta)
+      return
+    }
+    if (
+      !effectiveMeta.forceFetch &&
+      typeof effectiveMeta.version === 'number' &&
+      effectiveMeta.version <= get().version
+    ) {
+      return
+    }
+
+    const syncEpoch = loadEpoch
+    const runSync = async () => {
+      try {
+        const resp = await api<GraphLoadResp>(
+          `/api/workshop/projects/${expectedPid}/workspace/workflow`,
+        )
+        if (syncEpoch !== loadEpoch || get().projectId !== expectedPid) return
+
+        const respVersion = typeof resp?.version === 'number' ? resp.version : 0
+        if (!effectiveMeta.forceFetch && respVersion <= get().version) {
+          return
+        }
+
+        // 若 GET 在途期间用户开始了输入/拖拽/本地保存，放弃本次覆盖并暂挂待交互结束后排空
+        if (isLocalInteractionBusy() && !effectiveMeta.forceFetch) {
+          pendingRemoteSync = coalesceRemoteSyncMeta(pendingRemoteSync, {
+            ...effectiveMeta,
+            version: respVersion,
+          })
+          return
+        }
+
+        const mats = useCanvasVaultStore.getState().materials
+        const hydrated = hydrateServerGraphPayload(resp, mats, {
+          preserveUnknownVaultPointer: true,
+        })
+        if (syncEpoch !== loadEpoch || get().projectId !== expectedPid) return
+
+        const prev = get()
+        const prevNodeById = new Map(prev.nodes.map((n) => [n.id, n]))
+        const changedOrAddedNodeIds: string[] = []
+        for (const n of hydrated.nodes) {
+          const old = prevNodeById.get(n.id)
+          if (
+            !old ||
+            old.title !== n.title ||
+            old.content !== n.content ||
+            old.outputFileRef !== n.outputFileRef ||
+            old.params?.prompt !== n.params?.prompt
+          ) {
+            changedOrAddedNodeIds.push(n.id)
+          }
+        }
+
+        const liveNodeIds = new Set(hydrated.nodes.map((n) => n.id))
+        const liveAnnIds = new Set(hydrated.annotations.map((a) => a.id))
+
+        // 同步运行态进度条定时器（仅停止不再运行或已删除节点，启动新进入运行态的节点）
+        const nextRunningIds = new Set(
+          hydrated.nodes.filter((n) => n.status === 'running').map((n) => n.id),
+        )
+        for (const activeId of Array.from(progressTimers.keys())) {
+          if (!nextRunningIds.has(activeId)) stopSyntheticProgress(activeId)
+        }
+        for (const rid of nextRunningIds) {
+          if (!progressTimers.has(rid)) startSyntheticProgress(rid)
+        }
+
+        const nextInputPanel: Record<string, boolean> = {}
+        for (const [nid, open] of Object.entries(prev.inputPanelOpen)) {
+          if (open && liveNodeIds.has(nid)) nextInputPanel[nid] = true
+        }
+
+        const uiState = useCanvasUiStore.getState()
+        if (
+          uiState.spatialMaskRequest &&
+          !liveNodeIds.has(uiState.spatialMaskRequest.nodeId)
+        ) {
+          uiState.clearSpatialMaskRequest()
+        }
+
+        // 平滑合入远端状态：严禁覆盖 cam、undoStack、redoStack、clipboard，绝不反调 persistGraph
+        set({
+          version: hydrated.version,
+          lastSavedAt: hydrated.lastSavedAt,
+          nodes: hydrated.nodes,
+          edges: hydrated.edges,
+          groups: hydrated.groups,
+          annotations: hydrated.annotations,
+          collapsedGroups: hydrated.collapsedGroups,
+          selectedIds: prev.selectedIds.filter((id) => liveNodeIds.has(id) || liveAnnIds.has(id)),
+          selectedAnnotationId:
+            prev.selectedAnnotationId && liveAnnIds.has(prev.selectedAnnotationId)
+              ? prev.selectedAnnotationId
+              : null,
+          expandedIds: prev.expandedIds.filter((id) => liveNodeIds.has(id)),
+          inputPanelOpen: nextInputPanel,
+        })
+
+        if (hydrated.hasUnknownVaultPointer) {
+          void useCanvasVaultStore.getState().refreshVaultMaterialsSilent()
+        }
+
+        applyRemoteFocusAndToast(effectiveMeta, {
+          fallbackNodeIds: changedOrAddedNodeIds,
+          isFocusOnly: false,
+        })
+      } catch (e: any) {
+        if (syncEpoch !== loadEpoch || get().projectId !== expectedPid) return
+        console.warn('[flow-canvas] syncRemoteGraph failed:', e?.message || e)
+      }
+    }
+
+    remoteSyncInFlight = runSync().finally(() => {
+      remoteSyncInFlight = null
+      if (pendingRemoteSync) schedulePendingRemoteSyncDrain(60)
+    })
+    await remoteSyncInFlight
   },
 
   persistGraph: async (opts) => {
@@ -1180,17 +1873,27 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
             version: typeof res?.version === 'number' ? res.version : sentVersion + 1,
             lastSavedAt: res?.updatedAt || new Date().toISOString(),
           })
+          scheduleCanvasCoverCapture(
+            expectedPid,
+            payload.nodes,
+            payload.edges,
+            payload.groups,
+            payload.annotations || [],
+            1800,
+          )
         } catch (err: any) {
           if (get().projectId !== expectedPid) return
           set({ saving: false })
           const msg = String(err?.message || '')
           if (msg.includes('版本') || msg.includes('CONFLICT') || err?.status === 409) {
-            // CAS 冲突保护：清空挂起队列防止重载后乒乓覆写，再同步最新版本
+            // CAS 冲突保护：清空挂起队列防止重载后乒乓覆写，平滑拉取最新版本且保住视口与 SSE
             saveQueued = false
             queuedForce = false
-            useCanvasUiStore.getState().showToast('检测到其他窗口更新，正在同步最新版本…')
-            const mats = useCanvasVaultStore.getState().materials
-            await get().loadGraph(expectedPid, mats)
+            await get().syncRemoteGraph({
+              forceFetch: true,
+              summary: '已同步外部最新版本',
+              focus: false,
+            })
           } else {
             useCanvasUiStore
               .getState()
@@ -1214,6 +1917,9 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
             activeSaveProjectId = null
           }
           activeSavePromise = null
+          if (pendingRemoteSync && saveTimer == null && !saveQueued) {
+            schedulePendingRemoteSyncDrain(60)
+          }
         }
       })()
       await activeSavePromise
@@ -1239,67 +1945,186 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
   },
 
   connectSse: (projectId) => {
-    get().disconnectSse()
-    const token = localStorage.getItem('token') || ''
-    const url = `/api/workshop/projects/${projectId}/workspace/workflow/events${
-      token ? `?token=${encodeURIComponent(token)}` : ''
-    }`
-    const es = new EventSource(url)
-    sseSource = es
+    sseReconnectAttempt = 0
+    let hadSseDisconnect = false
+    attachRemoteSyncListeners()
+    const openSse = (targetProjectId: number) => {
+      closeSseConnection()
+      const connectEpoch = loadEpoch
+      const token = localStorage.getItem('token') || ''
+      const url = `/api/workshop/projects/${targetProjectId}/workspace/workflow/events${
+        token ? `?token=${encodeURIComponent(token)}` : ''
+      }`
+      const es = new EventSource(url)
+      sseSource = es
 
-    es.addEventListener('connected', () => {
-      set({ sseConnected: true })
-    })
+      const handleConnected = () => {
+        if (sseSource !== es || loadEpoch !== connectEpoch || get().projectId !== targetProjectId) return
+        sseReconnectAttempt = 0
+        set({ sseConnected: true })
+        if (hadSseDisconnect) {
+          hadSseDisconnect = false
+          scheduleOrRunRemoteSync({ focus: false, silent: true, source: 'reconnect' })
+        }
+      }
 
-    const bindJobEvent = (evName: 'job_submitted' | 'job_succeeded' | 'job_failed' | 'job_cancelled') => {
-      es.addEventListener(evName, (ev: MessageEvent) => {
-        if (get().projectId !== projectId) return
+      es.onopen = handleConnected
+
+      es.addEventListener('connected', handleConnected)
+
+      const bindJobEvent = (evName: 'job_submitted' | 'job_succeeded' | 'job_failed' | 'job_cancelled') => {
+        es.addEventListener(evName, (ev: MessageEvent) => {
+          if (sseSource !== es || get().projectId !== targetProjectId) return
+          try {
+            const data = JSON.parse(ev.data || '{}')
+            get().applyServerRunEvent(evName, data)
+          } catch {
+            // ignore malformed SSE frame
+          }
+        })
+      }
+      bindJobEvent('job_submitted')
+      bindJobEvent('job_succeeded')
+      bindJobEvent('job_failed')
+      bindJobEvent('job_cancelled')
+
+      es.addEventListener('graph_updated', (ev: MessageEvent) => {
+        if (sseSource !== es || get().projectId !== targetProjectId) return
         try {
-          const data = JSON.parse(ev.data || '{}')
-          get().applyServerRunEvent(evName, data)
+          const data = JSON.parse(ev.data || '{}') as Record<string, unknown>
+          const focusGroupId =
+            typeof data.focusGroupId === 'string' && data.focusGroupId.trim()
+              ? data.focusGroupId.trim()
+              : null
+          const focusNodeIds = Array.isArray(data.focusNodeIds)
+            ? data.focusNodeIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            : []
+          const summary = typeof data.summary === 'string' ? data.summary : undefined
+          const source = typeof data.source === 'string' ? data.source : undefined
+
+          // 兼容防御：若 graphChanged === false 或 focusOnly === true，跳过版本号比对与 GET 拉取，走纯聚焦路径
+          if (data.graphChanged === false || data.focusOnly === true) {
+            const focusMeta: RemoteGraphSyncMeta = {
+              summary,
+              focus: true,
+              focusGroupId,
+              focusNodeIds,
+              focusOnly: true,
+              source,
+            }
+            if (!isLocalInteractionBusy()) {
+              applyRemoteFocusAndToast(focusMeta, { isFocusOnly: true })
+            }
+            return
+          }
+
+          const remoteVersion = typeof data.version === 'number' ? data.version : undefined
+          // 本窗口保存回声 / 重复帧抑制
+          if (remoteVersion != null && remoteVersion <= get().version) return
+
+          scheduleOrRunRemoteSync({
+            version: remoteVersion,
+            summary,
+            focus: Boolean(data.focus),
+            focusGroupId,
+            focusNodeIds,
+            source,
+          })
         } catch {
           // ignore malformed SSE frame
         }
       })
-    }
-    bindJobEvent('job_submitted')
-    bindJobEvent('job_succeeded')
-    bindJobEvent('job_failed')
-    bindJobEvent('job_cancelled')
 
-    es.addEventListener('graph_restored', () => {
-      if (get().projectId !== projectId) return
-      void get().loadGraph(projectId, useCanvasVaultStore.getState().materials)
-    })
+      es.addEventListener('focus_hint', (ev: MessageEvent) => {
+        if (sseSource !== es || get().projectId !== targetProjectId) return
+        try {
+          const data = JSON.parse(ev.data || '{}') as Record<string, unknown>
+          const focusGroupId =
+            typeof data.focusGroupId === 'string' && data.focusGroupId.trim()
+              ? data.focusGroupId.trim()
+              : null
+          const focusNodeIds = Array.isArray(data.focusNodeIds)
+            ? data.focusNodeIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            : []
+          const summary = typeof data.summary === 'string' ? data.summary : undefined
+          const source = typeof data.source === 'string' ? data.source : undefined
+          if (!isLocalInteractionBusy()) {
+            applyRemoteFocusAndToast(
+              { summary, focus: true, focusGroupId, focusNodeIds, focusOnly: true, source },
+              { isFocusOnly: true },
+            )
+          }
+        } catch {
+          // ignore malformed SSE frame
+        }
+      })
 
-    es.onerror = () => {
-      set({ sseConnected: false })
-      es.close()
-      if (sseSource === es) sseSource = null
-      if (sseReconnectTimer != null) window.clearTimeout(sseReconnectTimer)
-      sseReconnectTimer = window.setTimeout(() => {
-        sseReconnectTimer = null
-        const curPid = get().projectId
-        if (curPid === projectId) get().connectSse(projectId)
-      }, 3000)
+      es.addEventListener('graph_restored', (ev: MessageEvent) => {
+        if (sseSource !== es || get().projectId !== targetProjectId) return
+        try {
+          const data = JSON.parse(ev.data || '{}') as Record<string, unknown>
+          const remoteVersion = typeof data.version === 'number' ? data.version : undefined
+          if (remoteVersion != null && remoteVersion <= get().version) return
+          scheduleOrRunRemoteSync({
+            version: remoteVersion,
+            summary: '已恢复历史快照',
+            focus: false,
+            forceFetch: true,
+            source: 'restore',
+          })
+        } catch {
+          scheduleOrRunRemoteSync({
+            summary: '已恢复历史快照',
+            focus: false,
+            forceFetch: true,
+            source: 'restore',
+          })
+        }
+      })
+
+      es.onerror = () => {
+        if (sseSource !== es) return
+        hadSseDisconnect = true
+        set({ sseConnected: false })
+        es.close()
+        sseSource = null
+        if (sseReconnectTimer != null) {
+          window.clearTimeout(sseReconnectTimer)
+          sseReconnectTimer = null
+        }
+        if (sseReconnectAttempt >= SSE_MAX_RECONNECT_ATTEMPTS) return
+        const delayMs =
+          SSE_RECONNECT_DELAYS_MS[Math.min(sseReconnectAttempt, SSE_RECONNECT_DELAYS_MS.length - 1)]
+        sseReconnectAttempt += 1
+        sseReconnectTimer = window.setTimeout(() => {
+          sseReconnectTimer = null
+          if (loadEpoch !== connectEpoch) return
+          const curPid = get().projectId
+          if (curPid === targetProjectId) openSse(targetProjectId)
+        }, delayMs)
+      }
     }
+
+    openSse(projectId)
   },
 
   disconnectSse: () => {
+    // 卸载/切项目前先同步触发一次未落盘的 420ms 防抖快照 flush，防止最后一次编辑静默丢失
+    const pid = get().projectId
+    const hasPendingSave = saveTimer != null || saveQueued
+    if (pid != null && hasPendingSave) {
+      void get().persistGraph({ immediate: true })
+    } else {
+      cancelPendingSave()
+    }
+    flushCanvasCoverCapture(pid)
+    // 递增 loadEpoch 令在途 GET /workflow 返回后自动丢弃，彻底杜绝卸载后幽灵 EventSource 与进度定时器泄漏
+    loadEpoch += 1
+    detachRemoteSyncListeners()
     stopAllProgressTimers()
-    if (saveTimer != null) {
-      window.clearTimeout(saveTimer)
-      saveTimer = null
-    }
-    if (sseReconnectTimer != null) {
-      window.clearTimeout(sseReconnectTimer)
-      sseReconnectTimer = null
-    }
-    if (sseSource) {
-      sseSource.close()
-      sseSource = null
-    }
-    set({ sseConnected: false })
+    closeSseConnection()
+    sseReconnectAttempt = 0
+    set({ sseConnected: false, graphLoadedForProjectId: null })
   },
 
   loadVersions: async () => {
@@ -1360,7 +2185,17 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
   },
 
   requestCamera: (req) =>
-    set((s) => ({ cameraRequestSeq: s.cameraRequestSeq + 1, cameraRequest: req })),
+    set((s) => {
+      if (
+        req.kind === 'follow_group_bottom' &&
+        s.cameraRequestSeq > lastConsumedCameraSeq &&
+        s.cameraRequest &&
+        s.cameraRequest.kind !== 'follow_group_bottom'
+      ) {
+        return s
+      }
+      return { cameraRequestSeq: s.cameraRequestSeq + 1, cameraRequest: req }
+    }),
 
   triggerFramedPulse: (kind, ids) => {
     const seq = Date.now()
@@ -1426,7 +2261,8 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       groups: structuredClone(s.groups),
       annotations: structuredClone(s.annotations),
     }
-    const liveNodeIds = new Set(prev.nodes.map((n) => n.id))
+    const nextNodes = mergePreservingNodeArtifacts(prev.nodes, s.nodes)
+    const liveNodeIds = new Set(nextNodes.map((n) => n.id))
     const liveGroupIds = new Set(prev.groups.map((g) => g.id))
     const nextCollapsed: Record<string, boolean> = {}
     for (const [gid, v] of Object.entries(s.collapsedGroups)) {
@@ -1437,7 +2273,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       if (v && liveNodeIds.has(nid)) nextInputPanel[nid] = true
     }
     set({
-      nodes: prev.nodes,
+      nodes: nextNodes,
       edges: prev.edges,
       groups: prev.groups,
       annotations: prev.annotations || [],
@@ -1466,7 +2302,8 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       groups: structuredClone(s.groups),
       annotations: structuredClone(s.annotations),
     }
-    const liveNodeIds = new Set(next.nodes.map((n) => n.id))
+    const nextNodes = mergePreservingNodeArtifacts(next.nodes, s.nodes)
+    const liveNodeIds = new Set(nextNodes.map((n) => n.id))
     const liveGroupIds = new Set(next.groups.map((g) => g.id))
     const nextCollapsed: Record<string, boolean> = {}
     for (const [gid, v] of Object.entries(s.collapsedGroups)) {
@@ -1477,7 +2314,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       if (v && liveNodeIds.has(nid)) nextInputPanel[nid] = true
     }
     set({
-      nodes: next.nodes,
+      nodes: nextNodes,
       edges: next.edges,
       groups: next.groups,
       annotations: next.annotations || [],
@@ -1522,7 +2359,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
         ? String(typeof mat.content?.markdown === 'string' ? mat.content.markdown : mat.description || '')
         : undefined
     const box = kind === 'DOCUMENT' ? computeSmartTextCardSize(fullMarkdown || '') : { w: 380, h: 214 }
-    const placed = findFreeFlowPosition(s.nodes, pos || { x: 180, y: 180 }, box, 42, s.expandedIds)
+    const placed = findFreeFlowPosition(s.nodes, pos || { x: 180, y: 180 }, box, 42, s.expandedIds, collectStoreExtraObstacles(s))
     const node: FlowCanvasNode = {
       id,
       type: 'source',
@@ -1560,7 +2397,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       x: Math.round((-s.cam.x + 260) / Math.max(0.25, s.cam.scale)),
       y: Math.round((-s.cam.y + 180) / Math.max(0.25, s.cam.scale)),
     }
-    const placed = findFreeFlowPosition(s.nodes, pos || defaultPrefer, box, 42, s.expandedIds)
+    const placed = findFreeFlowPosition(s.nodes, pos || defaultPrefer, box, 42, s.expandedIds, collectStoreExtraObstacles(s))
     const node: FlowCanvasNode = {
       id,
       type: 'source',
@@ -1590,7 +2427,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     const s = get()
     const id = `src_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
     const box = { w: 380, h: 214 }
-    const placed = findFreeFlowPosition(s.nodes, pos || { x: 180, y: 180 }, box, 42, s.expandedIds)
+    const placed = findFreeFlowPosition(s.nodes, pos || { x: 180, y: 180 }, box, 42, s.expandedIds, collectStoreExtraObstacles(s))
     const node: FlowCanvasNode = {
       id,
       type: 'source',
@@ -1614,16 +2451,30 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     return id
   },
 
-  addTextNode: ({ title, content, caption, pos, draft, skipUndo }) => {
+  addTextNode: ({ title, content, caption, docKind, tableData, pos, exactPos, draft, skipUndo }) => {
     if (!skipUndo) get().pushUndo()
     const s = get()
     const clean = (content || '').trim()
-    const firstLine = clean.split(/\r?\n/).find((l) => l.trim().length > 0)?.replace(/^#+\s*/, '').trim() || '文本笔记'
-    const autoTitle = (title || '').trim() || (firstLine.length > 18 ? `${firstLine.slice(0, 18)}…` : firstLine)
-    const id = `txt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-    const smart = estimateTextCardSize(clean)
+    const parsedTable = docKind === 'doc' ? null : tableData || tryParseMarkdownTableData(clean)
+    const effectiveKind: 'doc' | 'table' = docKind || (parsedTable ? 'table' : 'doc')
+    const effectiveTable = effectiveKind === 'table' ? (parsedTable || createDefaultTableData()) : undefined
+    const effectiveContent = effectiveKind === 'table' && effectiveTable ? tableDataToMarkdown(effectiveTable) : clean
+    const firstLine =
+      effectiveContent.split(/\r?\n/).find((l) => l.trim().length > 0)?.replace(/^#+\s*/, '').trim() ||
+      (effectiveKind === 'table' ? '表格' : '文档')
+    const autoTitle =
+      (title || '').trim() ||
+      (effectiveKind === 'table' ? '表格' : firstLine.length > 18 ? `${firstLine.slice(0, 18)}…` : firstLine)
+    const id = `${effectiveKind === 'table' ? 'tbl' : 'txt'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    const smart =
+      effectiveKind === 'table' && effectiveTable
+        ? { w: effectiveTable.headers.length >= 5 ? 720 : 620, h: Math.min(getMaxAutoTextCardHeight(), Math.max(200, 96 + (effectiveTable.rows.length + 1) * 40)) }
+        : estimateTextCardSize(effectiveContent)
     const box = { w: smart.w, h: smart.h + (caption?.trim() ? 26 : 0) }
-    const placed = findFreeFlowPosition(s.nodes, pos || { x: 180, y: 180 }, box, 42, s.expandedIds)
+    const placed =
+      exactPos && pos
+        ? { x: Math.round(pos.x), y: Math.round(pos.y) }
+        : findFreeFlowPosition(s.nodes, pos || { x: 180, y: 180 }, box, 42, s.expandedIds, collectStoreExtraObstacles(s))
     const node: FlowCanvasNode = {
       id,
       type: 'source',
@@ -1631,22 +2482,57 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       vaultNodeId: null,
       title: autoTitle,
       kind: 'DOCUMENT',
+      docKind: effectiveKind,
+      ...(effectiveTable ? { tableData: effectiveTable } : {}),
       color: '#ffffff',
       inColor: '#ffffff',
       x: Math.round(placed.x),
       y: Math.round(placed.y),
       w: smart.w,
       status: 'done',
-      content: clean,
+      content: effectiveContent,
       caption: caption?.trim() || undefined,
-      excerpt: clean.slice(0, 220),
+      excerpt: effectiveContent.slice(0, 220),
       outputUpdatedAt: Date.now(),
       savedInLib: false,
       draft: Boolean(draft),
     }
-    set((cur) => ({ nodes: [...cur.nodes, node], selectedIds: [id] }))
+    set((cur) => ({ nodes: [...cur.nodes, node], selectedIds: [id], selectedAnnotationId: null }))
     void get().persistGraph()
     return id
+  },
+
+  addTableNode: (opts) => {
+    const data = opts?.tableData || createDefaultTableData()
+    return get().addTextNode({
+      title: opts?.title || '表格',
+      content: tableDataToMarkdown(data),
+      docKind: 'table',
+      tableData: data,
+      pos: opts?.pos,
+      draft: opts?.draft,
+      skipUndo: opts?.skipUndo,
+    })
+  },
+
+  updateTableData: (nodeId, tableData, opts) => {
+    if (!opts?.skipUndo) get().pushUndo()
+    const md = tableDataToMarkdown(tableData)
+    set((cur) => ({
+      nodes: cur.nodes.map((n) =>
+        n.id === nodeId
+          ? {
+              ...n,
+              docKind: 'table',
+              tableData,
+              content: md,
+              excerpt: md.slice(0, 220),
+              outputUpdatedAt: Date.now(),
+            }
+          : n,
+      ),
+    }))
+    void get().persistGraph()
   },
 
   createDraftBoardOnCanvas: ({
@@ -1684,23 +2570,117 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
             y: Math.round((-s.cam.y + vh * 0.22) / Math.max(0.25, s.cam.scale)),
           }
 
-    // 分镜骨架优先按清晰横向行流排列（最多 4 列），确保视觉左→右、上→下与镜号完全一致
-    const cols =
-      cappedScaffold.length > 0
-        ? Math.min(4, totalCount)
-        : totalCount <= 2
-          ? totalCount
-          : totalCount <= 4
-            ? 2
-            : 3
-    const boxSize = cappedScaffold.length > 0 ? { w: 412, h: 300 } : { w: 360, h: 240 }
-    const positions = findFreeFlowBatchPositions(s.nodes, totalCount, boxSize, {
-      cols,
-      gapX: 48,
-      gapY: 88,
-      prefer,
-      expandedIds: s.expandedIds,
-    })
+    // 灵感草稿画幅自适应分群排版（左竖图 9:16/3:4、右横图 16:9/4:3/1:1，按每张真实等视觉面积宽高防重叠）
+    const isPureInspiration = draftItems.length > 0 && cappedScaffold.length === 0 && hint === 'inspiration'
+    let positions: Array<{ x: number; y: number }>
+    if (isPureInspiration) {
+      const itemBoxes = draftItems.map((raw) => {
+        const est = estimateFlowNodeBox(raw)
+        const w = raw.w || est.w
+        const h = est.h
+        return { w, h, isPortrait: w / Math.max(1, h) < 0.92 }
+      })
+      const portraitIdxs: number[] = []
+      const landscapeIdxs: number[] = []
+      itemBoxes.forEach((b, idx) => {
+        if (b.isPortrait) portraitIdxs.push(idx)
+        else landscapeIdxs.push(idx)
+      })
+      const gapX = 32
+      const gapY = 52
+      const localCoords: Array<{ x: number; y: number }> = new Array(draftItems.length)
+      let totalW = 0
+      let totalH = 0
+
+      const placeCluster = (idxs: number[], startX: number, maxCols: number): { w: number; h: number } => {
+        if (!idxs.length) return { w: 0, h: 0 }
+        const cols = Math.min(maxCols, idxs.length)
+        let curY = 0
+        let maxW = 0
+        for (let i = 0; i < idxs.length; i += cols) {
+          const row = idxs.slice(i, i + cols)
+          let curX = startX
+          let rowH = 0
+          for (const idx of row) {
+            localCoords[idx] = { x: Math.round(curX), y: Math.round(curY) }
+            curX += itemBoxes[idx].w + gapX
+            rowH = Math.max(rowH, itemBoxes[idx].h)
+          }
+          maxW = Math.max(maxW, Math.max(0, curX - startX - gapX))
+          curY += rowH + gapY
+        }
+        return { w: maxW, h: Math.max(0, curY - gapY) }
+      }
+
+      if (portraitIdxs.length > 0 && landscapeIdxs.length > 0) {
+        const pCols = portraitIdxs.length <= 2 ? portraitIdxs.length : 2
+        const lCols = landscapeIdxs.length <= 2 ? landscapeIdxs.length : 2
+        const pSize = placeCluster(portraitIdxs, 0, pCols)
+        const lStartX = pSize.w + 56
+        const lSize = placeCluster(landscapeIdxs, lStartX, lCols)
+        totalW = lStartX + lSize.w
+        totalH = Math.max(pSize.h, lSize.h)
+      } else {
+        const allIdxs = draftItems.map((_, idx) => idx)
+        const maxCols = draftItems.length <= 3 ? draftItems.length : 3
+        const sz = placeCluster(allIdxs, 0, maxCols)
+        totalW = sz.w
+        totalH = sz.h
+      }
+
+      // 避开现有节点、完整分组托盘框与独立标注，杜绝独立灵感区砸在已有故事板头顶或边线上
+      const virtualObstacles: FlowCanvasNode[] = [...s.nodes]
+      for (const grp of s.groups) {
+        if (s.collapsedGroups[grp.id]) continue
+        const gr = computeGroupFrameRect(getGroupMemberIds(grp), s.nodes, s.expandedIds, s.annotations)
+        if (gr) {
+          virtualObstacles.push({
+            id: `__obs_${grp.id}`,
+            type: 'source',
+            materialNodeId: null,
+            vaultNodeId: null,
+            title: '',
+            kind: 'IMAGE',
+            color: '#fff',
+            inColor: '#fff',
+            x: gr.x,
+            y: gr.y,
+            w: gr.w,
+            h: gr.h,
+            status: 'done',
+            savedInLib: false,
+          })
+        }
+      }
+      const [anchor] = findFreeFlowBatchPositions(
+        virtualObstacles,
+        1,
+        { w: Math.max(320, totalW), h: Math.max(240, totalH) },
+        { cols: 1, gapX: 56, gapY: 64, prefer, expandedIds: s.expandedIds },
+      )
+      const ox = Math.round((anchor || prefer).x)
+      const oy = Math.round((anchor || prefer).y)
+      positions = localCoords.map((pt) => ({ x: ox + pt.x, y: oy + pt.y }))
+    } else {
+      // 分镜骨架优先按清晰横向行流排列（最多 4 列），确保视觉左→右、上→下与镜号完全一致
+      const cols =
+        cappedScaffold.length > 0
+          ? Math.min(4, totalCount)
+          : totalCount <= 2
+            ? totalCount
+            : totalCount <= 4
+              ? 2
+              : 3
+      const boxSize = cappedScaffold.length > 0 ? { w: 412, h: 300 } : { w: 360, h: 240 }
+      positions = findFreeFlowBatchPositions(s.nodes, totalCount, boxSize, {
+        cols,
+        gapX: 48,
+        gapY: 88,
+        prefer,
+        expandedIds: s.expandedIds,
+        extraObstacles: collectStoreExtraObstacles(s),
+      })
+    }
 
     const batchId = `draft_${Date.now()}`
     const createdIds: string[] = []
@@ -1809,7 +2789,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     const s = get()
     const id = `insp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
     const box = { w: 340, h: 192 }
-    const placed = findFreeFlowPosition(s.nodes, pos || { x: 180, y: 160 }, box, 36, s.expandedIds)
+    const placed = findFreeFlowPosition(s.nodes, pos || { x: 180, y: 160 }, box, 36, s.expandedIds, collectStoreExtraObstacles(s))
     const node: FlowCanvasNode = {
       id,
       type: 'source',
@@ -1861,18 +2841,11 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     const rmSet = new Set(removed)
     if (!opts?.skipUndo) get().pushUndo()
     set((cur) => {
-      const affectedGroupIds = new Set<string>()
-      for (const g of cur.groups) {
-        if (g.nodeIds.some((id) => rmSet.has(id))) affectedGroupIds.add(g.id)
-      }
       const nextNodes = cur.nodes.filter((n) => !rmSet.has(n.id))
-      const nextGroups = cur.groups
-        .map((g) => ({ ...g, nodeIds: g.nodeIds.filter((id) => !rmSet.has(id)) }))
-        .filter((g) => g.nodeIds.length > 0)
+      const nextGroups = pruneGroupsToLiveMembers(cur.groups, nextNodes, cur.annotations)
       return {
         nodes: nextNodes,
         groups: nextGroups,
-        annotations: reconcileAnnotationsForGroups(cur.annotations, nextGroups, nextNodes, cur.expandedIds, affectedGroupIds),
         collapsedGroups: pruneCollapsedGroups(cur.collapsedGroups, nextGroups),
         selectedIds: cur.selectedIds.filter((id) => !rmSet.has(id)),
       }
@@ -1890,7 +2863,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     const prefer = target
       ? { x: Math.max(40, target.x - box.w - 96), y: target.y + 40 }
       : { x: 180, y: 200 }
-    const placed = findFreeFlowPosition(s.nodes, prefer, box, 36, s.expandedIds)
+    const placed = findFreeFlowPosition(s.nodes, prefer, box, 36, s.expandedIds, collectStoreExtraObstacles(s))
     const node: FlowCanvasNode = {
       id,
       type: 'source',
@@ -1989,8 +2962,40 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     if (opts?.prompt) params.prompt = opts.prompt
     const cleanRatio = typeof opts?.ratio === 'string' ? opts.ratio.trim() : ''
     const cleanScale = typeof opts?.scale === 'string' ? opts.scale.trim() : ''
+    const inheritedSourceRatio = (() => {
+      if (!src || (src.kind !== 'IMAGE' && src.kind !== 'VIDEO')) return ''
+      const paramRatio = typeof src.params?.ratio === 'string' ? src.params.ratio.trim() : ''
+      if (paramRatio && paramRatio.toLowerCase() !== 'auto') return paramRatio
+      if (typeof document === 'undefined') return ''
+      const nodeEl = document.getElementById(`fcnode_${src.id}`)
+      const imgEl = nodeEl?.querySelector<HTMLImageElement>('img')
+      const vidEl = nodeEl?.querySelector<HTMLVideoElement>('video')
+      const vpEl = nodeEl?.querySelector<HTMLElement>('.fc-viewport')
+      let natRatio = 0
+      if (imgEl && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+        natRatio = imgEl.naturalWidth / imgEl.naturalHeight
+      } else if (vidEl && vidEl.videoWidth > 0 && vidEl.videoHeight > 0) {
+        natRatio = vidEl.videoWidth / vidEl.videoHeight
+      } else if (vpEl && vpEl.offsetWidth > 0 && vpEl.offsetHeight > 0) {
+        natRatio = vpEl.offsetWidth / vpEl.offsetHeight
+      }
+      if (!(natRatio > 0.1 && Number.isFinite(natRatio))) return ''
+      const candidates = MEDIA_RATIOS.filter((r) => r.value !== 'auto')
+      let best = candidates[0]
+      let bestDiff = Infinity
+      for (const c of candidates) {
+        const diff = Math.abs(Math.log(natRatio / (c.w / c.h)))
+        if (diff < bestDiff) {
+          bestDiff = diff
+          best = c
+        }
+      }
+      return best ? best.value : ''
+    })()
     if (cleanRatio) {
       params.ratio = cleanRatio
+    } else if (inheritedSourceRatio && (tool.kind === 'IMAGE' || tool.kind === 'VIDEO')) {
+      params.ratio = inheritedSourceRatio
     } else if (
       useProfileDefaults &&
       profile?.preferredAspectRatio &&
@@ -2037,7 +3042,6 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     }
     const title = opts?.label?.trim() || subDef?.label || tool.label
 
-    const isProcCreate = isProcessTool(tool.id)
     const draftBox = estimateNodeBox(
       {
         id: '',
@@ -2055,14 +3059,26 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       Boolean(opts?.openPanel),
     )
     const box = { w: draftBox.w, h: draftBox.h }
-    const collisionBox =
-      isProcCreate && opts?.openPanel ? { w: box.w + 340, h: box.h + 56 } : box
+    const extraLeft = opts?.openPanel ? Math.max(0, draftBox.extraLeft) : 0
+    const extraRight = opts?.openPanel ? Math.max(0, draftBox.extraRight) : 0
+    const extraTop = opts?.openPanel ? Math.max(0, draftBox.extraTop) : 0
+    const extraBottom = opts?.openPanel ? Math.max(0, draftBox.extraBottom) : 0
+    const collisionBox = {
+      w: box.w + extraLeft + extraRight,
+      h: box.h + extraTop + extraBottom,
+    }
     const prefer =
       opts?.pos ||
       (src
         ? { x: src.x + (src.w || 380) + 110, y: src.y }
         : { x: Math.round((-s.cam.x + 320) / Math.max(0.25, s.cam.scale)), y: Math.round((-s.cam.y + 180) / Math.max(0.25, s.cam.scale)) })
-    const placed = findFreeFlowPosition(s.nodes, prefer, collisionBox, 42, s.expandedIds)
+    const placed = findFreeFlowPosition(
+      s.nodes,
+      { x: prefer.x - extraLeft, y: prefer.y - extraTop },
+      collisionBox,
+      42,
+      s.expandedIds,
+    )
 
     const node: FlowCanvasNode = {
       id,
@@ -2075,8 +3091,8 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       color: MODALITY_COLOR[tool.kind] || '#ffffff',
       inColor: src ? src.color : MODALITY_COLOR[tool.accepts[0] || tool.kind] || '#ffffff',
       spatial: Boolean(subDef?.spatial || tool.spatial),
-      x: Math.round(placed.x),
-      y: Math.round(placed.y),
+      x: Math.round(placed.x + extraLeft),
+      y: Math.round(placed.y + extraTop),
       w: box.w,
       status: 'idle',
       progress: 0,
@@ -2170,9 +3186,16 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     set((s) => {
       const oldNode = s.nodes.find((n) => n.id === nodeId)
       if (!oldNode) return s
+      const syncedTableData =
+        patch.content !== undefined &&
+        patch.tableData === undefined &&
+        (oldNode.docKind === 'table' || Boolean(oldNode.tableData))
+          ? extractMarkdownTableData(patch.content)
+          : null
       const nextNode: FlowCanvasNode = {
         ...oldNode,
         ...patch,
+        ...(syncedTableData ? { tableData: syncedTableData, docKind: 'table' as const } : {}),
         ...(patch.content !== undefined ? { excerpt: patch.content.slice(0, 220), draft: false } : {}),
         ...(bumpOutput ? { outputUpdatedAt: Date.now() } : {}),
       }
@@ -2379,6 +3402,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       jobId: null,
       errorMsg: null,
       savedInLib: false,
+      agentMeta: stripExternalKey(cloned.agentMeta),
     }
     const extraEdges: WorkflowEdge[] = withIncomingEdges
       ? s.edges
@@ -2390,12 +3414,20 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
             status: 'pending',
           }))
       : []
-    const origGroup = s.groups.find((g) => g.nodeIds.includes(nodeId))
+    const origGroup = s.groups.find((g) => getGroupMemberIds(g).includes(nodeId))
     set((cur) => ({
       nodes: [...cur.nodes, copy],
       edges: [...cur.edges, ...extraEdges],
       groups: origGroup
-        ? cur.groups.map((g) => (g.id === origGroup.id ? { ...g, nodeIds: [...g.nodeIds, newId] } : g))
+        ? cur.groups.map((g) =>
+            g.id === origGroup.id
+              ? {
+                  ...g,
+                  nodeIds: [...g.nodeIds, newId],
+                  memberIds: [...getGroupMemberIds(g), newId],
+                }
+              : g,
+          )
         : cur.groups,
       selectedIds: [newId],
     }))
@@ -2408,6 +3440,10 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     if (!del.size) return
     if (!opts?.skipUndo) get().pushUndo()
     for (const id of del) stopSyntheticProgress(id)
+    const uiState = useCanvasUiStore.getState()
+    if (uiState.spatialMaskRequest && del.has(uiState.spatialMaskRequest.nodeId)) {
+      uiState.clearSpatialMaskRequest()
+    }
     set((s) => {
       const deletedNodes = s.nodes.filter((n) => del.has(n.id))
       const nextNodes = s.nodes
@@ -2436,24 +3472,25 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
           }
           return { ...n, params: { ...n.params, inputs: nextInputs, prompt: nextPrompt, refs: nextRefs } }
         })
-      const affectedGroupIds = new Set<string>()
-      for (const g of s.groups) {
-        if (g.nodeIds.some((id) => del.has(id))) affectedGroupIds.add(g.id)
-      }
-      const nextGroups = s.groups
-        .map((g) => ({
+      const nextGroups = pruneGroupsToLiveMembers(
+        s.groups.map((g) => ({
           ...g,
+          memberIds: getGroupMemberIds(g).filter((id) => !del.has(id)),
           nodeIds: g.nodeIds.filter((id) => !del.has(id)),
-        }))
-        .filter((g) => g.nodeIds.length > 0)
+        })),
+        nextNodes,
+        s.annotations.filter((a) => !del.has(a.id)),
+      )
+      const nextAnnotations = s.annotations.filter((a) => !del.has(a.id))
       const nextExpanded = s.expandedIds.filter((id) => !del.has(id))
       return {
         nodes: nextNodes,
         edges: s.edges.filter((e) => !del.has(e.from) && !del.has(e.to)),
         groups: nextGroups,
-        annotations: reconcileAnnotationsForGroups(s.annotations, nextGroups, nextNodes, nextExpanded, affectedGroupIds),
+        annotations: nextAnnotations,
         collapsedGroups: pruneCollapsedGroups(s.collapsedGroups, nextGroups),
         selectedIds: s.selectedIds.filter((id) => !del.has(id)),
+        selectedAnnotationId: s.selectedAnnotationId && del.has(s.selectedAnnotationId) ? null : s.selectedAnnotationId,
         expandedIds: nextExpanded,
       }
     })
@@ -2524,6 +3561,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
         status: n.type === 'tool' ? 'idle' : n.status,
         jobId: null,
         savedInLib: false,
+        agentMeta: stripExternalKey(cloned.agentMeta),
       }
     })
     set((cur) => ({
@@ -2613,6 +3651,25 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       }
     })
 
+    // 隐式升档：视频生成节点当前处于「首帧」且模型支持「首尾帧」时，连入第 2 张图片自动切到「首尾帧」
+    if (to.toolId === 'video.generate' && to.params && from.kind === 'IMAGE') {
+      const spec = getModelParamSpec(to.params.model, 'VIDEO')
+      const curMode = resolveVideoModeForSpec(to.params.mode, spec)
+      if (curMode === 'first-frame' && spec.modes?.includes('first-last-frame')) {
+        const nodeById = new Map(nextNodes.map((n) => [n.id, n]))
+        const imgCount = nextEdges.filter(
+          (e) => e.to === toId && nodeById.get(e.from)?.kind === 'IMAGE',
+        ).length
+        if (imgCount >= 2) {
+          nextNodes = nextNodes.map((n) =>
+            n.id === toId && n.params
+              ? { ...n, params: { ...n.params, mode: 'first-last-frame' } }
+              : n,
+          )
+        }
+      }
+    }
+
     // 隐式自动转正：草稿节点一旦接入工作流连线，立即褪去草稿态成为普通工作节点
     nextNodes = nextNodes.map((n) =>
       (n.id === fromId || n.id === toId) && n.draft ? { ...n, draft: false } : n,
@@ -2687,30 +3744,74 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     void get().persistGraph()
   },
 
-  createGroup: (nodeIds, label, opts) => {
+  createGroup: (rawIds, label, opts) => {
     const s = get()
-    const valid = Array.from(new Set(nodeIds)).filter((id) => s.nodes.some((n) => n.id === id))
+    const liveNodeIds = new Set(s.nodes.map((n) => n.id))
+    const liveAnnIds = new Set(s.annotations.map((a) => a.id))
+    const { memberIds: valid } = normalizeGroupMembers(rawIds, liveNodeIds, liveAnnIds)
     if (valid.length < 1) return null
     if (!opts?.skipUndo) get().pushUndo()
     const validSet = new Set(valid)
+
+    // 规则 A：选中「某个已有完整分组 + 外部卡片/文本/分割线」→ 并入原组（保留原框名、底色、标题与分割线）
+    const fullyContainedGroups = s.groups.filter((g) => {
+      const m = getGroupMemberIds(g)
+      return m.length > 0 && m.every((id) => validSet.has(id))
+    })
+    if (fullyContainedGroups.length === 1) {
+      const host = fullyContainedGroups[0]
+      const hostMembers = getGroupMemberIds(host)
+      const hasOutside = valid.some((id) => !hostMembers.includes(id))
+      if (hasOutside || !label) {
+        const mergedRaw = [...hostMembers, ...valid]
+        const nextGroups = pruneGroupsToLiveMembers(
+          s.groups.map((g) => {
+            if (g.id === host.id) {
+              return {
+                ...g,
+                memberIds: mergedRaw,
+                nodeIds: mergedRaw.filter((id) => liveNodeIds.has(id)),
+                ...(opts?.surface ? { surface: opts.surface } : {}),
+                ...(label?.trim() ? { label: label.trim() } : {}),
+              }
+            }
+            const rest = getGroupMemberIds(g).filter((id) => !validSet.has(id))
+            return { ...g, memberIds: rest, nodeIds: rest.filter((id) => liveNodeIds.has(id)) }
+          }),
+          s.nodes,
+          s.annotations,
+        )
+        set({
+          groups: nextGroups,
+          collapsedGroups: pruneCollapsedGroups(s.collapsedGroups, nextGroups),
+        })
+        void get().persistGraph()
+        return host.id
+      }
+    }
+
+    // 规则 B：选中「组内子集（如单张表格）+ 外部卡片」→ 从原组抽离新建平级单层组；原组只要还剩任意成员（含自由文本/分割线）就保留原框！
     const id = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`
-    const cleaned = s.groups
-      .map((g) => ({ ...g, nodeIds: g.nodeIds.filter((nid) => !validSet.has(nid)) }))
-      .filter((g) => g.nodeIds.length > 0)
-    const cleanSubtitle = typeof opts?.subtitle === 'string' ? opts.subtitle.trim() : ''
+    const cleaned = pruneGroupsToLiveMembers(
+      s.groups.map((g) => {
+        const rest = getGroupMemberIds(g).filter((mid) => !validSet.has(mid))
+        return { ...g, memberIds: rest, nodeIds: rest.filter((mid) => liveNodeIds.has(mid)) }
+      }),
+      s.nodes,
+      s.annotations,
+    )
+    const { memberIds, nodeIds } = normalizeGroupMembers(valid, liveNodeIds, liveAnnIds)
     const nextGroup: FlowCanvasGroup = {
       id,
       label: label?.trim() || `分组 ${cleaned.length + 1}`,
-      ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
-      nodeIds: valid,
+      nodeIds,
+      memberIds,
       surface: opts?.surface || 'elevated',
-      headerStyle: opts?.headerStyle || 'inline_divider',
       agentMeta: opts?.agentMeta,
     }
     const nextGroups = [...cleaned, nextGroup]
     set({
       groups: nextGroups,
-      annotations: detachOrphanAnnotationGroupIds(s.annotations, nextGroups),
       collapsedGroups: pruneCollapsedGroups(s.collapsedGroups, nextGroups),
     })
     void get().persistGraph()
@@ -2719,20 +3820,10 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
 
   renameGroup: (groupId, label, opts) => {
     const clean = label.trim()
-    const hasSubtitlePatch = opts?.subtitle !== undefined
-    if (!clean && !hasSubtitlePatch) return
+    if (!clean) return
     if (!opts?.skipUndo) get().pushUndo()
     set((s) => ({
-      groups: s.groups.map((g) => {
-        if (g.id !== groupId) return g
-        const next: FlowCanvasGroup = { ...g, ...(clean ? { label: clean } : {}) }
-        if (hasSubtitlePatch) {
-          const cleanSub = typeof opts?.subtitle === 'string' ? opts.subtitle.trim() : ''
-          if (cleanSub) next.subtitle = cleanSub
-          else delete next.subtitle
-        }
-        return next
-      }),
+      groups: s.groups.map((g) => (g.id === groupId ? { ...g, label: clean } : g)),
     }))
     void get().persistGraph()
   },
@@ -2740,22 +3831,89 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
   updateGroupStyle: (groupId, patch, opts) => {
     if (!opts?.skipUndo) get().pushUndo()
     set((s) => ({
-      groups: s.groups.map((g) => {
-        if (g.id !== groupId) return g
-        const next: FlowCanvasGroup = {
-          ...g,
-          ...(patch.surface !== undefined ? { surface: patch.surface } : {}),
-          ...(patch.headerStyle !== undefined ? { headerStyle: patch.headerStyle } : {}),
-        }
-        if (patch.subtitle !== undefined) {
-          const cleanSub = typeof patch.subtitle === 'string' ? patch.subtitle.trim() : ''
-          if (cleanSub) next.subtitle = cleanSub
-          else delete next.subtitle
-        }
-        return next
-      }),
+      groups: s.groups.map((g) =>
+        g.id === groupId
+          ? { ...g, ...(patch.surface !== undefined ? { surface: patch.surface } : {}) }
+          : g,
+      ),
     }))
     void get().persistGraph()
+  },
+
+  convertNodeType: (nodeId, target, opts) => {
+    const s = get()
+    const orig = s.nodes.find((n) => n.id === nodeId)
+    if (!orig) return false
+
+    if (target === 'source') {
+      if (orig.type !== 'tool') return false
+      get().pushUndo()
+      set((cur) => ({
+        nodes: cur.nodes.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                type: 'source' as const,
+                toolId: undefined,
+                status: undefined,
+                progress: undefined,
+                params: n.params?.ratio ? { ...n.params, prompt: n.params.prompt || '' } : undefined,
+              }
+            : n,
+        ),
+        expandedIds: cur.expandedIds.filter((id) => id !== nodeId),
+      }))
+      void get().persistGraph()
+      return true
+    }
+
+    const tool = findToolById(target)
+    if (!tool) return false
+    const sameModality = orig.kind === tool.kind
+    const nextParams = defaultNodeParams(tool)
+    if (orig.params?.prompt) nextParams.prompt = orig.params.prompt
+    if (orig.params?.ratio) nextParams.ratio = orig.params.ratio
+    if (orig.params?.refs?.length && sameModality) nextParams.refs = orig.params.refs
+    if (orig.params?.skills?.length) nextParams.skills = orig.params.skills
+
+    let subLabel: string | undefined
+    if (isProcessTool(tool.id)) {
+      const sub = resolveProcessSubTool(tool.id, opts?.subTool)
+      if (sub) {
+        nextParams.extra = { ...(nextParams.extra || {}), subTool: sub.id }
+        nextParams.model = sub.defaultModel
+        nextParams.cost = sub.cost
+        subLabel = sub.label
+      }
+    }
+
+    get().pushUndo()
+    set((cur) => ({
+      nodes: cur.nodes.map((n) => {
+        if (n.id !== nodeId) return n
+        const keepDefaultTitle =
+          !n.title || isDefaultProcessTitle(n.title) || Boolean(findToolById(n.toolId || '')?.label === n.title)
+        return {
+          ...n,
+          type: 'tool',
+          toolId: tool.id,
+          kind: tool.kind,
+          color: MODALITY_COLOR[tool.kind] || '#ffffff',
+          inColor: MODALITY_COLOR[tool.kind] || '#ffffff',
+          title: keepDefaultTitle ? subLabel || tool.label : n.title,
+          params: nextParams,
+          // 同模态保留成品，跨模态（如 图→视频）安全清空旧媒体避免 <video> 加载图片报错
+          outputUrl: sameModality ? n.outputUrl : undefined,
+          outputFileRef: sameModality ? n.outputFileRef : undefined,
+          mediaDurationSec: sameModality ? n.mediaDurationSec : undefined,
+          status: sameModality && n.outputUrl ? 'done' : 'idle',
+          progress: undefined,
+        }
+      }),
+      expandedIds: Array.from(new Set([...cur.expandedIds, nodeId])),
+    }))
+    void get().persistGraph()
+    return true
   },
 
   setSelectedAnnotationId: (id) =>
@@ -2767,13 +3925,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
   addAnnotation: (ann, opts) => {
     if (!opts?.skipUndo) get().pushUndo()
     const id = `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-    const cleanGroupId = typeof ann.groupId === 'string' && ann.groupId.trim() ? ann.groupId.trim() : undefined
-    const next: FlowCanvasAnnotation = {
-      id,
-      ...ann,
-      ...(cleanGroupId ? { groupId: cleanGroupId } : { groupId: undefined }),
-    }
-    if (!cleanGroupId) delete next.groupId
+    const next: FlowCanvasAnnotation = { id, ...ann }
     set((s) => ({
       annotations: [...s.annotations, next],
       ...(opts?.select ? { selectedAnnotationId: id, selectedIds: [] } : {}),
@@ -2805,41 +3957,67 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
 
   deleteAnnotation: (id, opts) => {
     if (!opts?.skipUndo) get().pushUndo()
-    set((s) => ({
-      annotations: s.annotations.filter((a) => a.id !== id),
-      selectedAnnotationId: s.selectedAnnotationId === id ? null : s.selectedAnnotationId,
-    }))
+    set((s) => {
+      const nextAnns = s.annotations.filter((a) => a.id !== id)
+      const nextGroups = pruneGroupsToLiveMembers(
+        s.groups.map((g) => ({
+          ...g,
+          memberIds: getGroupMemberIds(g).filter((mid) => mid !== id),
+          nodeIds: g.nodeIds.filter((mid) => mid !== id),
+        })),
+        s.nodes,
+        nextAnns,
+      )
+      return {
+        annotations: nextAnns,
+        groups: nextGroups,
+        collapsedGroups: pruneCollapsedGroups(s.collapsedGroups, nextGroups),
+        selectedAnnotationId: s.selectedAnnotationId === id ? null : s.selectedAnnotationId,
+        selectedIds: s.selectedIds.filter((sid) => sid !== id),
+      }
+    })
     void get().persistGraph()
   },
 
   clearAnnotations: (opts) => {
     if (!opts?.skipUndo) get().pushUndo()
-    set({ annotations: [], selectedAnnotationId: null })
-    void get().persistGraph()
-  },
-
-  reconcileGroupAnnotations: (groupId, opts) => {
-    const s = get()
-    const nextAnnotations = reconcileAnnotationsForGroups(
-      s.annotations,
-      s.groups,
-      s.nodes,
-      s.expandedIds,
-      new Set([groupId]),
-    )
-    if (nextAnnotations === s.annotations) return
-    if (!opts?.skipUndo) get().pushUndo()
-    set({ annotations: nextAnnotations })
+    set((s) => {
+      const nextGroups = pruneGroupsToLiveMembers(s.groups, s.nodes, [])
+      return {
+        annotations: [],
+        groups: nextGroups,
+        collapsedGroups: pruneCollapsedGroups(s.collapsedGroups, nextGroups),
+        selectedAnnotationId: null,
+      }
+    })
     void get().persistGraph()
   },
 
   toggleGroupCollapse: (groupId) => {
-    set((s) => ({
-      collapsedGroups: { ...s.collapsedGroups, [groupId]: !s.collapsedGroups[groupId] },
-    }))
+    if (!get().groups.some((g) => g.id === groupId)) return
+    set((s) => {
+      const grp = s.groups.find((g) => g.id === groupId)
+      if (!grp) return s
+      const nextCollapsed = { ...s.collapsedGroups }
+      if (nextCollapsed[groupId]) {
+        delete nextCollapsed[groupId]
+        return { collapsedGroups: nextCollapsed }
+      }
+      nextCollapsed[groupId] = true
+      const memberSet = new Set(getGroupMemberIds(grp))
+      return {
+        collapsedGroups: nextCollapsed,
+        selectedIds: s.selectedIds.filter((id) => !memberSet.has(id)),
+        selectedAnnotationId:
+          s.selectedAnnotationId && memberSet.has(s.selectedAnnotationId)
+            ? null
+            : s.selectedAnnotationId,
+      }
+    })
     void get().persistGraph()
   },
 
+  /** 主动解散分组：仅移除托盘框，严禁连带删除组内卡片、自由文本或分割线！ */
   ungroup: (groupId, opts) => {
     if (!opts?.skipUndo) get().pushUndo()
     set((s) => {
@@ -2848,67 +4026,80 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       delete nextCol[groupId]
       return {
         groups: nextGroups,
-        annotations: detachOrphanAnnotationGroupIds(s.annotations, nextGroups),
         collapsedGroups: nextCol,
       }
     })
     void get().persistGraph()
   },
 
-  removeNodeFromGroup: (nodeId, groupId, opts) => {
+  removeNodeFromGroup: (memberId, groupId, opts) => {
     const curGroups = get().groups
     const matches = groupId
-      ? curGroups.some((g) => g.id === groupId && g.nodeIds.includes(nodeId))
-      : curGroups.some((g) => g.nodeIds.includes(nodeId))
+      ? curGroups.some((g) => g.id === groupId && getGroupMemberIds(g).includes(memberId))
+      : curGroups.some((g) => getGroupMemberIds(g).includes(memberId))
     if (!matches) return
     if (!opts?.skipUndo) get().pushUndo()
     set((s) => {
-      const affected = new Set<string>()
-      const nextGroups = s.groups
-        .map((g) => {
+      const nextGroups = pruneGroupsToLiveMembers(
+        s.groups.map((g) => {
           if (groupId && g.id !== groupId) return g
-          if (!g.nodeIds.includes(nodeId)) return g
-          affected.add(g.id)
-          return { ...g, nodeIds: g.nodeIds.filter((id) => id !== nodeId) }
-        })
-        .filter((g) => g.nodeIds.length > 0)
+          const m = getGroupMemberIds(g)
+          if (!m.includes(memberId)) return g
+          const rest = m.filter((id) => id !== memberId)
+          return { ...g, memberIds: rest, nodeIds: g.nodeIds.filter((id) => id !== memberId) }
+        }),
+        s.nodes,
+        s.annotations,
+      )
       return {
         groups: nextGroups,
-        annotations: reconcileAnnotationsForGroups(s.annotations, nextGroups, s.nodes, s.expandedIds, affected),
         collapsedGroups: pruneCollapsedGroups(s.collapsedGroups, nextGroups),
       }
     })
     void get().persistGraph()
   },
 
-  moveNodeToGroup: (nodeId, groupId, opts) => {
+  moveNodeToGroup: (memberId, groupId, opts) => {
     if (!groupId) {
-      get().removeNodeFromGroup(nodeId, undefined, opts)
+      get().removeNodeFromGroup(memberId, undefined, opts)
       return
     }
-    const curGroups = get().groups
+    const curState = get()
+    const isLiveMember =
+      curState.nodes.some((n) => n.id === memberId) ||
+      curState.annotations.some((a) => a.id === memberId)
+    if (!isLiveMember) return
+    const curGroups = curState.groups
     const targetExists = curGroups.some((g) => g.id === groupId)
     if (!targetExists) return
     const alreadyExclusivelyInTarget =
-      curGroups.some((g) => g.id === groupId && g.nodeIds.includes(nodeId)) &&
-      !curGroups.some((g) => g.id !== groupId && g.nodeIds.includes(nodeId))
+      curGroups.some((g) => g.id === groupId && getGroupMemberIds(g).includes(memberId)) &&
+      !curGroups.some((g) => g.id !== groupId && getGroupMemberIds(g).includes(memberId))
     if (alreadyExclusivelyInTarget) return
     if (!opts?.skipUndo) get().pushUndo()
     set((s) => {
-      const affected = new Set<string>([groupId])
-      const nextGroups = s.groups
-        .map((g) => {
+      const liveNodeIds = new Set(s.nodes.map((n) => n.id))
+      const isNode = liveNodeIds.has(memberId)
+      const nextGroups = pruneGroupsToLiveMembers(
+        s.groups.map((g) => {
+          const m = getGroupMemberIds(g)
           if (g.id === groupId) {
-            return g.nodeIds.includes(nodeId) ? g : { ...g, nodeIds: [...g.nodeIds, nodeId] }
+            const nextM = m.includes(memberId) ? m : [...m, memberId]
+            return {
+              ...g,
+              memberIds: nextM,
+              nodeIds: isNode && !g.nodeIds.includes(memberId) ? [...g.nodeIds, memberId] : g.nodeIds,
+            }
           }
-          if (!g.nodeIds.includes(nodeId)) return g
-          affected.add(g.id)
-          return { ...g, nodeIds: g.nodeIds.filter((id) => id !== nodeId) }
-        })
-        .filter((g) => g.nodeIds.length > 0)
+          if (!m.includes(memberId)) return g
+          const rest = m.filter((id) => id !== memberId)
+          return { ...g, memberIds: rest, nodeIds: g.nodeIds.filter((id) => id !== memberId) }
+        }),
+        s.nodes,
+        s.annotations,
+      )
       return {
         groups: nextGroups,
-        annotations: reconcileAnnotationsForGroups(s.annotations, nextGroups, s.nodes, s.expandedIds, affected),
         collapsedGroups: pruneCollapsedGroups(s.collapsedGroups, nextGroups),
       }
     })
@@ -2932,12 +4123,30 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     const nodePatches = new Map<string, { x: number; y: number; w?: number }>()
     const annPatches = new Map<string, { x: number; y: number; w?: number }>()
 
+    const expandedSet = new Set(s.expandedIds)
     const getVisualSpan = (n: FlowCanvasNode) => {
-      const wb = measureNodeWorldBox(n, s.expandedIds.includes(n.id))
+      const isExp = expandedSet.has(n.id)
+      const wb = measureNodeWorldBox(n, isExp)
+      const est = estimateNodeBox(n, isExp)
+      const extraLeft = Math.max(0, Math.round(n.x - wb.minX), Math.round(est.extraLeft))
+      const extraTop = Math.max(0, Math.round(est.extraTop))
       return {
         w: Math.max(160, Math.round(wb.maxX - wb.minX)),
-        h: Math.max(120, Math.round(wb.maxY - n.y)),
+        h: Math.max(120, Math.round(wb.maxY - n.y) + extraTop),
+        extraLeft,
+        extraTop,
       }
+    }
+
+    const sortReadingOrder = (list: FlowCanvasNode[]): FlowCanvasNode[] => {
+      const byY = [...list].sort((a, b) => a.y - b.y || a.x - b.x)
+      const rowsClustered: FlowCanvasNode[][] = []
+      for (const n of byY) {
+        const lastRow = rowsClustered[rowsClustered.length - 1]
+        if (lastRow && Math.abs(n.y - lastRow[0].y) <= 96) lastRow.push(n)
+        else rowsClustered.push([n])
+      }
+      return rowsClustered.flatMap((row) => row.sort((a, b) => a.x - b.x))
     }
 
     const layoutGrid = (
@@ -2949,14 +4158,7 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       rowGap: number,
     ): { minX: number; minY: number; maxX: number; maxY: number } => {
       if (!gridNodes.length) return { minX: startX, minY: startY, maxX: startX, maxY: startY }
-      const byY = [...gridNodes].sort((a, b) => a.y - b.y || a.x - b.x)
-      const rowsClustered: FlowCanvasNode[][] = []
-      for (const n of byY) {
-        const lastRow = rowsClustered[rowsClustered.length - 1]
-        if (lastRow && Math.abs(n.y - lastRow[0].y) <= 96) lastRow.push(n)
-        else rowsClustered.push([n])
-      }
-      const sorted = rowsClustered.flatMap((row) => row.sort((a, b) => a.x - b.x))
+      const sorted = sortReadingOrder(gridNodes)
       const cols = Math.max(1, Math.min(maxCols, sorted.length))
       const sizes = sorted.map((n) => getVisualSpan(n))
       const colWidths = Array.from({ length: cols }, () => 0)
@@ -2979,7 +4181,10 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
           const idx = r * cols + c
           const n = sorted[idx]
           if (!n) continue
-          nodePatches.set(n.id, { x: Math.round(colX[c]), y: Math.round(curY) })
+          nodePatches.set(n.id, {
+            x: Math.round(colX[c] + sizes[idx].extraLeft),
+            y: Math.round(curY + sizes[idx].extraTop),
+          })
           rowH = Math.max(rowH, sizes[idx].h)
         }
         maxY = curY + rowH
@@ -3007,9 +4212,10 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       const visualNodes = blockNodes.filter((n) => n.kind !== 'DOCUMENT')
       if (isGroupBoard && textNodes.length > 0 && visualNodes.length > 0) {
         const colGap = AUTO_COL_GAP
-        const vCount = visualNodes.length
+        const orderedVisualNodes = sortReadingOrder(visualNodes)
+        const vCount = orderedVisualNodes.length
         const vCols = vCount <= 1 ? 1 : vCount === 2 ? 2 : vCount === 4 ? 2 : 3
-        const vSizes = visualNodes.map((n) => getVisualSpan(n))
+        const vSizes = orderedVisualNodes.map((n) => getVisualSpan(n))
         const vColWidths = Array.from({ length: vCols }, () => 0)
         vSizes.forEach((sz, idx) => {
           const c = idx % vCols
@@ -3038,10 +4244,10 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
           textBottomY = tRes.maxY
         }
 
-        const dividerY = Math.round(textBottomY + 26)
+        const dividerY = Math.round(textBottomY + 28)
         // 对齐 worldGeometry / editorialLayout 148px 2-Band 呼吸净空（2px 纯白实线 + 26px 粗体分区小标题 + 视觉卡 28px 外置顶栏）
         const visualStartY = Math.round(textBottomY + AUTO_BAND_GAP)
-        const vRes = layoutGrid(visualNodes, startX, visualStartY, vCols, AUTO_COL_GAP, AUTO_ROW_GAP + 28)
+        const vRes = layoutGrid(orderedVisualNodes, startX, visualStartY, vCols, AUTO_COL_GAP, AUTO_ROW_GAP + 28)
         return {
           minX: startX,
           minY: startY,
@@ -3109,7 +4315,10 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
         let maxW = 360
         for (const n of list) {
           const sp = getVisualSpan(n)
-          nodePatches.set(n.id, { x: Math.round(curX), y: Math.round(curY) })
+          nodePatches.set(n.id, {
+            x: Math.round(curX + sp.extraLeft),
+            y: Math.round(curY + sp.extraTop),
+          })
           curY += sp.h + 84
           maxW = Math.max(maxW, sp.w)
         }
@@ -3119,15 +4328,9 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       return { minX: startX, minY: startY, maxX: Math.max(startX, curX - 140), maxY }
     }
 
-    // 对齐 worldGeometry：bold_rule 顶栏内置于展板内（topOverhang=0, padX/padBot=48, padTop=176/132），inline_divider=38，minimal=20
-    const headerOverhangOf = (hs?: GroupHeaderStyle) =>
-      hs === 'bold_rule' ? 0 : hs === 'inline_divider' ? 38 : 20
-    const groupTopClearanceOf = (grp: FlowCanvasGroup) =>
-      grp.headerStyle === 'bold_rule'
-        ? (grp.subtitle?.trim() ? 176 : 132) + 24
-        : 48 + headerOverhangOf(grp.headerStyle) + 24
-    const groupPadXOf = (grp: FlowCanvasGroup) => (grp.headerStyle === 'bold_rule' ? 48 : 28)
-    const groupPadBotOf = (grp: FlowCanvasGroup) => (grp.headerStyle === 'bold_rule' ? 48 : 28)
+    const groupTopClearanceOf = (_grp: FlowCanvasGroup) => GROUP_PAD_TOP + GROUP_BAR_OVERHANG_H + 16
+    const groupPadXOf = (_grp: FlowCanvasGroup) => GROUP_PAD_X
+    const groupPadBotOf = (_grp: FlowCanvasGroup) => GROUP_PAD_BOT
 
     const groupedIds = new Set<string>()
     const activeGroups = s.groups
@@ -3180,23 +4383,38 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       overallMaxX = Math.max(overallMaxX, res.maxX + padX)
       overallMaxY = Math.max(overallMaxY, res.maxY + padBot)
 
-      // 同步按组位移/新宽度对齐归属该展板的用户标注（ann.groupId），彻底消灭遗留旧坐标拉爆展板框
+      // 同步按组位移/新宽度对齐属于该分组 memberIds 的自由文本与分割线标注，并防止分割线/标注越界撑大展板框
       const dx = Math.round(res.minX - oldMinX)
       const dy = Math.round(res.minY - oldMinY)
-      const groupAnns = s.annotations.filter((a) => a.groupId === ag.grp.id)
+      const grpMemberSet = new Set(getGroupMemberIds(ag.grp))
+      const groupAnns = s.annotations.filter((a) => grpMemberSet.has(a.id))
+      const DIVIDER_H = 24
+      const maxHorizDividerY = Math.max(res.minY, res.maxY - DIVIDER_H)
       for (const ann of groupAnns) {
         if (ann.kind === 'divider' && ann.orientation !== 'vertical') {
-          const nextY = res.dividerY != null ? res.dividerY : Math.round(Math.max(res.minY, Math.min(res.maxY, ann.y + dy)))
+          const nextY =
+            res.dividerY != null
+              ? Math.round(Math.max(res.minY, Math.min(maxHorizDividerY, res.dividerY)))
+              : Math.round(Math.max(res.minY, Math.min(maxHorizDividerY, ann.y + dy)))
           annPatches.set(ann.id, {
             x: Math.round(res.minX),
             y: nextY,
             w: Math.max(160, Math.round(res.maxX - res.minX)),
           })
-        } else {
+        } else if (ann.kind === 'divider' && ann.orientation === 'vertical') {
+          const maxVertX = Math.max(res.minX, res.maxX - 24)
+          const vertH = Math.max(60, ann.h || 260)
+          const maxVertY = Math.max(res.minY, res.maxY - vertH)
           annPatches.set(ann.id, {
-            x: Math.round(ann.x + dx),
-            y: Math.round(ann.y + dy),
+            x: Math.round(Math.max(res.minX, Math.min(maxVertX, ann.x + dx))),
+            y: Math.round(Math.max(res.minY, Math.min(maxVertY, ann.y + dy))),
           })
+        } else {
+          const annW = Math.max(120, ann.w || 360)
+          const maxTextX = Math.max(res.minX, res.maxX - Math.min(annW, Math.max(0, res.maxX - res.minX)))
+          const nextX = Math.round(Math.max(res.minX, Math.min(maxTextX, ann.x + dx)))
+          const nextY = Math.round(Math.min(Math.max(res.minY, res.maxY - 40), ann.y + dy))
+          annPatches.set(ann.id, { x: nextX, y: nextY })
         }
       }
 
@@ -3211,18 +4429,11 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       if (externalNodes.length > 0) {
         const extraGroupObstacles: Array<{ x: number; y: number; w: number; h: number }> = []
         for (const g of s.groups) {
-          const extMemberIds = g.nodeIds.filter((id) => !scopeSet.has(id))
+          const extMemberIds = getGroupMemberIds(g).filter((id) => !scopeSet.has(id))
           if (!extMemberIds.length) continue
-          const rect = computeGroupFrameRect(
-            extMemberIds,
-            s.nodes,
-            s.expandedIds,
-            s.annotations,
-            g.id,
-            { headerStyle: g.headerStyle, subtitle: g.subtitle },
-          )
+          const rect = computeGroupFrameRect(extMemberIds, s.nodes, s.expandedIds, s.annotations)
           if (!rect) continue
-          const oh = headerOverhangOf(g.headerStyle)
+          const oh = GROUP_BAR_OVERHANG_H
           extraGroupObstacles.push({
             x: rect.x,
             y: rect.y - oh,
@@ -3465,6 +4676,24 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       return false
     }
 
+    // 提前解析最终生效模型与视频生成模式，确保参考素材组装严格服从用户选择的模式（reference / first-frame / first-last-frame）
+    const effectiveModel = isProcess
+      ? node.kind === 'VIDEO'
+        ? 'doubao-seedance-2-5-260628'
+        : 'doubao-seedream-5-5-261028'
+      : node.toolId === 'audio.tts'
+        ? node.params.model || 'doubao-seed-audio-1-5-261128'
+        : node.params.model
+    const mediaType = node.kind === 'VIDEO' ? 'VIDEO' : node.kind === 'AUDIO' ? 'AUDIO' : 'IMAGE'
+    const activeSpec =
+      mediaType === 'VIDEO' || mediaType === 'IMAGE'
+        ? getModelParamSpec(effectiveModel, mediaType)
+        : null
+    const explicitVideoMode =
+      mediaType === 'VIDEO' && node.toolId === 'video.generate' && activeSpec
+        ? resolveVideoModeForSpec(node.params.mode, activeSpec)
+        : undefined
+
     const referenceFileRefs: string[] = []
     const referenceLabels: string[] = []
     let hasStartFrame = false
@@ -3474,10 +4703,9 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     let startEntry: { ref: string; label: string } | null = null
     let endEntry: { ref: string; label: string } | null = null
 
-    for (const b of bindings) {
-      if (b.param.action) continue
-      const slotZh = SLOT_ZH_LABEL[b.param.key] || b.param.label || ''
-      for (const u of b.nodes) {
+    if (explicitVideoMode === 'reference') {
+      // 全能参考模式：严格保留全部上游参考素材（图片/视频/音频），绝不按首尾帧截断，也不误贴 [首帧]/[尾帧] 标签
+      for (const u of upstreamNodes) {
         if (u.kind === 'DOCUMENT') continue
         let ref = u.outputFileRef || ''
         if (!ref && u.outputUrl && u.outputUrl.startsWith('/')) {
@@ -3488,67 +4716,129 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
           }
         }
         if (!ref) continue
-        const lbl = slotZh ? `[${slotZh}] ${u.title || ''}`.trim() : (u.title || '')
-        if (b.param.key === 'startFrame') {
-          hasStartFrame = true
-          startEntry = { ref, label: lbl }
-        } else if (b.param.key === 'endFrame') {
-          hasEndFrame = true
-          endEntry = { ref, label: lbl }
-        } else {
-          if (b.param.key === 'refVideo' || u.kind === 'VIDEO') hasRefVideo = true
-          if (b.param.key === 'refImage' && u.kind === 'IMAGE') hasExtraRefImage = true
-          referenceFileRefs.push(ref)
-          referenceLabels.push(lbl)
-        }
+        const roleZh = u.kind === 'VIDEO' ? '参考视频' : u.kind === 'AUDIO' ? '参考音频' : '参考图'
+        if (u.kind === 'VIDEO') hasRefVideo = true
+        referenceFileRefs.push(ref)
+        referenceLabels.push(`[${roleZh}] ${u.title || ''}`.trim())
       }
-    }
-
-    // 首尾帧精确排序与冲突守卫：startFrame/endFrame 始终居前；同时连了多余 refImage 时提示并优先锁定首尾帧过渡
-    if (startEntry && endEntry) {
-      if (hasExtraRefImage && !hasRefVideo) {
-        useCanvasUiStore
-          .getState()
-          .showToast('已启用首尾帧过渡，多余参考图将在本次生成中忽略')
-        const keepNonRefImgRefs: string[] = []
-        const keepNonRefImgLabels: string[] = []
-        for (let i = 0; i < referenceFileRefs.length; i++) {
-          if (!referenceLabels[i].startsWith('[参考图]')) {
-            keepNonRefImgRefs.push(referenceFileRefs[i])
-            keepNonRefImgLabels.push(referenceLabels[i])
+    } else if (explicitVideoMode === 'first-frame' || explicitVideoMode === 'first-last-frame') {
+      // 首帧 / 首尾帧模式：按上游图片顺序取首帧（及尾帧），仅接受图片输入
+      const imgEntries: Array<{ ref: string; title: string }> = []
+      for (const u of upstreamNodes) {
+        if (u.kind !== 'IMAGE') continue
+        let ref = u.outputFileRef || ''
+        if (!ref && u.outputUrl && u.outputUrl.startsWith('/')) {
+          const mat = await useCanvasVaultStore.getState().materializeLocalAssetUrl(u.outputUrl)
+          if (mat?.fileRef) {
+            ref = mat.fileRef
+            get().updateNode(u.id, { outputFileRef: mat.fileRef }, { skipUndo: true })
           }
         }
-        referenceFileRefs.length = 0
-        referenceLabels.length = 0
-        referenceFileRefs.push(startEntry.ref, endEntry.ref, ...keepNonRefImgRefs)
-        referenceLabels.push(startEntry.label, endEntry.label, ...keepNonRefImgLabels)
-      } else {
-        referenceFileRefs.unshift(startEntry.ref, endEntry.ref)
-        referenceLabels.unshift(startEntry.label, endEntry.label)
+        if (!ref) continue
+        imgEntries.push({ ref, title: u.title || '' })
+      }
+      if (imgEntries.length >= 1) {
+        hasStartFrame = true
+        referenceFileRefs.push(imgEntries[0].ref)
+        referenceLabels.push(`[首帧] ${imgEntries[0].title}`.trim())
+      }
+      if (explicitVideoMode === 'first-last-frame' && imgEntries.length >= 2) {
+        hasEndFrame = true
+        referenceFileRefs.push(imgEntries[1].ref)
+        referenceLabels.push(`[尾帧] ${imgEntries[1].title}`.trim())
+      }
+      const maxImgs = explicitVideoMode === 'first-last-frame' ? 2 : 1
+      if (imgEntries.length > maxImgs) {
+        hasExtraRefImage = true
       }
     } else {
-      if (endEntry) {
-        referenceFileRefs.unshift(endEntry.ref)
-        referenceLabels.unshift(endEntry.label)
+      for (const b of bindings) {
+        if (b.param.action) continue
+        const slotZh = SLOT_ZH_LABEL[b.param.key] || b.param.label || ''
+        for (const u of b.nodes) {
+          if (u.kind === 'DOCUMENT') continue
+          let ref = u.outputFileRef || ''
+          if (!ref && u.outputUrl && u.outputUrl.startsWith('/')) {
+            const mat = await useCanvasVaultStore.getState().materializeLocalAssetUrl(u.outputUrl)
+            if (mat?.fileRef) {
+              ref = mat.fileRef
+              get().updateNode(u.id, { outputFileRef: mat.fileRef }, { skipUndo: true })
+            }
+          }
+          if (!ref) continue
+          const lbl = slotZh ? `[${slotZh}] ${u.title || ''}`.trim() : (u.title || '')
+          if (b.param.key === 'startFrame') {
+            hasStartFrame = true
+            startEntry = { ref, label: lbl }
+          } else if (b.param.key === 'endFrame') {
+            hasEndFrame = true
+            endEntry = { ref, label: lbl }
+          } else {
+            if (b.param.key === 'refVideo' || u.kind === 'VIDEO') hasRefVideo = true
+            if (b.param.key === 'refImage' && u.kind === 'IMAGE') hasExtraRefImage = true
+            referenceFileRefs.push(ref)
+            referenceLabels.push(lbl)
+          }
+        }
       }
-      if (startEntry) {
-        referenceFileRefs.unshift(startEntry.ref)
-        referenceLabels.unshift(startEntry.label)
+
+      if (startEntry && endEntry) {
+        referenceFileRefs.unshift(startEntry.ref, endEntry.ref)
+        referenceLabels.unshift(startEntry.label, endEntry.label)
+      } else {
+        if (endEntry) {
+          referenceFileRefs.unshift(endEntry.ref)
+          referenceLabels.unshift(endEntry.label)
+        }
+        if (startEntry) {
+          referenceFileRefs.unshift(startEntry.ref)
+          referenceLabels.unshift(startEntry.label)
+        }
       }
     }
 
-    // 处理节点底图 URL（显式优先 baseImage / srcVideo 槽位，防止误拿参考图当底图）
+    // 处理节点底图 URL 与 fileRef（显式优先 baseImage / srcVideo 槽位，防止误拿参考图当底图）
     const baseSlotNode = bindings.find((b) => b.param.key === 'baseImage' || b.param.key === 'srcVideo')?.nodes?.[0]
+    const fallbackImgUpstream = upstreamNodes.find((u) => u.kind === 'IMAGE' && u.outputUrl)
     const primaryStageUrl =
       baseSlotNode?.outputUrl ||
       (node.status === 'done' && node.outputUrl) ||
-      upstreamNodes.find((u) => u.kind === 'IMAGE' && u.outputUrl)?.outputUrl ||
+      fallbackImgUpstream?.outputUrl ||
       ''
+    let primaryStageRef =
+      baseSlotNode?.outputFileRef ||
+      (node.status === 'done' && node.outputFileRef) ||
+      fallbackImgUpstream?.outputFileRef ||
+      ''
+    // 在已完成节点上直接局部编辑且无上游底图连线时，确保把当前成图作为原图送入参考队列首位
+    if (
+      node.toolId === 'image.process' &&
+      subTool === 'edit' &&
+      !baseSlotNode &&
+      node.status === 'done' &&
+      primaryStageUrl
+    ) {
+      if (!primaryStageRef && primaryStageUrl.startsWith('/')) {
+        const mat = await useCanvasVaultStore.getState().materializeLocalAssetUrl(primaryStageUrl)
+        if (mat?.fileRef) {
+          primaryStageRef = mat.fileRef
+          get().updateNode(node.id, { outputFileRef: mat.fileRef }, { skipUndo: true })
+        }
+      }
+      if (primaryStageRef && !referenceFileRefs.includes(primaryStageRef)) {
+        referenceFileRefs.unshift(primaryStageRef)
+        referenceLabels.unshift('[原始底图]')
+      }
+    }
 
     // 1. 局部涂抹/框选/打点标定图：前端离屏合成并上传（含反选遮罩与 SVG 1:1 比例笔宽）
     const editAnnots = parseEditAnnotations(extraObj.annotations)
     const editInvertMask =
       Boolean(extraObj.editInvertMask) && editAnnots.some((a) => a.kind === 'brush' || a.kind === 'box')
+    const editSpatialHint =
+      node.toolId === 'image.process' && subTool === 'edit' && editAnnots.length > 0
+        ? compileEditAnnotationsSpatialHint(editAnnots)
+        : ''
     let annotatedRef = ''
     if (node.toolId === 'image.process' && subTool === 'edit' && editAnnots.length > 0 && primaryStageUrl) {
       try {
@@ -3557,14 +4847,18 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
           const up = await useCanvasVaultStore.getState().uploadEphemeralBlob(blob, `edit-annot-${Date.now()}.png`)
           if (up?.fileRef) annotatedRef = up.fileRef
         }
-      } catch {
-        // 合成失败不阻塞提交，退回纯文本局部编辑
+        if (!annotatedRef) {
+          useCanvasUiStore.getState().showToast('局部标注图上传未生效，已按方位描述继续编辑')
+        }
+      } catch (err) {
+        console.warn('[flow-canvas] renderEditAnnotationsBlob failed:', err)
+        useCanvasUiStore.getState().showToast('局部标注图合成失败，已按方位描述继续编辑')
       }
     }
     if (annotatedRef && !referenceFileRefs.includes(annotatedRef)) {
       referenceFileRefs.push(annotatedRef)
       referenceLabels.push(
-        editInvertMask ? '[反选空间遮罩参考] 保护清晰主体，仅重绘外部红色遮罩区' : '[空间标注参考] 红框/涂抹标定区域',
+        editInvertMask ? '[反选空间遮罩参考] 保护清晰主体，仅重绘外部红色遮罩区' : '[空间标注参考] 彩色涂抹/线框标定区域',
       )
     }
 
@@ -3598,10 +4892,31 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     if (upstreamTextContext && basePrompt && !effectivePrompt.includes(upstreamTextContext.slice(0, 24))) {
       effectivePrompt = `${effectivePrompt}\n（参考设定：${upstreamTextContext.slice(0, 480)}）`
     }
-    if (annotatedRef) {
-      effectivePrompt = editInvertMask
-        ? `严格保护标注参考图中清晰未遮罩的主体/区域（[区域]/[框]）完全不变，仅按用户要求重绘外部被红色半透明遮罩覆盖的区域：${effectivePrompt}`
-        : `严格保持原图未标记区域的构图、主体与光影不变，仅按用户要求修改空间标注参考图中高亮标记区域（[区域]/[框]/[点]）：${effectivePrompt}`
+    if (node.toolId === 'image.process' && subTool === 'edit' && editAnnots.length > 0 && referenceFileRefs.length > 0) {
+      const rawBaseIdx = primaryStageRef ? referenceFileRefs.indexOf(primaryStageRef) : -1
+      const baseImgIdx = rawBaseIdx >= 0 ? rawBaseIdx + 1 : 1
+      const rawAnnotIdx = annotatedRef ? referenceFileRefs.indexOf(annotatedRef) : -1
+      const annotImgIdx = rawAnnotIdx >= 0 ? rawAnnotIdx + 1 : -1
+
+      // 若用户同时接入了额外的参考图（如换装/道具参考），同步声明其图序，避免模型混淆
+      const extraRefDescs: string[] = []
+      referenceFileRefs.forEach((_, idx) => {
+        const imgNo = idx + 1
+        if (imgNo === baseImgIdx || imgNo === annotImgIdx) return
+        const lbl = (referenceLabels[idx] || '').trim()
+        extraRefDescs.push(lbl ? `图${imgNo}为${lbl}` : `图${imgNo}为附加参考图`)
+      })
+      const extraRefClause = extraRefDescs.length ? `；${extraRefDescs.join('，')}` : ''
+
+      if (annotImgIdx > 0) {
+        effectivePrompt = editInvertMask
+          ? `图${baseImgIdx}为干净原始底图，图${annotImgIdx}为反选空间遮罩参考图（未遮罩的清晰区域为需要保护的主体，外部半透明红色遮罩覆盖区域为待重绘区域）${extraRefClause}。请严格保护图${baseImgIdx}中对应图${annotImgIdx}未遮罩的主体/区域（${editSpatialHint}）的构图、形态、细节与光影完全不变，仅按以下要求重绘外部被红色遮罩覆盖的区域：${effectivePrompt}。最终成图必须基于图${baseImgIdx}自然融合，严禁残留任何半透明红色遮罩、虚线框或编号文字标签。`
+          : `图${baseImgIdx}为干净原始底图，图${annotImgIdx}为仅用于标定编辑位置的参考图（其中的彩色半透明涂抹、线框、圆点与编号标签均为位置标记）${extraRefClause}。请严格保持图${baseImgIdx}中未标注区域的构图、主体、背景与光影完全不变，仅按以下要求修改图${annotImgIdx}中标定的局部区域（${editSpatialHint}）：${effectivePrompt}。最终成图必须基于图${baseImgIdx}自然融合，严禁残留任何彩色涂抹色块、线框、圆点或编号文字标签。`
+      } else if (editSpatialHint) {
+        effectivePrompt = editInvertMask
+          ? `图${baseImgIdx}为原始底图${extraRefClause}。请严格保护图${baseImgIdx}中以下主体/区域完全不变（${editSpatialHint}），仅按以下要求重绘其余外部区域：${effectivePrompt}。`
+          : `图${baseImgIdx}为原始底图${extraRefClause}。请严格保持图${baseImgIdx}其他区域的构图、主体、背景与光影完全不变，仅按以下要求修改指定局部位置（${editSpatialHint}）：${effectivePrompt}。`
+      }
     }
     if (relightHint && basePrompt) {
       effectivePrompt = `${effectivePrompt}。${relightHint}`
@@ -3628,28 +4943,23 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
       }
     }
 
-    // 处理节点自动路由到后端真实可用的旗舰图像/视频模型（修正 Seedream 5.5 精确 ID 261028）
-    const effectiveModel = isProcess
-      ? node.kind === 'VIDEO'
-        ? 'doubao-seedance-2-5-260628'
-        : 'doubao-seedream-5-5-261028'
-      : node.toolId === 'audio.tts'
-        ? node.params.model || 'doubao-seed-audio-1-5-261128'
-        : node.params.model
-
-    // 补齐多参考图 / 单首帧视频模型 / 配音参考音频的诚实提示
+    // 补齐单首帧模型 / 首帧模式多余图 / 配音参考音频的诚实提示
     if (node.toolId === 'video.generate') {
       const isSingleFirstFrameModel = SINGLE_FIRST_FRAME_VIDEO_MODELS.has(
         (effectiveModel || '').trim().toLowerCase(),
       )
-      if (isSingleFirstFrameModel && (hasEndFrame || referenceFileRefs.length > 1)) {
+      if (isSingleFirstFrameModel && hasExtraRefImage) {
         useCanvasUiStore
           .getState()
-          .showToast('当前模型仅支持单首帧，尾帧/多余参考图将被忽略（多图请切海螺H3或即梦2.5）')
-      } else if (hasStartFrame && !hasEndFrame && hasExtraRefImage) {
+          .showToast('当前模型仅支持单首帧，多余参考图已忽略（多图参考请切海螺 H3 或即梦 2.6）')
+      } else if ((explicitVideoMode === 'first-frame' || explicitVideoMode === 'first-last-frame') && hasExtraRefImage) {
         useCanvasUiStore
           .getState()
-          .showToast('已同时接入首帧与参考图，将按全能参考模式保留全部参考')
+          .showToast(
+            explicitVideoMode === 'first-last-frame'
+              ? '首尾帧模式仅取前 2 张图片，多余图片已忽略'
+              : '首帧模式仅取第 1 张图片，多余图片已忽略',
+          )
       }
     } else if (node.toolId === 'audio.tts' && referenceFileRefs.length > 0) {
       useCanvasUiStore
@@ -3657,11 +4967,21 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
         .showToast('豆包语音当前暂以默认音色合成，参考音轨待上游开放')
     }
 
-    // 图像超分对齐 Seedream 5.5 与 TokengineImageAdapter 真实能力上限（2K）
-    const effectiveResolution =
+    // 提交前按当前模型真实能力矩阵收敛清晰度与画幅，杜绝历史旧节点残留非法参数（如 Seedance 2.6 发 480P）
+    const rawRes =
       node.toolId === 'image.process' && subTool === 'upscale'
         ? '2K'
         : node.params.resolution || (node.kind === 'VIDEO' ? '768P' : '2K')
+    const effectiveResolution = activeSpec ? clampResolutionToSpec(rawRes, activeSpec) : rawRes
+    if (activeSpec && activeSpec.aspects.length > 0) {
+      const ratioOk =
+        effectiveAspectRatio === 'auto'
+          ? Boolean(activeSpec.allowAutoAspect)
+          : activeSpec.aspects.includes(effectiveAspectRatio)
+      if (!ratioOk) {
+        effectiveAspectRatio = activeSpec.aspects.includes('16:9') ? '16:9' : activeSpec.aspects[0]
+      }
+    }
 
     const latestState = get()
     const inputSig = computeUpstreamSignature(nodeId, latestState.nodes, latestState.edges)
@@ -3686,8 +5006,13 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
     }))
     startSyntheticProgress(nodeId)
 
-    const mediaType = node.kind === 'VIDEO' ? 'VIDEO' : node.kind === 'AUDIO' ? 'AUDIO' : 'IMAGE'
     const personalizationMuted = usePersonalizationStore.getState().isProjectMuted(pid)
+    const effectiveDurationSec =
+      mediaType === 'VIDEO' && node.params.durationSec === -1 && activeSpec?.supportsAutoDuration
+        ? -1
+        : node.params.durationSec && node.params.durationSec > 0
+          ? node.params.durationSec
+          : 5
 
     try {
       const res = await api<{ jobId: number }>(`/api/workshop/projects/${pid}/workspace/workflow/run-node`, {
@@ -3696,11 +5021,12 @@ export const useCanvasGraphStore = create<CanvasGraphState>((set, get) => ({
           wfNodeId: nodeId,
           toolId: node.toolId,
           mediaType,
+          mode: explicitVideoMode,
           prompt: effectivePrompt,
           model: effectiveModel,
           aspectRatio: effectiveAspectRatio,
           resolution: effectiveResolution,
-          durationSec: node.params.durationSec || 5,
+          durationSec: effectiveDurationSec,
           audioOn: node.params.audioOn !== false,
           hasStartFrame,
           hasEndFrame,

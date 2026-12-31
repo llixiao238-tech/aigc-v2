@@ -5,10 +5,10 @@ import { useCanvasFlowStore } from '../stores/canvasFlowStore'
 import { useCanvasGraphStore } from '../stores/canvasGraphStore'
 import { useCanvasUiStore } from '../stores/canvasUiStore'
 import { useCanvasVaultStore } from '../stores/canvasVaultStore'
-import type { FlowCanvasNode, TimelineTrack } from '../types'
+import type { FlowCanvasAnnotation, FlowCanvasGroup, FlowCanvasNode, TimelineTrack } from '../types'
 import { getVisibleNodeIdsInViewport } from '../utils/cameraFraming'
-import { getVaultPointerId, isNodeStale, resolveFlowInputBindings } from '../utils/nodeDerivation'
-import { measureNodeWorldBox } from '../utils/worldGeometry'
+import { getVaultPointerId, resolveFlowInputBindings } from '../utils/nodeDerivation'
+import { computeGroupFrameRect, getGroupMemberIds, measureNodeWorldBox } from '../utils/worldGeometry'
 
 function clip(s: string | undefined | null, max: number): string {
   if (max <= 0) return ''
@@ -66,11 +66,156 @@ interface TierRenderConfig {
 
 interface TreeEntry {
   text: string
-  kind: 'group_header' | 'loose_header' | 'collapsed_group' | 'node'
+  kind: 'group_header' | 'loose_header' | 'collapsed_group' | 'node' | 'annotation_section'
   groupKey?: string
   omittedGroupText?: string
   /** 0 = 不可裁（优先节点/组头/折叠摘要），1 = 离屏非优先节点，2 = 屏内非优先节点 */
   evictTier: 0 | 1 | 2
+}
+
+interface GroupedTextSection {
+  id: string
+  role: 'display' | 'title' | 'body'
+  heading: string
+  bodies: Array<{ id: string; text: string }>
+  x: number
+  y: number
+}
+
+type GroupOrderedMember =
+  | { kind: 'node'; node: FlowCanvasNode; x: number; y: number; seq: number }
+  | { kind: 'section'; section: GroupedTextSection; x: number; y: number; seq: number }
+
+/**
+ * 将展板内的自由文本（display/title/body）与节点按真实空间阅读序折叠为语义块：
+ * - 剔除无标签分割线（纯视觉线，零语义，不浪费 Token）
+ * - 同列紧随主标题/章节标题后的连续正文段落自动折叠归属到该标题下，避免逐行刷屏
+ * - 若独立章节标题与紧随其后的同列文档/表格卡标题完全一致且无正文，自动去重不重复播报
+ */
+function buildGroupOrderedMembers(
+  grp: FlowCanvasGroup,
+  nodeById: Map<string, FlowCanvasNode>,
+  annById: Map<string, FlowCanvasAnnotation>,
+  handleById: Record<string, number>,
+): { ordered: GroupOrderedMember[]; sectionTitles: string[] } {
+  const memberIds = getGroupMemberIds(grp)
+  type RawItem =
+    | { kind: 'node'; node: FlowCanvasNode; x: number; y: number; seq: number }
+    | { kind: 'ann'; ann: FlowCanvasAnnotation; x: number; y: number; seq: number }
+
+  const rawItems: RawItem[] = []
+  memberIds.forEach((id, seq) => {
+    const n = nodeById.get(id)
+    if (n) {
+      rawItems.push({ kind: 'node', node: n, x: n.x, y: n.y, seq })
+      return
+    }
+    const a = annById.get(id)
+    if (!a) return
+    if (a.kind === 'text' && (a.text || '').trim()) {
+      rawItems.push({ kind: 'ann', ann: a, x: a.x, y: a.y, seq })
+    } else if (a.kind === 'divider' && (a.label || '').trim()) {
+      rawItems.push({ kind: 'ann', ann: a, x: a.x, y: a.y, seq })
+    }
+  })
+
+  if (rawItems.length === 0) return { ordered: [], sectionTitles: [] }
+
+  // 先按列簇（|x1-x2|<=80 视为同列）+ 列内从上到下排序，再把各列按阅读顺序归并，保证多栏展板标题与正文绝不串列交错
+  const colBuckets: { anchorX: number; items: RawItem[] }[] = []
+  const byX = [...rawItems].sort((a, b) => a.x - b.x || a.y - b.y || a.seq - b.seq)
+  for (const it of byX) {
+    const bucket = colBuckets.find((b) => Math.abs(b.anchorX - it.x) <= 80)
+    if (bucket) {
+      bucket.items.push(it)
+    } else {
+      colBuckets.push({ anchorX: it.x, items: [it] })
+    }
+  }
+
+  const collapsedAll: GroupOrderedMember[] = []
+  for (const bucket of colBuckets) {
+    bucket.items.sort(
+      (a, b) =>
+        a.y - b.y ||
+        a.x - b.x ||
+        (a.kind === 'node' ? handleById[a.node.id] ?? 999 : 999) -
+          (b.kind === 'node' ? handleById[b.node.id] ?? 999 : 999) ||
+        a.seq - b.seq,
+    )
+    const colOut: GroupOrderedMember[] = []
+    for (const it of bucket.items) {
+      if (it.kind === 'node') {
+        // 若上一项是无正文的纯章节标，且与紧随其后的文档/表格卡标题完全同名，直接去重省 Token
+        const prev = colOut[colOut.length - 1]
+        if (
+          prev &&
+          prev.kind === 'section' &&
+          prev.section.role === 'title' &&
+          prev.section.bodies.length === 0 &&
+          prev.section.heading.replace(/\*\*/g, '').trim() === it.node.title.trim()
+        ) {
+          colOut.pop()
+        }
+        colOut.push({ kind: 'node', node: it.node, x: it.x, y: it.y, seq: it.seq })
+        continue
+      }
+
+      const a = it.ann
+      const text = (a.kind === 'divider' ? a.label || '' : a.text || '').trim()
+      if (!text) continue
+      const role: 'display' | 'title' | 'body' =
+        a.kind === 'divider'
+          ? 'title'
+          : a.size === 'display'
+            ? 'display'
+            : a.size === 'title'
+              ? 'title'
+              : 'body'
+
+      if (role === 'body') {
+        const prev = colOut[colOut.length - 1]
+        if (prev && prev.kind === 'section') {
+          prev.section.bodies.push({ id: a.id, text })
+          continue
+        }
+        colOut.push({
+          kind: 'section',
+          section: { id: a.id, role: 'body', heading: '', bodies: [{ id: a.id, text }], x: a.x, y: a.y },
+          x: a.x,
+          y: a.y,
+          seq: it.seq,
+        })
+      } else {
+        colOut.push({
+          kind: 'section',
+          section: { id: a.id, role, heading: text, bodies: [], x: a.x, y: a.y },
+          x: a.x,
+          y: a.y,
+          seq: it.seq,
+        })
+      }
+    }
+    collapsedAll.push(...colOut)
+  }
+
+  // 全局阅读序：同行（|y1-y2| <= 40）按从左到右，否则按从上到下
+  collapsedAll.sort((a, b) => {
+    if (Math.abs(a.y - b.y) <= 40) return a.x - b.x || a.seq - b.seq
+    return a.y - b.y || a.x - b.x || a.seq - b.seq
+  })
+
+  const sectionTitles: string[] = []
+  for (const item of collapsedAll) {
+    if (item.kind === 'section' && item.section.heading) {
+      const clean = item.section.heading.replace(/\*\*/g, '').trim()
+      if (clean && !sectionTitles.includes(clean)) sectionTitles.push(clean)
+    } else if (item.kind === 'node' && item.node.kind === 'DOCUMENT' && item.node.title.trim()) {
+      const clean = item.node.title.trim()
+      if (!sectionTitles.includes(clean)) sectionTitles.push(clean)
+    }
+  }
+  return { ordered: collapsedAll, sectionTitles }
 }
 
 /**
@@ -84,9 +229,21 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
   const f = useCanvasFlowStore.getState()
 
   f.ensureStickyHandles(g.nodes.map((n) => n.id))
-  const handleById = useCanvasFlowStore.getState().stickyHandleByNodeId
+  const textAnnIds = g.annotations
+    .filter((a) => a.kind === 'text' && Boolean(a.text?.trim()))
+    .map((a) => a.id)
+  f.ensureStickyAnnHandles(textAnnIds)
+  const flowStateAfter = useCanvasFlowStore.getState()
+  const handleById = flowStateAfter.stickyHandleByNodeId
+  const annHandleById = flowStateAfter.stickyAnnHandleById
   const handleMap: Record<string, string> = {}
   const idToHandle = new Map<string, string>()
+  const annIdToHandle = new Map<string, string>()
+  for (const [aid, num] of Object.entries(annHandleById)) {
+    const th = `t${num}`
+    handleMap[th] = aid
+    annIdToHandle.set(aid, th)
+  }
 
   const sorted = [...g.nodes].sort((a, b) => (handleById[a.id] ?? 999) - (handleById[b.id] ?? 999))
   for (const n of sorted) {
@@ -103,7 +260,7 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
   const collapsedMemberIds = new Set<string>()
   for (const grp of g.groups) {
     if (g.collapsedGroups[grp.id]) {
-      for (const id of grp.nodeIds) collapsedMemberIds.add(id)
+      for (const id of getGroupMemberIds(grp)) collapsedMemberIds.add(id)
     }
   }
   const expandedNodes = sorted.filter((n) => !collapsedMemberIds.has(n.id))
@@ -112,37 +269,83 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
   const vh = typeof window !== 'undefined' ? window.innerHeight : 900
   const visibleSet = getVisibleNodeIdsInViewport(expandedNodes, g.expandedIds, g.cam, vw, vh)
 
-  // 最近一次建卡节点列表（仅回溯最近 <=2 轮；若最近建卡轮节点已全删立即停搜返空，绝不复活陈旧老卡）
+  // 最近一次建卡节点列表（仅回溯最近 <=2 轮；若最近建卡轮节点已全删立即停搜返空，绝不复活陈旧老卡；剔除折叠展板幽灵）
   let recentCreatedIds: string[] = []
   const recentWindowStart = Math.max(0, f.sessionTurns.length - 2)
   for (let i = f.sessionTurns.length - 1; i >= recentWindowStart; i--) {
     const rawCreated = f.sessionTurns[i]?.createdNodeIds || []
     if (rawCreated.length > 0) {
-      recentCreatedIds = rawCreated.filter((id) => nodeById.has(id))
+      recentCreatedIds = rawCreated.filter((id) => nodeById.has(id) && !collapsedMemberIds.has(id))
       break
     }
   }
 
-  // 物理注意力锚点：焦点、选中、悬停与刚建节点均纳入最高优先级（永不裁掉）
-  const focusId = f.focusNodeId || g.selectedIds[0] || null
+  // 物理注意力锚点：焦点、选中、悬停与刚建节点均剔除折叠展板隐藏成员并纳入最高优先级（永不裁掉）
+  const visibleSelectedIds = g.selectedIds.filter(
+    (id) => nodeById.has(id) && !collapsedMemberIds.has(id),
+  )
+  const activeHoveredNodeId =
+    hoveredNodeId && nodeById.has(hoveredNodeId) && !collapsedMemberIds.has(hoveredNodeId)
+      ? hoveredNodeId
+      : null
+  const rawFocusId =
+    f.focusNodeId && nodeById.has(f.focusNodeId) && !collapsedMemberIds.has(f.focusNodeId)
+      ? f.focusNodeId
+      : null
+  const focusId = rawFocusId || visibleSelectedIds[0] || null
   const focusNode = focusId ? nodeById.get(focusId) || null : null
   const priorityIds = new Set<string>()
   if (focusId) priorityIds.add(focusId)
-  for (const id of g.selectedIds) priorityIds.add(id)
-  if (hoveredNodeId) priorityIds.add(hoveredNodeId)
-  for (const id of recentCreatedIds) priorityIds.add(id)
+  // 大画布 Ctrl+A 全选时最多锁定前 8 个选中节点为不可裁，防止全量锁死击穿 3500 字硬截断腰斩树干
+  for (const id of visibleSelectedIds.slice(0, 8)) priorityIds.add(id)
+  if (activeHoveredNodeId) priorityIds.add(activeHoveredNodeId)
+  for (const id of recentCreatedIds.slice(-6)) priorityIds.add(id)
 
   const expandedCount = expandedNodes.length
   const expandedDocCount = Math.max(1, expandedNodes.filter((n) => n.kind === 'DOCUMENT').length)
   const expandedPromptCount = Math.max(1, expandedNodes.filter((n) => Boolean(n.params?.prompt)).length)
 
   const incomingByTo = new Map<string, FlowCanvasNode[]>()
+  const incomingFromIdsByTo = new Map<string, string[]>()
   for (const e of g.edges) {
+    const fromIds = incomingFromIdsByTo.get(e.to)
+    if (fromIds) fromIds.push(e.from)
+    else incomingFromIdsByTo.set(e.to, [e.from])
     const fromNode = nodeById.get(e.from)
     if (!fromNode) continue
     const list = incomingByTo.get(e.to)
     if (list) list.push(fromNode)
     else incomingByTo.set(e.to, [fromNode])
+  }
+
+  // 单次 O(N+E) 预计算过时节点集合，彻底消除 renderTree 重试循环中 O(N*(N+E)) 的 Map 重复构建热点
+  const staleNodeIds = new Set<string>()
+  for (const n of expandedNodes) {
+    if (n.type !== 'tool' || !n.outputUrl || n.status === 'running') continue
+    const incomingFromIds = incomingFromIdsByTo.get(n.id)
+    if (!incomingFromIds || !incomingFromIds.length) continue
+    let stale = false
+    if (n.lastRunInputSignature != null) {
+      const curSig = [...incomingFromIds]
+        .sort()
+        .map((id) => {
+          const u = nodeById.get(id)
+          if (!u) return `${id}:missing`
+          return `${id}:${u.outputFileRef || u.outputUrl || ''}:${u.content || ''}:${u.outputUpdatedAt || 0}`
+        })
+        .join('|')
+      if (curSig !== n.lastRunInputSignature) stale = true
+    }
+    if (!stale && n.outputUpdatedAt != null && n.outputUpdatedAt > 0) {
+      for (const fromId of incomingFromIds) {
+        const u = nodeById.get(fromId)
+        if (u?.outputUpdatedAt && u.outputUpdatedAt > n.outputUpdatedAt) {
+          stale = true
+          break
+        }
+      }
+    }
+    if (stale) staleNodeIds.add(n.id)
   }
 
   const getTierConfig = (level: number, n: FlowCanvasNode): TierRenderConfig => {
@@ -239,13 +442,22 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
       else if (n.kind === 'AUDIO') flags.push('已出音')
       else flags.push('已出图')
     } else if (n.kind === 'DOCUMENT') {
-      const len = (n.content ?? n.excerpt ?? '').trim().length
-      if (len > 0) flags.push(`${len}字`)
+      if (n.tableData?.headers?.length) {
+        const hdrs = n.tableData.headers
+          .map((h) => h.trim())
+          .filter(Boolean)
+          .slice(0, 8)
+          .join('/')
+        flags.push(`表${n.tableData.rows.length}行:${hdrs}`)
+      } else {
+        const len = (n.content ?? n.excerpt ?? '').trim().length
+        if (len > 0) flags.push(`${len}字`)
+      }
     }
     if ((n.kind === 'AUDIO' || n.kind === 'VIDEO') && n.mediaDurationSec && n.mediaDurationSec > 0) {
       flags.push(`${n.mediaDurationSec.toFixed(1)}s`)
     }
-    if (isNodeStale(n, g.nodes, g.edges)) flags.push('上游已更新')
+    if (staleNodeIds.has(n.id)) flags.push('上游已更新')
     if (n.markInSec != null || n.markOutSec != null) {
       flags.push(`标记[${n.markInSec?.toFixed(1) ?? '?'}s-${n.markOutSec?.toFixed(1) ?? '?'}s]`)
     }
@@ -307,12 +519,38 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
     const capStr = cfg.showCaption && n.type !== 'tool' && n.caption?.trim() ? ` cap="${clip(n.caption, 18)}"` : ''
     const promptStr =
       cfg.promptLimit > 0 && n.params?.prompt ? ` prompt="${clip(n.params.prompt, cfg.promptLimit)}"` : ''
+    const tableRowsPreview = (() => {
+      if (n.kind !== 'DOCUMENT' || !n.tableData?.headers?.length || !n.tableData.rows?.length || cfg.docLimit <= 0) {
+        return ''
+      }
+      const rowSummaries: string[] = []
+      let used = 0
+      const budget = Math.max(80, cfg.docLimit)
+      for (const row of n.tableData.rows) {
+        if (!Array.isArray(row) || !row.length) continue
+        const cells = row
+          .map((c) => String(c ?? '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .slice(0, 4)
+        if (!cells.length) continue
+        const rowStr = cells.map((c, idx) => clip(c, idx === 0 ? 18 : 28)).join(':')
+        if (used + rowStr.length + 3 > budget && rowSummaries.length > 0) {
+          rowSummaries.push(`+${n.tableData.rows.length - rowSummaries.length}行`)
+          break
+        }
+        rowSummaries.push(rowStr)
+        used += rowStr.length + 3
+      }
+      return rowSummaries.length ? ` rows="${rowSummaries.join(' | ')}"` : ''
+    })()
     const textStr =
-      n.kind === 'DOCUMENT' && (n.content || n.excerpt) && cfg.docLimit > 0
-        ? ` text="${clipDoc(n.content || n.excerpt, cfg.docLimit)}"`
-        : n.galleryItemId && n.excerpt && cfg.promptLimit > 0
-          ? ` idea="${clip(n.excerpt, Math.min(64, cfg.promptLimit))}"`
-          : ''
+      n.kind === 'DOCUMENT' && n.tableData?.headers?.length && cfg.docLimit > 0
+        ? tableRowsPreview
+        : n.kind === 'DOCUMENT' && !n.tableData?.headers?.length && (n.content || n.excerpt) && cfg.docLimit > 0
+          ? ` text="${clipDoc(n.content || n.excerpt, cfg.docLimit)}"`
+          : n.galleryItemId && n.excerpt && cfg.promptLimit > 0
+            ? ` idea="${clip(n.excerpt, Math.min(64, cfg.promptLimit))}"`
+            : ''
     const slotPart = slotDesc ? ` in(${slotDesc})` : ''
     const flagPart = flags.length ? ` [${flags.join('|')}]` : ''
 
@@ -322,19 +560,37 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
   const groupHandleMap: Record<string, string> = {}
   const groupIdToHandle = new Map<string, string>()
   const groupedNodeIds = new Set<string>()
+  const groupedAnnIds = new Set<string>()
+  const annById = new Map(g.annotations.map((a) => [a.id, a]))
+
   const groupMembersList = g.groups.map((grp, idx) => {
     const gh = `g${idx + 1}`
     handleMap[gh] = grp.id
     groupHandleMap[gh] = grp.id
     groupIdToHandle.set(grp.id, gh)
-    const rawMembers = grp.nodeIds
+    const allIds = getGroupMemberIds(grp)
+    for (const id of allIds) {
+      if (annById.has(id)) groupedAnnIds.add(id)
+    }
+    const rawMembers = allIds
       .map((id) => nodeById.get(id))
       .filter((n): n is FlowCanvasNode => Boolean(n))
     const members = sortNodesByReadingOrder(rawMembers, handleById)
     for (const m of members) groupedNodeIds.add(m.id)
-    return { grp, gh, members }
+    const { ordered, sectionTitles } = buildGroupOrderedMembers(grp, nodeById, annById, handleById)
+    return { grp, gh, members, ordered, sectionTitles }
   })
   const looseNodes = sorted.filter((n) => !groupedNodeIds.has(n.id))
+  const expandedTextSectionCount = Math.max(
+    1,
+    groupMembersList.reduce(
+      (sum, item) =>
+        g.collapsedGroups[item.grp.id]
+          ? sum
+          : sum + item.ordered.filter((o) => o.kind === 'section').length,
+      0,
+    ),
+  )
 
   const digestNodes: FlowCanvasDigest['nodes'] = sorted.map((n) => {
     const num = handleById[n.id] ?? 0
@@ -359,7 +615,7 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
   })
 
   // 世界包围盒投影 + 方向锥角门限的封闭四邻计算（剔除折叠隐藏节点，绝不把上方宽表误判为左邻）
-  const rawAnchor = focusNode || (hoveredNodeId ? nodeById.get(hoveredNodeId) || null : null)
+  const rawAnchor = focusNode || (activeHoveredNodeId ? nodeById.get(activeHoveredNodeId) || null : null)
   const spatialAnchor = rawAnchor && !collapsedMemberIds.has(rawAnchor.id) ? rawAnchor : null
   let leftNeighbor = ''
   let rightNeighbor = ''
@@ -460,16 +716,26 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
 
   const trailHandles = f
     .getRecentPointerTrail()
+    .filter((id) => !collapsedMemberIds.has(id))
     .map((id) => idToHandle.get(id))
     .filter((h): h is string => Boolean(h))
 
   const focusParts: string[] = []
   if (focusId && idToHandle.has(focusId)) focusParts.push(`焦点:${idToHandle.get(focusId)}`)
-  if (g.selectedIds.length) {
-    focusParts.push(`选中:[${g.selectedIds.map((id) => idToHandle.get(id)).filter(Boolean).join(',')}]`)
+  if (visibleSelectedIds.length) {
+    const selHandles = visibleSelectedIds
+      .map((id) => idToHandle.get(id))
+      .filter((h): h is string => Boolean(h))
+    if (selHandles.length > 0) {
+      const selStr =
+        selHandles.length <= 8
+          ? selHandles.join(',')
+          : `${selHandles.slice(0, 8).join(',')}…共${selHandles.length}个`
+      focusParts.push(`选中:[${selStr}]`)
+    }
   }
-  if (hoveredNodeId && idToHandle.has(hoveredNodeId)) {
-    focusParts.push(`悬停:${idToHandle.get(hoveredNodeId)}`)
+  if (activeHoveredNodeId && idToHandle.has(activeHoveredNodeId)) {
+    focusParts.push(`悬停:${idToHandle.get(activeHoveredNodeId)}`)
   }
   if (recentCreatedIds.length) {
     const recHandles = recentCreatedIds
@@ -510,42 +776,88 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
     )
   }
 
-  // 草稿灵感图映射（图1 / 图2 ...，方便口述「保留图1，其他换一批」）
-  const inspNodes = sorted.filter((n) => n.draft && n.agentMeta?.hint?.startsWith('inspiration'))
+  // 草稿灵感图映射（图1 / 图2 ...，剔除折叠隐藏成员并限前 8 项防 auxBlock 溢出 3500 预算）
+  const inspNodes = expandedNodes.filter(
+    (n) => n.draft && (n.agentMeta?.hint?.startsWith('inspiration') || n.isInspiration),
+  )
   if (inspNodes.length) {
-    auxSections.push(
-      `[灵感草稿] ${inspNodes.map((n, i) => `图${i + 1}=${idToHandle.get(n.id)}「${clip(n.title, 12)}」`).join(' ')}`,
-    )
+    const shownInsp = inspNodes
+      .slice(0, 8)
+      .map((n, i) => `图${i + 1}=${idToHandle.get(n.id)}「${clip(n.title, 12)}」`)
+      .join(' ')
+    const extraInsp = inspNodes.length > 8 ? ` …共${inspNodes.length}项` : ''
+    auxSections.push(`[灵感草稿] ${shownInsp}${extraInsp}`)
   }
 
-  // 独立/板内平面排版元素摘要（标题字 / 分割线，绑定展板时标 @gN，超出 8 项补显总计）
-  if (g.annotations.length) {
-    const annSummary = g.annotations
+  // 仅展示未归组的独立自由文本/带标分割线（归属展板的自由文本已平权内联在对应 gN 树中，无标签分割线零语义不占预算）
+  const looseAnns = g.annotations.filter(
+    (a) =>
+      !groupedAnnIds.has(a.id) &&
+      ((a.kind === 'text' && Boolean(a.text?.trim())) || (a.kind === 'divider' && Boolean(a.label?.trim()))),
+  )
+  if (looseAnns.length) {
+    const annSummary = looseAnns
       .slice(0, 8)
       .map((a) => {
-        const gid = (a as typeof a & { groupId?: string }).groupId
-        const gTag = gid && groupIdToHandle.has(gid) ? `@${groupIdToHandle.get(gid)}` : ''
+        const th = annIdToHandle.get(a.id)
         return a.kind === 'text'
-          ? `标题「${clip(a.text, 16)}」${gTag}`
-          : `分割线${a.label ? `「${clip(a.label, 12)}」` : ''}${gTag}`
+          ? `${th ? `${th} ` : ''}自由文本「${clip(a.text, 48)}」`
+          : `分割线「${clip(a.label, 16)}」`
       })
       .join(' / ')
-    const extraAnn = g.annotations.length > 8 ? ` …(+${g.annotations.length - 8}项)` : ''
-    auxSections.push(`[平面元素(${g.annotations.length})] ${annSummary}${extraAnn}`)
+    const extraAnn = looseAnns.length > 8 ? ` …(+${looseAnns.length - 8}项)` : ''
+    auxSections.push(`[独立平面元素(${looseAnns.length})] ${annSummary}${extraAnn}`)
   }
 
   const auxBlock = auxSections.join('\n')
-  const treeHeader = sorted.length > 0 ? `[画布拓扑(${sorted.length}节点)]` : '[画布拓扑(空画布)]'
+  const hasAnyCanvasContent = sorted.length > 0 || g.groups.length > 0 || g.annotations.length > 0
+  const treeHeader =
+    sorted.length > 0
+      ? `[画布拓扑(${sorted.length}节点)]`
+      : hasAnyCanvasContent
+        ? `[画布拓扑(${g.groups.length}展板/${g.annotations.length}平面元素)]`
+        : '[画布拓扑(空画布)]'
+
+  const getAnnBodyLimit = (level: number): number => {
+    if (level <= 0) return Math.max(140, Math.min(300, Math.floor(1100 / expandedTextSectionCount)))
+    if (level === 1) return 110
+    if (level === 2) return 44
+    return 0
+  }
+
+  const formatGroupedSectionLine = (sec: GroupedTextSection, level: number): string => {
+    const bodyLimit = getAnnBodyLimit(level)
+    const tag = sec.role === 'display' ? '[主标]' : sec.role === 'title' ? '[节]' : '[文]'
+    const headHandle = sec.heading ? annIdToHandle.get(sec.id) || '' : ''
+    const headStr = sec.heading ? `${headHandle ? `${headHandle} ` : ''}${clip(sec.heading, 36)}` : ''
+    const mergedBody = sec.bodies.length
+      ? sec.bodies
+          .map((b) => {
+            const bh = annIdToHandle.get(b.id)
+            return bh ? `${bh} ${b.text}` : b.text
+          })
+          .join(' / ')
+      : ''
+    if (!headStr) {
+      const cap = bodyLimit > 0 ? bodyLimit : 36
+      return `  ${tag} ${clip(mergedBody, cap)}`
+    }
+    if (!mergedBody || bodyLimit <= 0) {
+      return `  ${tag} ${headStr}`
+    }
+    return `  ${tag} ${headStr}：${clip(mergedBody, bodyLimit)}`
+  }
 
   const renderTree = (level: number): TreeEntry[] => {
     const entries: TreeEntry[] = []
-    for (const { grp, gh, members } of groupMembersList) {
+    for (const { grp, gh, members, ordered, sectionTitles } of groupMembersList) {
+      const totalMemberCount = getGroupMemberIds(grp).length
       const stylePart =
-        grp.surface && grp.surface !== 'elevated'
-          ? `[${grp.surface}${grp.headerStyle ? `/${grp.headerStyle}` : ''}]`
-          : grp.headerStyle && grp.headerStyle !== 'inline_divider'
-            ? `[${grp.headerStyle}]`
-            : ''
+        grp.surface && grp.surface !== 'elevated' ? `[${grp.surface}]` : ''
+      const outlineTail =
+        sectionTitles.length > 0
+          ? ` | 节:${sectionTitles.slice(0, 6).join('/')}${sectionTitles.length > 6 ? '…' : ''}`
+          : ''
       if (g.collapsedGroups[grp.id]) {
         const handles = members.map((m) => idToHandle.get(m.id) || m.id)
         const handleSummary =
@@ -559,30 +871,67 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
         if (runCnt > 0) alertParts.push(`${runCnt}运行`)
         const alertTag = alertParts.length ? `·含${alertParts.join('/')}` : ''
         entries.push({
-          text: `${gh}「${grp.label}」${stylePart}[折·${members.length}节点${alertTag}${handleSummary ? `: ${handleSummary}` : ''}]`,
+          text: `${gh}「${grp.label}」${stylePart}[折·${totalMemberCount}项${alertTag}${handleSummary ? `: ${handleSummary}` : ''}${outlineTail}]`,
           kind: 'collapsed_group',
           groupKey: grp.id,
           evictTier: 0,
         })
       } else {
-        const rawSub = (grp as typeof grp & { subtitle?: string }).subtitle?.trim()
-        const subLimit = level <= 1 ? 32 : level === 2 ? 20 : 0
-        const subPart = rawSub && subLimit > 0 ? ` — ${clip(rawSub, subLimit)}` : ''
+        const groupHasVisibleNode = members.some((m) => visibleSet.has(m.id))
         entries.push({
-          text: `${gh}「${grp.label}」${stylePart}(${members.length})${subPart}:`,
+          text: `${gh}「${grp.label}」${stylePart}(${totalMemberCount}项):`,
           kind: 'group_header',
           groupKey: grp.id,
-          omittedGroupText: `${gh}「${grp.label}」${stylePart}[已略·${members.length}节点]`,
+          omittedGroupText: `${gh}「${grp.label}」${stylePart}[${totalMemberCount}项${outlineTail}]`,
           evictTier: 0,
         })
-        for (const m of members) {
-          const evictTier: 0 | 1 | 2 = priorityIds.has(m.id) ? 0 : visibleSet.has(m.id) ? 2 : 1
-          entries.push({
-            text: formatNodeLine(m, '  ', level),
-            kind: 'node',
-            groupKey: grp.id,
-            evictTier,
-          })
+        if (level >= 4) {
+          // 极限压薄档：展板内所有自由文本合并为单行章节目录骨架，卡片仍走紧缩单行
+          const textHeads = ordered
+            .filter((o): o is Extract<GroupOrderedMember, { kind: 'section' }> => o.kind === 'section')
+            .map((o) =>
+              o.section.heading
+                ? clip(o.section.heading, 20)
+                : clip(o.section.bodies[0]?.text || '', 20),
+            )
+            .filter(Boolean)
+          if (textHeads.length > 0) {
+            entries.push({
+              text: `  [章节] ${textHeads.slice(0, 8).join(' / ')}${textHeads.length > 8 ? '…' : ''}`,
+              kind: 'annotation_section',
+              groupKey: grp.id,
+              evictTier: groupHasVisibleNode ? 2 : 1,
+            })
+          }
+          for (const m of members) {
+            const evictTier: 0 | 1 | 2 = priorityIds.has(m.id) ? 0 : visibleSet.has(m.id) ? 2 : 1
+            entries.push({
+              text: formatNodeLine(m, '  ', level),
+              kind: 'node',
+              groupKey: grp.id,
+              evictTier,
+            })
+          }
+        } else {
+          for (const item of ordered) {
+            if (item.kind === 'node') {
+              const m = item.node
+              const evictTier: 0 | 1 | 2 = priorityIds.has(m.id) ? 0 : visibleSet.has(m.id) ? 2 : 1
+              entries.push({
+                text: formatNodeLine(m, '  ', level),
+                kind: 'node',
+                groupKey: grp.id,
+                evictTier,
+              })
+            } else {
+              entries.push({
+                text: formatGroupedSectionLine(item.section, level),
+                kind: 'annotation_section',
+                groupKey: grp.id,
+                evictTier: groupHasVisibleNode ? 2 : 1,
+              })
+            }
+          }
         }
       }
     }
@@ -612,7 +961,7 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
   const materializeText = (list: TreeEntry[], omittedCount: number): string => {
     const aliveGroups = new Set<string>()
     for (const e of list) {
-      if (e.kind === 'node' && e.groupKey) aliveGroups.add(e.groupKey)
+      if ((e.kind === 'node' || e.kind === 'annotation_section') && e.groupKey) aliveGroups.add(e.groupKey)
     }
     const lines: string[] = []
     for (const e of list) {
@@ -656,14 +1005,33 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
     }
     topologyText = materializeText(kept, omitted)
 
-    // 极端兜底（例如 100+ 个独立折叠展板本身超预算）：仅截断树干，100% 锁定保护 auxBlock（[焦点状态]/刚建/[平面元素]）
+    // 极端兜底（例如 100+ 个独立折叠展板本身超预算）：按整行边界裁剪树干（绝不半词/半括号硬切），100% 锁定保护 auxBlock
     if (topologyText.length > TOPOLOGY_CHAR_BUDGET) {
       const reservedAux = auxBlock ? `\n${auxBlock}` : ''
-      const maxTreeLen = Math.max(120, TOPOLOGY_CHAR_BUDGET - reservedAux.length - 1)
       const rawTreePart = auxBlock
         ? topologyText.slice(0, topologyText.length - reservedAux.length)
         : topologyText
-      topologyText = `${rawTreePart.slice(0, maxTreeLen)}…${reservedAux}`
+      const treeLines = rawTreePart.split('\n')
+      let droppedLines = 0
+      const buildTruncated = (keptLines: string[], dropped: number): string => {
+        const suffix =
+          dropped > 0
+            ? `\n…(已略${dropped}行，可用 canvas_search_nodes / canvas_inspect_nodes 按需检索)`
+            : ''
+        return `${keptLines.join('\n')}${suffix}${reservedAux}`
+      }
+      while (
+        treeLines.length > 1 &&
+        buildTruncated(treeLines, droppedLines).length > TOPOLOGY_CHAR_BUDGET
+      ) {
+        treeLines.pop()
+        droppedLines += 1
+      }
+      topologyText = buildTruncated(treeLines, droppedLines)
+      if (topologyText.length > TOPOLOGY_CHAR_BUDGET) {
+        const shortSuffix = droppedLines > 0 ? `\n…(+${droppedLines}行已略)` : ''
+        topologyText = `${treeLines.join('\n')}${shortSuffix}${reservedAux}`
+      }
     }
   }
 
@@ -671,8 +1039,8 @@ export function buildFlowCanvasDigest(hoveredNodeId: string | null): FlowCanvasD
     topology_text: topologyText,
     handle_map: handleMap,
     group_handle_map: groupHandleMap,
-    selected_ids: g.selectedIds,
-    hovered_id: hoveredNodeId,
+    selected_ids: visibleSelectedIds,
+    hovered_id: activeHoveredNodeId,
     focus_id: focusId,
     recent_created_ids: recentCreatedIds,
     groups: g.groups.map((grp) => ({

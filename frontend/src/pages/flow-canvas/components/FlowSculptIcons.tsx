@@ -1,4 +1,5 @@
 import { useId } from 'react'
+import type { FlowAutonomyMode } from '../../workspace/flow/flowTypes'
 
 export interface SculptIconProps {
   size?: number
@@ -23,12 +24,14 @@ export function FlowOrbMark({
   size = 24,
   variant = 'light',
   mood,
+  autonomyMode,
   lookOffset,
   className,
 }: {
   size?: number
   variant?: 'light' | 'dark'
   mood?: FlowOrbMood
+  autonomyMode?: FlowAutonomyMode
   lookOffset?: { x: number; y: number }
   className?: string
 }) {
@@ -38,6 +41,9 @@ export function FlowOrbMark({
   const eyeFill = isDark ? '#ffffff' : '#08080a'
   const isSleeping = mood === 'sleeping'
   const isDrowsy = mood === 'drowsy'
+  const isActiveBusy = mood === 'listening' || mood === 'thinking' || mood === 'dragging'
+  const isOkSmile = autonomyMode === 'ok' && !isSleeping && !isDrowsy && !isActiveBusy
+  const isDirectorPoise = autonomyMode === 'director' && !isSleeping && !isDrowsy
   const lx = lookOffset ? Math.max(-5, Math.min(5, lookOffset.x)) : 0
   const ly = lookOffset ? Math.max(-4, Math.min(4, lookOffset.y)) : 0
 
@@ -48,14 +54,15 @@ export function FlowOrbMark({
       viewBox="-36 -36 72 72"
       aria-hidden="true"
       data-mood={mood || undefined}
-      className={`fc-orb-svg ${mood ? `is-mood-${mood}` : ''} ${className || ''}`.trim()}
+      data-autonomy={autonomyMode || undefined}
+      className={`fc-orb-svg ${mood ? `is-mood-${mood}` : ''} ${autonomyMode ? `is-autonomy-${autonomyMode}` : ''} ${className || ''}`.trim()}
       style={{ display: 'block', flexShrink: 0 }}
     >
       <defs>
         <radialGradient id={gradId} cx="34%" cy="26%" r="74%">
           {isDark ? (
             <>
-              <stop offset="0%" stopColor="#2e2e36" />
+              <stop offset="0%" stopColor={isDirectorPoise ? '#353540' : '#2e2e36'} />
               <stop offset="56%" stopColor="#101014" />
               <stop offset="100%" stopColor="#040406" />
             </>
@@ -69,6 +76,19 @@ export function FlowOrbMark({
         </radialGradient>
       </defs>
       <circle cx="0" cy="0" r="31" fill={`url(#${gradId})`} />
+      {/* 导演模式内精密光学微环：传递高掌控与精准凝视（黑白双版本自适应） */}
+      {isDirectorPoise && (
+        <circle
+          className="fc-orb-director-ring"
+          cx="0"
+          cy="0"
+          r="26.8"
+          fill="none"
+          stroke={isDark ? 'rgba(255,255,255,0.22)' : 'rgba(8,8,10,0.20)'}
+          strokeWidth="1.25"
+          strokeDasharray="3.4 4.6"
+        />
+      )}
       {/* 休眠态球面柔和月光高光弧 */}
       {isSleeping && isDark && (
         <path
@@ -100,25 +120,43 @@ export function FlowOrbMark({
               fillOpacity="0.92"
             />
           </g>
+        ) : isOkSmile ? (
+          /* OK 模式：笃定轻快的上扬微笑双眸（-10° 原生斜角，传达自主推进的松弛自信） */
+          <g className="fc-orb-eyes" transform="rotate(-10 0 0)">
+            <path
+              d="M -12.4 2.2 C -10.5 -3.2 -5.5 -3.2 -3.6 2.2"
+              fill="none"
+              stroke={eyeFill}
+              strokeWidth="4.4"
+              strokeLinecap="round"
+            />
+            <path
+              d="M 3.6 0.6 C 5.5 -4.8 10.5 -4.8 12.4 0.6"
+              fill="none"
+              stroke={eyeFill}
+              strokeWidth="4.4"
+              strokeLinecap="round"
+            />
+          </g>
         ) : (
           <g className="fc-orb-eyes">
             <rect
               className="fc-orb-eye"
-              x="-9.4"
-              y={isDrowsy ? '-1.6' : '-8.4'}
-              width={isDrowsy ? '6.8' : '6.4'}
-              height={isDrowsy ? '5.8' : '16.4'}
-              rx={isDrowsy ? '2.9' : '3.2'}
+              x={isDirectorPoise ? '-9.2' : '-9.4'}
+              y={isDrowsy ? '-1.6' : isDirectorPoise ? '-9.1' : '-8.4'}
+              width={isDrowsy ? '6.8' : isDirectorPoise ? '5.6' : '6.4'}
+              height={isDrowsy ? '5.8' : isDirectorPoise ? '17.8' : '16.4'}
+              rx={isDrowsy ? '2.9' : isDirectorPoise ? '2.8' : '3.2'}
               fill={eyeFill}
               transform="rotate(-12 -6.2 -0.2)"
             />
             <rect
               className="fc-orb-eye"
-              x="3.2"
-              y={isDrowsy ? '-3.8' : '-10.6'}
-              width={isDrowsy ? '6.8' : '6.4'}
-              height={isDrowsy ? '5.8' : '16.4'}
-              rx={isDrowsy ? '2.9' : '3.2'}
+              x={isDirectorPoise ? '3.6' : '3.2'}
+              y={isDrowsy ? '-3.8' : isDirectorPoise ? '-11.3' : '-10.6'}
+              width={isDrowsy ? '6.8' : isDirectorPoise ? '5.6' : '6.4'}
+              height={isDrowsy ? '5.8' : isDirectorPoise ? '17.8' : '16.4'}
+              rx={isDrowsy ? '2.9' : isDirectorPoise ? '2.8' : '3.2'}
               fill={eyeFill}
               transform="rotate(-12 6.4 -2.4)"
             />
@@ -979,6 +1017,19 @@ export function FlatAudioModIcon({ size = 14, className }: SculptIconProps) {
   )
 }
 
+/** 扁平化实心文档/文本模态标记（配合外层颜色类呈现橘黄色） */
+export function FlatDocumentModIcon({ size = 14, className }: SculptIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M6.4 2.8h7.1a2 2 0 0 1 1.42.59l4.29 4.29a2 2 0 0 1 .59 1.42v9.5a2.6 2.6 0 0 1-2.6 2.6H6.4a2.6 2.6 0 0 1-2.6-2.6V5.4a2.6 2.6 0 0 1 2.6-2.6ZM7.8 9.2a.95.95 0 0 0 0 1.9h8.4a.95.95 0 1 0 0-1.9H7.8Zm0 3.7a.95.95 0 0 0 0 1.9h8.4a.95.95 0 1 0 0-1.9H7.8Zm0 3.7a.95.95 0 0 0 0 1.9h5.2a.95.95 0 1 0 0-1.9H7.8Z"
+      />
+    </svg>
+  )
+}
+
 /** 雕塑方向小箭头（支持上下左右旋转） */
 export function SculptChevronIcon({
   size = 13,
@@ -997,6 +1048,81 @@ export function SculptChevronIcon({
       style={{ transform: rot ? `rotate(${rot}deg)` : undefined, transition: 'transform 180ms cubic-bezier(0.22,1,0.36,1)' }}
     >
       <path d="m6.8 9.4 5.2 5.4 5.2-5.4" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+/** 局部编辑 · 雕塑涂抹画笔（圆润饱满刷头 + 流畅墨迹弧带） */
+export function SculptMaskBrushIcon({ size = 14, className }: SculptIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      {/* 柔和涂抹光带 */}
+      <path
+        d="M4.2 18.8c1.9.9 4.5.7 6.3-.6 1.2-.85 1.8-2.05 1.5-3.15-.25-.95-1.15-1.55-2.1-1.45-1.45.15-2.25 1.3-3.1 2.25-.95 1.05-2.1 1.6-2.8 1.95-.45.22-.35.78.2 1Z"
+        fill="currentColor"
+        fillOpacity="0.34"
+      />
+      {/* 雕塑笔杆与斜切金属套箍 */}
+      <path
+        d="M19.55 4.45a2.1 2.1 0 0 0-2.97 0l-6.6 6.6a1.4 1.4 0 0 0-.34.57l-.72 2.48a.75.75 0 0 0 .93.93l2.48-.72a1.4 1.4 0 0 0 .57-.34l6.65-6.55a2.1 2.1 0 0 0 0-2.97Z"
+        fill="currentColor"
+      />
+      <path
+        d="M13.7 7.35 16.65 10.3"
+        stroke="currentColor"
+        strokeOpacity="0.35"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+/** 局部编辑 · 光学电影取景框选（精密 L 型四角标 + 内层通透选区面） */
+export function SculptMarqueeBoxIcon({ size = 14, className }: SculptIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      {/* 内层通透选区面 */}
+      <rect x="6.5" y="6.5" width="11" height="11" rx="2.4" fill="currentColor" fillOpacity="0.22" />
+      {/* 四角精密 L 型取景角标 */}
+      <path
+        d="M4.2 9V6.8A2.6 2.6 0 0 1 6.8 4.2H9M15 4.2h2.2a2.6 2.6 0 0 1 2.6 2.6V9M19.8 15v2.2a2.6 2.6 0 0 1-2.6 2.6H15M9 19.8H6.8a2.6 2.6 0 0 1-2.6-2.6V15"
+        stroke="currentColor"
+        strokeWidth="2.15"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+/** 局部编辑 · 光学靶心标点（外准星环 + 四向刻痕 + 实心高亮微核） */
+export function SculptTargetPinIcon({ size = 14, className }: SculptIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <circle cx="12" cy="12" r="7.2" fill="currentColor" fillOpacity="0.16" stroke="currentColor" strokeWidth="1.95" />
+      <path
+        d="M12 2.8v2.7M12 18.5v2.7M2.8 12h2.7M18.5 12h2.7"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <circle cx="12" cy="12" r="2.65" fill="currentColor" />
+    </svg>
+  )
+}
+
+/** 局部编辑 · 反选蒙版（外实内透圆角镂空体块） */
+export function SculptInvertMaskIcon({ size = 13, className }: SculptIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M5.6 3.6h12.8a2 2 0 0 1 2 2v12.8a2 2 0 0 1-2 2H5.6a2 2 0 0 1-2-2V5.6a2 2 0 0 1 2-2Zm2.8 4.2a1.4 1.4 0 0 0-1.4 1.4v5.6a1.4 1.4 0 0 0 1.4 1.4h7.2a1.4 1.4 0 0 0 1.4-1.4V9.2a1.4 1.4 0 0 0-1.4-1.4H8.4Z"
+        fill="currentColor"
+      />
+      <rect x="8.8" y="9.6" width="6.4" height="4.8" rx="0.9" fill="currentColor" fillOpacity="0.22" />
     </svg>
   )
 }

@@ -636,11 +636,11 @@ function FlowRelightColorRow({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false)
     }
-    window.addEventListener('mousedown', onDocDown)
+    window.addEventListener('mousedown', onDocDown, true)
     window.addEventListener('keydown', onKey)
     window.addEventListener('resize', update)
     return () => {
-      window.removeEventListener('mousedown', onDocDown)
+      window.removeEventListener('mousedown', onDocDown, true)
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', update)
     }

@@ -13,7 +13,8 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "workspace_node", indexes = {
         @Index(name = "idx_ws_node_project", columnList = "project_id"),
-        @Index(name = "idx_ws_node_parent", columnList = "parent_id")
+        @Index(name = "idx_ws_node_parent", columnList = "parent_id"),
+        @Index(name = "idx_ws_node_folder", columnList = "folder_id")
 })
 @Getter
 @Setter
@@ -26,9 +27,13 @@ public class WorkspaceNode {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    /** 所属项目 ID */
+    /** 所属项目/画布 ID（独立画布的素材与所有画布私有剪辑台 EDIT 均按此归属） */
     @Column(name = "project_id", nullable = false)
     private Long projectId;
+
+    /** 所属项目文件夹 ID（非空 = 归属该项目文件夹共享素材库；剪辑台 EDIT 永远为 null） */
+    @Column(name = "folder_id")
+    private Long folderId;
 
     /** 父容器节点 ID（null 表示根级节点；容器最大嵌套 5 层） */
     @Column(name = "parent_id")
