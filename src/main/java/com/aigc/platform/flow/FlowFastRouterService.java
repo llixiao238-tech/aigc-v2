@@ -108,7 +108,7 @@ public class FlowFastRouterService {
 
     private static final String DIRECTOR_SKILL_CATALOG_BLOCK = """
             [专业技法目录]
-            s1=故事与影视剧本 | s2=视觉定调与生图制作 | s3=导演分镜与表演调度(子章 s3/acting) | s4=视频生产与审片修复(子章 s4/action, s4/repair)
+            s1=故事与影视剧本 | s2=视觉定调与生图制作(子章 s2/seedream) | s3=导演分镜与表演调度(子章 s3/acting, s3/tension) | s4=视频生产与审片修复(子章 s4/action, s4/repair, s4/kling)
             """.trim();
 
     /**
@@ -544,14 +544,17 @@ public class FlowFastRouterService {
             "staticLegacy", "static_legacy.txt"
     );
 
-    private static final Map<String, String> EDITABLE_SKILL_FILES = Map.of(
-            "s1", "s1.md",
-            "s2", "s2.md",
-            "s3", "s3.md",
-            "s3/acting", "s3_acting.md",
-            "s4", "s4.md",
-            "s4/action", "s4_action.md",
-            "s4/repair", "s4_repair.md"
+    private static final Map<String, String> EDITABLE_SKILL_FILES = Map.ofEntries(
+            Map.entry("s1", "s1.md"),
+            Map.entry("s2", "s2.md"),
+            Map.entry("s2/seedream", "s2_seedream.md"),
+            Map.entry("s3", "s3.md"),
+            Map.entry("s3/acting", "s3_acting.md"),
+            Map.entry("s3/tension", "s3_tension.md"),
+            Map.entry("s4", "s4.md"),
+            Map.entry("s4/action", "s4_action.md"),
+            Map.entry("s4/repair", "s4_repair.md"),
+            Map.entry("s4/kling", "s4_kling.md")
     );
 
     /**
